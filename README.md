@@ -47,6 +47,20 @@ rows — in two tables (`tabs`, `tab_rows`), so the raw-data view shows exactly
 what the Google Sheet held. `kv` holds settings and sign-in sessions;
 `audit_log` records every change made from the admin panel.
 
+## One list of users for every app
+
+The admin panel's Users page lists everyone: production users, and people who
+only have a Domestic Marketing account. Opening a person shows one block per
+app — whether they have access, and their role there (operator / supervisor /
+admin in production; exec / manager / admin in Marketing, with mobile and areas).
+
+Giving a production user Marketing access creates a marketing account *linked*
+to them: one password (the production one) everywhere, and no second sign-in
+when moving between apps. A marketing account that already existed under the
+same username is joined only when the admin confirms it is the same person —
+see `server/src/people.ts` for why. Marketing-only people keep their own
+password. Users can no longer be created from inside the Marketing app.
+
 ## Admins and super admins
 
 An **admin** manages users and reads the change log. A **super admin** is an admin

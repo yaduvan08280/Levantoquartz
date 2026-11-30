@@ -80,6 +80,7 @@ label small { display: block; font-weight: 400; color: var(--ink2); margin-top: 
 .login { width: 100%; max-width: 380px; padding: 28px; display: flex; flex-direction: column; gap: 14px; }
 .login h1 { font-size: 20px; } .login p { margin: -8px 0 0; }
 
+.main > .scrim { max-width: none; }
 .scrim { position: fixed; inset: 0; background: rgba(18,17,16,.42); display: flex; justify-content: flex-end; z-index: 20; }
 .drawer { width: min(520px, 100vw); height: 100%; background: #fff; display: flex; flex-direction: column; box-shadow: -12px 0 40px rgba(0,0,0,.18); }
 .drawer header { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--line); }
@@ -105,3 +106,10 @@ iframe.sheet { width: 100%; height: 100%; border: 0; display: block; }
   .nav { white-space: nowrap; } .main { padding: 16px; } .two, .grid { grid-template-columns: 1fr; }
   .tbl th:nth-child(4), .tbl td:nth-child(4) { display: none; }
 }
+
+/* user editor: one block per app */
+fieldset.offset { background: #faf8f2; }
+.sublabel { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink3); font-weight: 600; margin-top: 6px; }
+.check .hint { display: block; font-style: normal; color: var(--ink2); font-size: 12px; }
+.alert.warn { background: #fdf6e3; border-color: #ecd9a0; color: #6b4e00; }
+.toolbar { flex-wrap: wrap; }

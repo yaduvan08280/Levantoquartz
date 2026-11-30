@@ -13,6 +13,7 @@ import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
+import { mktUsers, mktUser, mktSave, mktRoles, marketingReady, type MktUser } from '../people.js';
 
 interface Admin { username: string; display: string; super: boolean }
 
@@ -109,6 +110,50 @@ function listUsers() {
     });
   }
   return out;
+}
+
+/**
+ * Everyone, across every app: production users with their marketing access
+ * (if any) beside them, then the people who only have a marketing account.
+ */
+function listPeople() {
+  const mk = mktUsers();
+  const byName = new Map<string, MktUser>(mk.map((m) => [m.username.toLowerCase(), m]));
+  const seen = new Set<string>();
+  const out: any[] = listUsers().map((u) => {
+    seen.add(u.username.toLowerCase());
+    return { ...u, prod: true, mkt: byName.get(u.username.toLowerCase()) || null };
+  });
+  for (const m of mk) {
+    if (seen.has(m.username.toLowerCase())) continue;
+    out.push({
+      row: 0, username: m.username, display: m.name || m.username, assigned: '', all: false, forms: [],
+      active: m.active, hasPassword: true, lastLogin: '', role: '', telegramLinked: false,
+      super: false, superFixed: false, prod: false, mkt: m
+    });
+  }
+  return out;
+}
+
+/** Apply the Marketing part of a user form. `hasProd`: the person also has a production account. */
+async function applyMarketing(username: string, display: string, hasProd: boolean, m: any, password?: string): Promise<string | null> {
+  if (!m || typeof m !== 'object') return null;
+  if (!marketingReady()) throw new HttpError(400, 'Domestic Marketing has no data yet. Import its workbook first (Import & backup).');
+  const cur = mktUser(username);
+  if (m.access === false) {
+    if (cur && cur.active) { await mktSave({ username, active: false }); return 'access removed'; }
+    return null;
+  }
+  if (cur && hasProd && !cur.linked && m.link !== true) {
+    throw new HttpError(409, 'A separate Marketing account called "' + cur.username + '" already exists (' + (cur.name || 'no name') +
+      '). Tick "This is the same person" to join the two, or leave Marketing access off.');
+  }
+  const link = hasProd ? true : undefined;
+  await mktSave({
+    username, name: display || undefined, role: String(m.role || (cur && cur.role) || ''), mobile: m.mobile, areas: m.areas,
+    active: true, link, password: hasProd ? undefined : password
+  });
+  return (cur ? '' : 'access given, ') + 'role ' + String(m.role || (cur && cur.role));
 }
 
 function findUserRow(t: Tab, username: string): number {
@@ -235,7 +280,10 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   /* ------------------------------------------------------------- users */
   app.get('/api/admin/users', async (req) => {
     await requireAdmin(req);
-    return { ok: true, users: listUsers(), forms: formCatalog(), roles: rt.global('FORMS_ROLES') };
+    return {
+      ok: true, users: listPeople(), forms: formCatalog(), roles: rt.global('FORMS_ROLES'),
+      marketing: { ready: marketingReady(), roles: mktRoles() }
+    };
   });
 
   app.post('/api/admin/users', async (req) => {
@@ -246,6 +294,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       throw new HttpError(400, 'A username is 2–40 letters or digits (dots, dashes and underscores allowed), no spaces.');
     }
     const password = checkPassword(b.password);
+    if (findUserRow(usersTab(), username) || mktUser(username)) throw new HttpError(409, 'There is already a user called "' + username + '".');
+    if (b.prod === false) {
+      /* Marketing only: an account in that app, with its own password. */
+      if (!b.mkt || b.mkt.access === false) throw new HttpError(400, 'Give the person access to at least one app.');
+      const what = await applyMarketing(username, String(b.display || '').trim() || username.toUpperCase(), false, b.mkt, password);
+      await audit(me.username, 'user.create', { detail: { username, marketing: what } });
+      return { ok: true, users: listPeople() };
+    }
     const roles: string[] = rt.global('FORMS_ROLES');
     const role = roles.indexOf(String(b.role)) === -1 ? 'operator' : String(b.role);
     const assigned = assignedText(b.forms, b.all);
@@ -262,8 +318,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       t.set(r, cols['Role'], role);
       if (b.super === true && me.super && role === 'admin') setSuper(t, r, true);
     });
-    await audit(me.username, 'user.create', { detail: { username, role, forms: assigned } });
-    return { ok: true, users: listUsers() };
+    const mk = b.mkt && b.mkt.access ? await applyMarketing(username, String(b.display || '').trim() || username.toUpperCase(), true, b.mkt) : null;
+    await audit(me.username, 'user.create', { detail: { username, role, forms: assigned, ...(mk ? { marketing: mk } : {}) } });
+    return { ok: true, users: listPeople() };
   });
 
   app.patch('/api/admin/users/:username', async (req) => {
@@ -271,6 +328,42 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const target = String((req.params as any).username || '');
     const b = (req.body || {}) as any;
     const changed: Record<string, unknown> = {};
+    if (!findUserRow(usersTab(), target)) {
+      /* Someone who only has a marketing account. */
+      const m = mktUser(target);
+      if (!m) throw new HttpError(404, 'No user called "' + target + '".');
+      if (b.grantProd) {
+        /* Give them the production side too: from now on one password, set here. */
+        const password = checkPassword(b.password);
+        const roles: string[] = rt.global('FORMS_ROLES');
+        const role = roles.indexOf(String(b.grantProd.role)) === -1 ? 'operator' : String(b.grantProd.role);
+        const assigned = assignedText(b.grantProd.forms, b.grantProd.all);
+        await commit(() => {
+          const t = usersTab();
+          const cols = userCols(t);
+          const r = t.lastRow() + 1;
+          t.set(r, 1, m.username);
+          t.set(r, 2, String(b.display || m.name || '').trim() || m.username.toUpperCase());
+          t.set(r, 3, assigned);
+          t.set(r, 5, rt.call('fHash_', [password]) as string);
+          t.set(r, 6, 'YES');
+          t.set(r, cols['Role'], role);
+        });
+        await mktSave({ username: m.username, link: true });
+        changed.production = 'access given, role ' + role;
+      } else if (b.password) {
+        await mktSave({ username: m.username, password: checkPassword(b.password) });
+        changed.password = 'changed';
+      }
+      if (b.display !== undefined && String(b.display).trim() && String(b.display).trim() !== m.name) {
+        await mktSave({ username: m.username, name: String(b.display).trim() });
+        changed.display = String(b.display).trim();
+      }
+      const mk = await applyMarketing(m.username, '', !!b.grantProd, b.mkt);
+      if (mk) changed.marketing = mk;
+      if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } });
+      return { ok: true, users: listPeople() };
+    }
     await commit(() => {
       const t = usersTab();
       const cols = userCols(t);
@@ -323,17 +416,32 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         dropSessions(current.username);
       }
     });
+    if (b.mkt) {
+      const person = listUsers().find((u) => u.username.toLowerCase() === target.toLowerCase());
+      const mk = await applyMarketing(target.toLowerCase(), person ? person.display : '', true, b.mkt);
+      if (mk) changed.marketing = mk;
+    } else if (changed.display) {
+      const m = mktUser(target);
+      if (m && m.linked) await mktSave({ username: m.username, name: String(changed.display) });
+    }
     if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } });
-    return { ok: true, users: listUsers() };
+    return { ok: true, users: listPeople() };
   });
 
   app.delete('/api/admin/users/:username', async (req) => {
     const me = await requireAdmin(req);
     const target = String((req.params as any).username || '');
+    const m = mktUser(target);
+    if (!findUserRow(usersTab(), target)) {
+      if (!m) throw new HttpError(404, 'No user called "' + target + '".');
+      /* Their visits and orders carry their name, so the record stays; they just cannot sign in. */
+      await mktSave({ username: m.username, active: false });
+      await audit(me.username, 'user.delete', { detail: { username: target, marketing: 'access removed' } });
+      return { ok: true, users: listPeople() };
+    }
     await commit(() => {
       const t = usersTab();
       const r = findUserRow(t, target);
-      if (!r) throw new HttpError(404, 'No user called "' + target + '".');
       if (target.toLowerCase() === me.username.toLowerCase()) throw new HttpError(400, 'You cannot delete your own account.');
       const u = listUsers().find((x) => x.row === r)!;
       if (u.super && !me.super) throw new HttpError(403, 'Only a super admin can delete a super admin.');
@@ -343,8 +451,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       dropSessions(u.username);
       t.deleteRows(r, 1);
     });
+    if (m && m.active) await mktSave({ username: m.username, active: false });
     await audit(me.username, 'user.delete', { detail: { username: target } });
-    return { ok: true, users: listUsers() };
+    return { ok: true, users: listPeople() };
   });
 
   app.get('/api/admin/audit', async (req) => {

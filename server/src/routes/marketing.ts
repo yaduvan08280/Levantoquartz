@@ -8,8 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { marketing, runApp, wb } from '../app.js';
-import { switcherSnippet } from './sso.js';
+import { marketing, runApp, run, wb } from '../app.js';
+import { ssoSnippet, switcherSnippet } from './sso.js';
+import { mktUser, mktTokenFor, mktWho, prodPasswordOk, prodActive } from '../people.js';
 
 const BASE = '/marketing';
 
@@ -116,7 +117,7 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
     let html = String(out._content);
     const meta = (out._meta || []).map((m: string[]) => '<meta name="' + m[0] + '" content="' + m[1] + '">').join('');
     const title = out._title ? '<title>' + String(out._title).replace(/</g, '&lt;') + '</title>' : '';
-    html = html.replace(/<head([^>]*)>/i, (m) => m + title + meta + BRIDGE);
+    html = html.replace(/<head([^>]*)>/i, (m) => m + title + meta + ssoSnippet('mkt') + BRIDGE);
     html = html.replace(/<\/body>/i, () => MEDIA + switcherSnippet('mkt') + '</body>');
     return reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html);
   };
@@ -130,6 +131,33 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
     const args = Array.isArray(req.body) ? (req.body as unknown[]) : [];
     if (fn === 'login') await new Promise((r) => setTimeout(r, 250));
     try {
+      /* Accounts are created and changed in the admin panel, for every app. */
+      if (fn === 'saveUserAdmin') {
+        return { ok: false, error: 'Users are managed in the Levanto admin panel now (Users). Ask an administrator.' };
+      }
+      /* A linked person has one password — the production one — everywhere. */
+      if (fn === 'login') {
+        const u = mktUser(String(args[0] || ''));
+        if (u && u.linked) {
+          if (!u.active || !prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Invalid username or password.' };
+          const token = mktTokenFor(u.username)!;
+          return { ok: true, result: { token, boot: await runApp(marketing, 'boot', [token]) } };
+        }
+      }
+      /* A linked person whose main account was switched off or removed is out here too. */
+      if (fn !== 'login' && typeof args[0] === 'string' && args[0]) {
+        const who = mktWho(args[0]);
+        if (who && who.linked && !prodActive(who.username)) return { ok: false, error: 'AUTH' };
+      }
+      if (fn === 'changePassword') {
+        const u = mktWho(String(args[0] || ''));
+        if (u && u.linked) {
+          if (!prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Current password is wrong.' };
+          if (String(args[2] || '').length < 6) return { ok: false, error: 'New password must be at least 6 characters.' };
+          await run('setFormsPassword', [u.username, String(args[2])]);
+          return { ok: true, result: { token: mktTokenFor(u.username) } };
+        }
+      }
       const result = await runApp(marketing, fn, args);
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {

@@ -35,10 +35,17 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
 }
 
 export interface FormInfo { key: string; no: number; title: string; abbr: string }
+export interface MktUser {
+  id: string; username: string; name: string; role: string; mobile: string; areas: string; active: boolean; linked: boolean;
+}
 export interface User {
   row: number; username: string; display: string; assigned: string; all: boolean; forms: string[];
   active: boolean; hasPassword: boolean; lastLogin: string; role: string; telegramLinked: boolean;
   super: boolean; superFixed: boolean;
+  /** Has an account on the production side (forms, dashboard, admin panel). */
+  prod: boolean;
+  /** Their Domestic Marketing account, if any. */
+  mkt: MktUser | null;
 }
 export interface AuditEntry {
   id: string; at: string; actor: string; action: string; tab: string | null; row_no: number | null;
