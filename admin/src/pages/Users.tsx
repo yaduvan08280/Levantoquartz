@@ -199,7 +199,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, onClose, onSaved }: {
           </div>
           <label>{needPassword ? 'Password' : 'New password'}
             <input type="text" value={d.password} onChange={(e) => set({ password: e.target.value })} required={needPassword}
-              minLength={4} autoComplete="off" placeholder={needPassword ? '' : 'Leave empty to keep the current one'} />
+              minLength={6} autoComplete="off" placeholder={needPassword ? '' : 'Leave empty to keep the current one'} />
             <small>{grantingProd ? 'Needed to add Production: from now on this one password works in every app.'
               : 'One password for every app this person can use.'}</small>
           </label>

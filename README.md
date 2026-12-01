@@ -140,3 +140,23 @@ npx tsx test/parity-computed.ts   # computed columns vs. the sheet's own formula
 npx tsx test/smoke.ts             # every read call, every form, with timings
 npx tsx test/lifecycle.ts         # one slab through all stages (writes test rows — dev database only)
 ```
+
+## Safeguards
+
+- **Sign-in**: every sign-in screen shares one brake — 10 wrong passwords for a
+  username (60 for an address) in ten minutes and it waits. New passwords need
+  6 characters. Changing someone's password, role or access signs them out of
+  every screen, the dashboard and Marketing included.
+- **Super admins** can only be created, changed, woken or removed by a super
+  admin. Someone who stops being an active admin stops being a super admin.
+- **Uploads**: photos, videos and PDFs open in the browser; any other file is
+  only offered as a download. Uploads stop (with a message) when the disk has
+  under 1 GB free.
+- **Sheet editor**: a save built on an out-of-date copy is refused and the
+  editor reloads, so it cannot undo an operator's entry or land on the wrong
+  row. Rows that are only moved (sorted, shifted) keep their exact values.
+- **Storage**: a failed write is retried cleanly; "Reload from database" waits
+  for entries in progress.
+
+`server/test/security.py` (against a running test copy, never production)
+walks through the user-management and sign-in rules.

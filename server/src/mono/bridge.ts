@@ -19,7 +19,7 @@
  * per tab in `tab.mono` and handed back unchanged.
  */
 import type { ServerResponse } from 'node:http';
-import { editValue, isEmpty } from '../store/values.js';
+import { type Cell, editValue, isEmpty } from '../store/values.js';
 import { MAIN, Tab, Workbook } from '../store/workbook.js';
 import { refreshAll, hasComputed } from '../store/computed.js';
 
@@ -42,6 +42,8 @@ export class Bridge {
   private versions = new Map<string, number>();
   private watchers = new Map<string, Set<ServerResponse>>();
   private bookMeta = new Map<string, { namedRanges?: any; activeSheetId?: string }>();
+  /** The workbook version at which each tab's rows or columns last moved. */
+  private movedAt = new Map<Tab, number>();
   /** Set by a request that is applying Mono Sheets' own patch. */
   origin: Origin | null = null;
 
@@ -158,8 +160,15 @@ export class Bridge {
     for (const res of set) { try { res.write(line); } catch { /* closed; cleaned up on 'close' */ } }
   }
 
+  /** Has anything in this workbook changed that open sheets have not been told yet? */
+  private unpublished(book: string): boolean {
+    for (const t of this.wb.tabs) if (this.bookOf(t) === book && (t.touched.size || t.reshaped)) return true;
+    return false;
+  }
+
   /** Everything changed at once (an import, a reload): open sheets start over. */
   reloadAll(): void {
+    this.movedAt.clear();
     for (const t of this.wb.tabs) { t.touched.clear(); t.reshaped = false; }
     for (const book of this.books()) {
       const v = this.version(book) + 1;
@@ -186,13 +195,16 @@ export class Bridge {
     for (const book of this.books()) {
       const sheets: Record<string, { cells: Record<string, any> }> = {};
       const fix: Record<string, { cells: Record<string, any> }> = {};
-      let any = false, reload = false, fixes = 0;
+      let any = false, reload = false, foreign = false, fixes = 0;
+      const moved: Tab[] = [];
 
       for (const tab of this.wb.tabs) {
         if (this.bookOf(tab) !== book || (!tab.touched.size && !tab.reshaped)) continue;
         any = true;
         const mine = !!origin && origin.book === book;
-        if (tab.reshaped && !(mine && origin!.replaced.has(tab))) reload = true;
+        if (tab.reshaped) moved.push(tab);
+        /* Rows moved by someone other than the sender: the sender must reload too. */
+        if (tab.reshaped && !(mine && origin!.replaced.has(tab))) { reload = true; foreign = true; }
         const sid = this.sheetId(tab);
         const sent = mine ? origin!.sent.get(tab) : undefined;
         const cells: Record<string, any> = {};
@@ -217,18 +229,32 @@ export class Bridge {
 
       const v = this.version(book) + 1;
       this.versions.set(book, v);
-      const from = origin && origin.book === book ? origin.clientId : '';
+      for (const t of moved) this.movedAt.set(t, v);
+      const from = origin && origin.book === book && !foreign ? origin.clientId : '';
       let event: any = { id: book, v, from, patch: { sheets } };
       if (reload || JSON.stringify(event).length > LIVE_PATCH_MAX) event = { id: book, v, from, reload: true };
       this.send(book, event);
 
-      if (fixes) {
+      if (fixes && !foreign) {
         /* After the sender has had its answer: until then it treats these
-           cells as still in flight and would ignore the correction. */
+           cells as still in flight and would ignore the correction. The
+           values are read again at that moment, not remembered from now. */
         setTimeout(() => {
+          const out: Record<string, { cells: Record<string, any> }> = {};
+          for (const tab of this.wb.tabs) {
+            const f = this.bookOf(tab) === book ? fix[this.sheetId(tab)] : undefined;
+            if (!f || (this.movedAt.get(tab) || 0) > v || tab.reshaped) continue;
+            const cells: Record<string, any> = {};
+            for (const key of Object.keys(f.cells)) {
+              const i = key.indexOf(',');
+              cells[key] = this.cellJson(tab, +key.slice(0, i) + 1, +key.slice(i + 1) + 1);
+            }
+            out[this.sheetId(tab)] = { cells };
+          }
+          if (!Object.keys(out).length) return;
           const v2 = this.version(book) + 1;
           this.versions.set(book, v2);
-          this.send(book, { id: book, v: v2, from: '', patch: { sheets: fix } });
+          this.send(book, { id: book, v: v2, from: '', patch: { sheets: out } });
         }, 700).unref();
       }
     }
@@ -286,18 +312,41 @@ export class Bridge {
     const cx: Record<string, any> = {};
     const want = new Map<number, Map<number, string>>();
     for (const key of Object.keys(incoming)) {
+      const i = key.indexOf(',');
+      const r = +key.slice(0, i), c = +key.slice(i + 1);
+      if (!(r >= 0) || !(c >= 0) || c >= 8000 || r >= 2000000) continue;
       const { raw, extra } = this.splitCell(incoming[key], palette);
       if (extra) cx[key] = extra;
       sent.set(key, raw);
       if (raw === '') continue;
-      const i = key.indexOf(',');
-      const r = +key.slice(0, i), c = +key.slice(i + 1);
       let line = want.get(r);
       if (!line) { line = new Map(); want.set(r, line); }
       line.set(c, raw);
     }
     let maxRow = tab.lastRow();
     for (const r of want.keys()) if (r + 1 > maxRow) maxRow = r + 1;
+    /* Rows that only moved (a sort, an inserted row) must keep what they
+       held: a code kept as text "0497" stays text, a timestamp keeps its
+       exact moment. So before anything is rewritten, remember each column's
+       values by the text the editor shows for them. */
+    const held = new Map<number, Map<string, Cell>>();
+    const heldFmt = new Map<number, Map<string, string>>();
+    for (let r = 0; r < tab.rows.length; r++) {
+      const line = tab.rows[r];
+      if (!line) continue;
+      for (let c = 0; c < line.length; c++) {
+        const v = line[c];
+        if (isEmpty(v)) continue;
+        let m = held.get(c);
+        if (!m) { m = new Map(); held.set(c, m); }
+        const text = editValue(v);
+        if (!m.has(text)) {
+          m.set(text, v);
+          const f = tab.fmts[r] && tab.fmts[r]![c];
+          if (f !== undefined) { let fm = heldFmt.get(c); if (!fm) { fm = new Map(); heldFmt.set(c, fm); } fm.set(text, f); }
+        }
+      }
+    }
     let n = 0;
     for (let row = 1; row <= maxRow; row++) {
       const line = want.get(row - 1);
@@ -307,7 +356,11 @@ export class Bridge {
         const now = editValue(tab.get(row, col));
         if (raw === now) continue;
         if (tab.isComputed(row, col)) { tab.touched.add(row * 8192 + col); continue; }
-        tab.setEntered(row, col, raw);
+        const known = raw === '' ? undefined : held.get(col - 1);
+        if (known && known.has(raw)) {
+          const f = heldFmt.get(col - 1);
+          tab.set(row, col, known.get(raw)!, f && f.has(raw) ? f.get(raw) : undefined);
+        } else tab.setEntered(row, col, raw);
         if (n++ < 400) changes.push({ tab: tab.name, row, col, old: now, neu: editValue(tab.get(row, col)) });
       }
     }
@@ -324,15 +377,23 @@ export class Bridge {
   /** Mono Sheets' PATCH. Throws BridgeError for the cases its client handles itself. */
   applyPatch(book: string, patch: any, baseVersion: number | null, clientId: string): Change[] {
     const entries = Object.entries((patch && patch.sheets) || {}) as [string, any][];
-    const stale = Number(baseVersion) !== this.version(book);
+    const base = baseVersion === null || baseVersion === undefined ? -1 : Number(baseVersion);
     /* A whole-sheet replacement built from an old copy would undo whatever
-       happened since — an operator's new row included. That one must be
-       redone on the latest data; plain cell edits never conflict. */
-    if (stale && entries.some(([, d]) => d && d.replace)) throw new BridgeError('conflict');
+       happened since — an operator's new row included. "Since" includes an
+       entry made a moment ago that open sheets have not been told about yet.
+       That save must be redone on the latest data. */
+    if (entries.some(([, d]) => d && d.replace) && (base !== this.version(book) || this.unpublished(book))) {
+      throw new BridgeError('conflict');
+    }
     const targets: [Tab, any][] = [];
     for (const [sid, delta] of entries) {
       const tab = this.tabBySheet(book, sid);
       if (!tab) throw new BridgeError('unpatchable', 'unknown sheet ' + sid);
+      /* A cell edit names its cell by position. If this tab's rows have moved
+         since the sender last saw it, that position is another record now. */
+      if (delta && delta.cells && !delta.replace && (tab.reshaped || (this.movedAt.get(tab) || 0) > base)) {
+        throw new BridgeError('conflict');
+      }
       targets.push([tab, delta]);
     }
     if (patch && Array.isArray(patch.removeSheets) && patch.removeSheets.length) throw new BridgeError('sheet_delete_forbidden');
@@ -368,7 +429,7 @@ export class Bridge {
     /* Tabs are the plant's records. Removing one is not something a stray
        click in the sheet editor may do. */
     if (mine.some((t) => !ids.has(this.sheetId(t)))) throw new BridgeError('sheet_delete_forbidden');
-    if (baseVersion !== null && Number(baseVersion) !== this.version(book)) throw new BridgeError('conflict');
+    if (baseVersion === null || Number(baseVersion) !== this.version(book) || this.unpublished(book)) throw new BridgeError('conflict');
 
     const origin: Origin = { clientId, book, sent: new Map(), replaced: new Set() };
     const changes: Change[] = [];

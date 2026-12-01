@@ -6,6 +6,7 @@
  * google.script.run bridge; a few lines put in front of it provide that same
  * object over plain HTTP, so nothing in the page had to change.
  */
+import { Attempt, TOO_MANY, tooSoon } from '../throttle.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -61,9 +62,6 @@ function buildTemplate(): { head: string; tail: string } {
   return { head: page.slice(0, m.index), tail: page.slice(m.index + m[0].length) };
 }
 
-/* Wrong-password attempts per address + username, to make guessing slow. */
-const failures = new Map<string, { n: number; until: number }>();
-const WINDOW_MS = 10 * 60 * 1000, MAX_FAILS = 20;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function formsRoutes(app: FastifyInstance): Promise<void> {
@@ -79,7 +77,7 @@ export async function formsRoutes(app: FastifyInstance): Promise<void> {
   app.get('/', page);
   app.get('/forms', page);
 
-  app.post('/api/run/:fn', async (req, reply) => {
+  app.post('/api/run/:fn', { bodyLimit: config.maxBodyBytes }, async (req, reply) => {
     const fn = String((req.params as any).fn || '');
     reply.header('Cache-Control', 'no-store');
     /* Only the page's own API. Apps Script exposed every function in the
@@ -89,26 +87,20 @@ export async function formsRoutes(app: FastifyInstance): Promise<void> {
     }
     const args = Array.isArray(req.body) ? (req.body as unknown[]) : [];
 
-    let key = '';
+    let attempt: Attempt | null = null;
     if (fn === 'api_login') {
-      key = req.ip + '|' + String(args[0] || '').trim().toLowerCase();
-      const f = failures.get(key);
-      if (f && f.n >= MAX_FAILS && f.until > Date.now()) {
-        return { ok: true, result: { ok: false, error: 'Too many wrong attempts. Wait ten minutes and try again.' } };
-      }
+      attempt = new Attempt(req.ip, args[0]);
+      if (attempt.blocked) return { ok: true, result: { ok: false, error: TOO_MANY } };
       await sleep(250);                              // the pause the logic asks for on every sign-in
+    }
+    /* These make the server call Telegram and wait for it; one person
+       pressing the button over and over must not hold everyone else up. */
+    if (/^api_telegram/.test(fn) && fn !== 'api_telegramStatus' && tooSoon(String(args[0] || req.ip), fn)) {
+      return { ok: false, error: 'Give it a few seconds, then try again.' };
     }
     try {
       const result = await run(fn, args);
-      if (fn === 'api_login') {
-        if (result && (result as any).ok) failures.delete(key);
-        else {
-          const f = failures.get(key);
-          const cur = f && f.until > Date.now() ? f : { n: 0, until: Date.now() + WINDOW_MS };
-          cur.n++;
-          failures.set(key, cur);
-        }
-      }
+      if (attempt && result && (result as any).ok) attempt.succeeded();
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {
       const msg = String((e && e.message) || e);

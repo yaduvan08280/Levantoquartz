@@ -2,5 +2,7 @@
 # domain's DNS A record points at this server.
 {$DOMAIN} {
 	encode zstd gzip
+	# Browsers that have been here once always come back over HTTPS.
+	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy app:8080
 }

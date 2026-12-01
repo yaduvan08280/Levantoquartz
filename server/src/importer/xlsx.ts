@@ -12,7 +12,7 @@ import { Tab } from '../store/workbook.js';
 function wallClock(d: Date): Cell {
   /* The file stores local wall-clock time; the library hands it back as if it
      were UTC. Re-read the same clock reading in the app's own zone. */
-  if (d.getUTCFullYear() < 1901) return timeOfDay(d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
+  if (d.getUTCFullYear() === 1899 && d.getUTCMonth() === 11 && d.getUTCDate() === 30) return timeOfDay(d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
   return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(),
     d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds());
 }
@@ -54,6 +54,7 @@ export async function readXlsx(input: string | Buffer): Promise<{ tabs: Tab[]; s
        that were applied to a whole column rather than cell by cell */
     const numFmtCount = new Map<number, Map<string, number>>();
     const numCount = new Map<number, number>();
+    const textFmt = new Map<number, number>(), filled = new Map<number, number>();
 
     ws.eachRow({ includeEmpty: false }, (row, rowNo) => {
       const line: Cell[] = [];
@@ -73,6 +74,10 @@ export async function readXlsx(input: string | Buffer): Promise<{ tabs: Tab[]; s
         cells++;
         if (colNo > lastCol) lastCol = colNo;
         const raw = cell.numFmt || '';
+        if (rowNo > 1) {
+          filled.set(colNo, (filled.get(colNo) || 0) + 1);
+          if (raw === '@') textFmt.set(colNo, (textFmt.get(colNo) || 0) + 1);
+        }
         if (v instanceof Date) {
           const f = normaliseDateFormat(raw);
           if (f && isDateFormat(f)) (fmts || (fmts = {}))[colNo - 1] = f;
@@ -113,6 +118,14 @@ export async function readXlsx(input: string | Buffer): Promise<{ tabs: Tab[]; s
           }
         }
       }
+    }
+    /* "Plain text" columns (codes and mobile numbers that keep their leading
+       zeros): on the column itself, or on nearly every filled cell in it. */
+    for (let c = 1; c <= Math.max(lastCol, ws.columnCount || 0); c++) {
+      let whole = false;
+      try { whole = (ws.getColumn(c) as any).numFmt === '@'; } catch { /* no column record */ }
+      const n = textFmt.get(c) || 0, total = filled.get(c) || 0;
+      if (whole || (total > 0 && n / total >= 0.9)) tab.colFmt[c] = '@';
     }
     tab.maxCols = Math.max(tab.maxCols, lastCol);
     tabs.push(tab);

@@ -16,6 +16,7 @@ import { pool } from '../db.js';
 import { rt, run, commit, bridge, apps, runApp } from '../app.js';
 import { BridgeError, MAIN_BOOK, type Change } from '../mono/bridge.js';
 import { isSuper } from '../super.js';
+import { Attempt, TOO_MANY } from '../throttle.js';
 
 const COOKIE = 'levanto_sheets';
 
@@ -141,9 +142,12 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/auth/login', async (req, reply) => {
     const b = (req.body || {}) as any;
+    const attempt = new Attempt(req.ip, b.username);
+    if (attempt.blocked) return reply.status(429).send({ ok: false, error: TOO_MANY });
     await new Promise((r) => setTimeout(r, 250));
     const res: any = await run('api_login', [String(b.username || ''), String(b.password || '')]);
     if (!res || !res.ok) return reply.status(401).send({ ok: false, error: (res && res.error) || 'Could not sign in.' });
+    attempt.succeeded();
     if (!isSuper(res.user.username)) {
       await run('api_logout', [res.token]);
       return reply.status(403).send({ ok: false, error: 'The data sheets are for super admins.' });
@@ -152,7 +156,13 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true, user: { userId: res.user.username, username: res.user.username, admin: true }, csrf: csrfFor(res.token) };
   });
 
-  app.post('/api/auth/logout', async (_req, reply) => { setCookie(reply, ''); return { ok: true }; });
+  app.post('/api/auth/logout', async (req, reply) => {
+    const token = cookieOf(req);
+    /* Ends the sign-in itself, not just this browser's copy of it. */
+    if (token && req.headers['x-mono-csrf'] === csrfFor(token)) { try { await run('api_logout', [token]); } catch { /* already ended */ } }
+    setCookie(reply, '');
+    return { ok: true };
+  });
   app.post('/api/auth/register', async (_req, reply) => reply.status(403).send({ ok: false, error: 'Accounts are created in the admin panel, under Users.' }));
 
   /* The admin panel is already signed in; this gives the sheet editor the same sign-in. */
@@ -200,8 +210,14 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  /* Mono Sheets gzips a large save; the server's compression plugin inflates it. */
-  const big = { bodyLimit: 400 * 1024 * 1024 };
+  /* Mono Sheets gzips a large save; the server's compression plugin inflates
+     it — but only after the sign-in has been checked, so a stranger cannot
+     make the server unpack and read a huge body. */
+  const big = {
+    bodyLimit: 150 * 1024 * 1024,
+    decompress: {},
+    onRequest: async (req: FastifyRequest, reply: FastifyReply) => { if (!(await guard(req, reply))) return reply; }
+  } as any;
 
   const write = (full: boolean) => async (req: FastifyRequest, reply: FastifyReply) => {
     const who = await guard(req, reply);

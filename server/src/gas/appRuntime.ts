@@ -20,7 +20,7 @@ import { Workbook } from '../store/workbook.js';
 import { makeSpreadsheetApp } from './spreadsheet.js';
 import {
   MemoryCache, makeProperties, LockService, Utilities, UrlFetchApp, makeScriptApp, Session, Logger,
-  makeBlob, listTriggers, type Trigger
+  makeBlob, listTriggers, bytesToBuffer, needDiskSpace, type Trigger
 } from './services.js';
 
 export interface AppOptions {
@@ -42,7 +42,7 @@ export class AppRuntime {
   private factory: Function | null = null;
   private services: any[] = [];
   private current: Instance | null = null;
-  private uploads = new Map<string, { file: string; size: number; got: number }>();
+  private uploads = new Map<string, { file: string; size: number; got: number; at: number }>();
   names: string[] = [];
 
   constructor(public wb: Workbook, public opts: AppOptions) {}
@@ -145,7 +145,7 @@ export class AppRuntime {
        "/d/<id>" shape as a Drive link, which is how the page finds the id. */
     const fileOf = (id: string) => {
       const dir = path.join(self.filesDir(), id);
-      const name = fs.existsSync(dir) ? fs.readdirSync(dir)[0] : '';
+      const name = fs.existsSync(dir) ? (fs.readdirSync(dir).filter((n) => !n.startsWith('.'))[0] || '') : '';
       if (!name) throw new Error('File not found.');
       const file: any = {
         getId: () => id,
@@ -155,23 +155,37 @@ export class AppRuntime {
       };
       return file;
     };
-    const newFile = (name: string, buf: Buffer) => {
+    const newFile = (name: string, buf: Buffer, generated = false) => {
+      fs.mkdirSync(self.filesDir(), { recursive: true });
+      needDiskSpace(self.filesDir());
       const id = crypto.randomBytes(18).toString('base64url');
       const dir = path.join(self.filesDir(), id);
       fs.mkdirSync(dir, { recursive: true });
-      const safe = String(name || 'file').replace(/[\\/\u0000-\u001f<>:"|?*]+/g, '_').slice(0, 140) || 'file';
+      const safe = String(name || 'file').replace(/[\\/\u0000-\u001f<>:"|?*]+/g, '_').replace(/^\.+/, '_').slice(0, 140) || 'file';
       fs.writeFileSync(path.join(dir, safe), buf);
+      /* Made by the app itself (a printable slip), not uploaded by a person. */
+      if (generated) fs.writeFileSync(path.join(dir, '.generated'), '');
       return id;
+    };
+    /* An upload that was started and never finished: forget it and its part-file. */
+    const sweepUploads = () => {
+      const old = Date.now() - 2 * 3600 * 1000;
+      for (const [id, up] of self.uploads) {
+        if (up.at > old) continue;
+        self.uploads.delete(id);
+        try { fs.rmSync(path.dirname(up.file), { recursive: true, force: true }); } catch { /* already gone */ }
+      }
     };
     const folder: any = {
       getId: () => 'uploads', getName: () => this.opts.title + ' — Uploads', getUrl: () => '',
       createFile(blob: any) {
-        let name = blob.getName(), buf: Buffer = blob._buf;
+        let name = blob.getName(), buf: Buffer = blob._buf, generated = false;
         if (blob._printAs === 'application/pdf' && /html/.test(blob.getContentType())) {
           name = name.replace(/\.pdf$/i, '') + '.html';
           buf = Buffer.concat([buf, Buffer.from('<script>addEventListener("load",function(){setTimeout(function(){print()},300)})</script>')]);
+          generated = true;
         }
-        return fileOf(newFile(name, buf));
+        return fileOf(newFile(name, buf, generated));
       },
       setSharing: () => folder
     };
@@ -193,18 +207,24 @@ export class AppRuntime {
       if (/googleapis\.com\/upload\/drive\/v3\/files\?uploadType=resumable/.test(url)) {
         let meta: any = {};
         try { meta = JSON.parse(o.payload || '{}'); } catch { /* unnamed */ }
+        sweepUploads();
+        if (self.uploads.size >= 200) return reply(503, '{"error":"Too many uploads in progress. Try again in a few minutes."}');
+        const size = Number((o.headers || {})['X-Upload-Content-Length']) || 0;
+        if (size > 2 * 1024 * 1024 * 1024) return reply(413, '{"error":"That file is too large."}');
         const id = newFile(meta.name || 'file', Buffer.alloc(0));
         const dir = path.join(self.filesDir(), id);
-        self.uploads.set(id, { file: path.join(dir, fs.readdirSync(dir)[0]), size: Number((o.headers || {})['X-Upload-Content-Length']) || 0, got: 0 });
+        self.uploads.set(id, { file: path.join(dir, fs.readdirSync(dir)[0]), size, got: 0, at: Date.now() });
         return reply(200, '', { Location: 'local-upload://' + id });
       }
       if (url.startsWith('local-upload://')) {
         const id = url.slice('local-upload://'.length);
         const up = self.uploads.get(id);
         if (!up) return reply(404, '{}');
-        const bytes: number[] = Array.isArray(o.payload) ? o.payload : [];
-        fs.appendFileSync(up.file, Buffer.from(Uint8Array.from(bytes.map((b) => b & 0xff))));
+        const bytes: ArrayLike<number> = o.payload && typeof o.payload === 'object' && typeof o.payload.length === 'number' ? o.payload : [];
+        if (up.got + bytes.length > Math.max(up.size, 1) + 1024) { self.uploads.delete(id); return reply(400, '{"error":"More data than the upload announced."}'); }
+        fs.appendFileSync(up.file, bytesToBuffer(bytes));
         up.got += bytes.length;
+        up.at = Date.now();
         if (up.got < up.size) return reply(308, '');
         self.uploads.delete(id);
         return reply(200, JSON.stringify({ id }));
@@ -218,8 +238,8 @@ export class AppRuntime {
       PropertiesService: { getScriptProperties: () => props, getUserProperties: () => props, getDocumentProperties: () => props },
       LockService,
       Utilities: Object.assign({}, Utilities, {
-        newBlob(data: number[] | string, contentType?: string, name?: string) {
-          const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(Uint8Array.from(data.map((b) => b & 0xff)));
+        newBlob(data: ArrayLike<number> | string, contentType?: string, name?: string) {
+          const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : bytesToBuffer(data);
           return makeBlob(buf, contentType || 'application/octet-stream', name || 'file');
         }
       }),

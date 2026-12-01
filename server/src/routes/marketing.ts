@@ -8,9 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { marketing, runApp, run, wb } from '../app.js';
+import { marketing, runApp, run, commit } from '../app.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
-import { mktUser, mktTokenFor, mktWho, prodPasswordOk, prodActive } from '../people.js';
+import { mktUser, mktTokenFor, mktWho, mktSignOut, marketingReady, prodPasswordOk, prodActive } from '../people.js';
+import { Attempt, TOO_MANY } from '../throttle.js';
+import { revokeAll } from '../revoke.js';
 
 const BASE = '/marketing';
 
@@ -60,7 +62,8 @@ const MEDIA = `<script>
     var lb = document.getElementById('lightbox'), safe = String(url).replace(/"/g, '&quot;');
     var body = kind === 'photo' || isImg(url) ? '<img src="' + safe + '" alt="">'
       : isVid(url) ? '<video src="' + safe + '" controls autoplay playsinline style="max-width:100%;max-height:80vh"></video>'
-      : '<iframe src="' + safe + '"></iframe>';
+      : /\\.pdf(\\?|$)/i.test(String(url)) ? '<iframe src="' + safe + '"></iframe>'
+      : '<div style="background:#fff;color:#1b1a17;border-radius:12px;padding:22px 26px;font-size:15px">This file cannot be previewed here.<br><a href="' + safe + '" style="font-weight:600">Download it</a></div>';
     var c = document.createElement('div'); c.textContent = cap || '';
     lb.innerHTML = body + '<div class="lbc">' + c.innerHTML + ' · <a href="' + safe + '" target="_blank" rel="noopener">Open file ↗</a> · tap outside to close</div>';
     lb.classList.add('on');
@@ -76,9 +79,12 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
     for (const sub of ['marketing']) {
       const dir = path.join(config.dataDir, 'media', sub, id);
       if (!fs.existsSync(dir)) continue;
-      const name = fs.readdirSync(dir)[0];
+      const names = fs.readdirSync(dir);
+      const name = names.filter((n) => !n.startsWith('.'))[0];
       if (!name) break;
-      const ext = path.extname(name).toLowerCase();
+      let ext = path.extname(name).toLowerCase();
+      /* Only a page the app made itself (a printable slip) opens as a page. */
+      if (ext === '.html' && names.indexOf('.generated') === -1) ext = '.download';
       const types: Record<string, string> = {
         '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
         '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.pdf': 'application/pdf',
@@ -87,8 +93,9 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
       reply.header('Cache-Control', 'private, max-age=86400').type(types[ext] || 'application/octet-stream');
       /* Only the app's own generated documents may run as pages; anything a
          user uploaded is sent as a download unless it is a plain image or video. */
-      if (!types[ext]) reply.header('Content-Disposition', 'attachment');
-      if (ext === '.html') reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'");
+      if (!types[ext]) reply.header('Content-Disposition', 'attachment').header('Content-Security-Policy', "sandbox; default-src 'none'");
+      /* Boxed in: it may print itself, but it is not this site as far as the browser is concerned. */
+      if (ext === '.html') reply.header('Content-Security-Policy', "sandbox allow-scripts allow-modals; default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:");
       return reply.send(fs.createReadStream(path.join(dir, name)));
     }
     return reply.status(404).send({ ok: false });
@@ -104,7 +111,7 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
   /* Until its workbook has been imported there is nothing to show — and the
      app's own first run would create an administrator with a published
      default password, which must not happen on a public address. */
-  const ready = () => wb.tabsOf(marketing.id).length > 0;
+  const ready = () => marketingReady();
   const NOT_READY = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>Domestic Marketing</title><body style="font:16px/1.5 system-ui,sans-serif;background:#f4f1e9;color:#1b1a17;display:grid;place-items:center;min-height:100vh;margin:0">' +
     '<div style="max-width:440px;padding:28px"><h1 style="font-size:22px;margin:0 0 8px">Domestic Marketing is not set up yet</h1>' +
@@ -124,12 +131,20 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
   app.get(BASE, page);
   app.get(BASE + '/', page);
 
-  app.post(BASE + '/api/run/:fn', async (req, reply) => {
+  app.post(BASE + '/api/run/:fn', { bodyLimit: config.maxBodyBytes }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const fn = String((req.params as any).fn || '');
     if (!allowed.has(fn) || !ready()) return { ok: false, error: 'Unknown call.' };
     const args = Array.isArray(req.body) ? (req.body as unknown[]) : [];
-    if (fn === 'login') await new Promise((r) => setTimeout(r, 250));
+    /* The first argument is the sign-in (or, for login, the username). The
+       app reads it as text whatever was sent, so the checks here must too. */
+    if (args.length && typeof args[0] !== 'string') args[0] = args[0] === null || args[0] === undefined ? '' : String(args[0]);
+    let attempt: Attempt | null = null;
+    if (fn === 'login') {
+      attempt = new Attempt(req.ip, args[0]);
+      if (attempt.blocked) return { ok: false, error: TOO_MANY };
+      await new Promise((r) => setTimeout(r, 250));
+    }
     try {
       /* Accounts are created and changed in the admin panel, for every app. */
       if (fn === 'saveUserAdmin') {
@@ -141,6 +156,7 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
         if (u && u.linked) {
           if (!u.active || !prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Invalid username or password.' };
           const token = mktTokenFor(u.username)!;
+          attempt!.succeeded();
           return { ok: true, result: { token, boot: await runApp(marketing, 'boot', [token]) } };
         }
       }
@@ -155,10 +171,14 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
           if (!prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Current password is wrong.' };
           if (String(args[2] || '').length < 6) return { ok: false, error: 'New password must be at least 6 characters.' };
           await run('setFormsPassword', [u.username, String(args[2])]);
+          /* A new password ends every sign-in made with the old one, here and on the dashboard. */
+          await commit(() => revokeAll(u.username));
+          await mktSignOut(u.username);
           return { ok: true, result: { token: mktTokenFor(u.username) } };
         }
       }
       const result = await runApp(marketing, fn, args);
+      if (attempt) attempt.succeeded();
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {
       const msg = String((e && e.message) || e);

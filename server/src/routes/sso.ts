@@ -12,6 +12,7 @@
 import type { FastifyInstance } from 'fastify';
 import { rt, run, commit } from '../app.js';
 import { mktUser, mktTokenFor, mktWho } from '../people.js';
+import { dashKeyRevoked } from './dashboard.js';
 
 /** Runs before the page's own scripts. `want` is the sign-in this page uses. */
 export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt'): string {
@@ -29,6 +30,16 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt'): string {
         remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt);
       }
     };
+  } catch (e) {}
+  /* An iPhone zooms the whole page in when a field with small text is
+     tapped, and leaves it zoomed. This stops that; pinch-zoom still works. */
+  try {
+    if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+      document.addEventListener('DOMContentLoaded', function () {
+        var m = document.querySelector('meta[name=viewport]');
+        if (m && !/maximum-scale/.test(m.content)) m.content += ', maximum-scale=1';
+      });
+    }
   } catch (e) {}
   try {
     if (get(K[want])) return;
@@ -141,7 +152,7 @@ async function identify(b: { token?: string; key?: string; mkt?: string }): Prom
   if (b.token) {
     try { return String(((await run('fRequireSession_', [String(b.token)])) as any).username || ''); } catch { /* expired */ }
   }
-  if (b.key && rt.has('dashCheck_')) {
+  if (b.key && rt.has('dashCheck_') && !dashKeyRevoked(b.key)) {
     const who: any = rt.call('dashCheck_', [String(b.key)]);
     if (who && who.ok) return who.user.username;
   }

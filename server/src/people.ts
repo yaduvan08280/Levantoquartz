@@ -25,8 +25,14 @@ export interface MktUser {
   active: boolean; linked: boolean;
 }
 
+/**
+ * Imported, and with at least one account. Without one the app's own first
+ * run would create an administrator with a published default password —
+ * which must never happen on a public address.
+ */
 export function marketingReady(): boolean {
-  return marketing.installed && wb.tabsOf(marketing.id).length > 0;
+  if (!marketing.installed || wb.tabsOf(marketing.id).length === 0) return false;
+  try { return Number(marketing.evalIn("load_('users').length")) > 0; } catch { return false; }
 }
 
 export function mktRoles(): Record<string, string> {
@@ -80,7 +86,7 @@ export async function mktSave(c: MktChange): Promise<MktUser> {
         u.passHash = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid(), Utilities.Charset.UTF_8));
         u.mustChange = false;
       } else if (c.password) {
-        need_(String(c.password).length >= 4, 'A password needs at least 4 characters.');
+        need_(String(c.password).length >= 6, 'A password needs at least 6 characters.');
         u.salt = Utilities.getUuid().slice(0, 12); u.passHash = hash_(c.password, u.salt); u.mustChange = false;
       }
       save_('users', [u]);
@@ -89,6 +95,16 @@ export async function mktSave(c: MktChange): Promise<MktUser> {
     });
   })(${JSON.stringify(c)})`));
   return mktUser(c.username)!;
+}
+
+/**
+ * A linked person's password, role or access changed: every marketing
+ * sign-in they hold stops working (each is tied to the account's hash, which
+ * for a linked account is random and can simply be drawn again).
+ */
+export async function mktSignOut(username: string): Promise<void> {
+  const u = mktUser(username);
+  if (u && u.linked) await mktSave({ username: u.username, link: true });
 }
 
 /** A marketing sign-in for a linked person, without a password (they proved who they are elsewhere). */

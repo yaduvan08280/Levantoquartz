@@ -14,7 +14,7 @@
  */
 import type pg from 'pg';
 import {
-  type Cell, type StoredCell, decodeCell, encodeCell, displayValue, parseEntered, isEmpty
+  type Cell, type StoredCell, decodeCell, encodeCell, displayValue, parseEntered, isEmpty, cleanText
 } from './values.js';
 
 /** The production workbook, "New Base". */
@@ -31,6 +31,8 @@ export interface ComputedRange {
 export class Tab {
   id: number | null = null;
   name: string;
+  /** The name this tab has in the database (null until first stored). */
+  savedName: string | null = null;
   /** Which workbook this tab belongs to. */
   book = MAIN;
   position = 0;
@@ -233,6 +235,7 @@ export class Tab {
     this.rows.splice(beforeRow - 1, 0, ...blank);
     while (this.fmts.length < beforeRow - 1) this.fmts.push(undefined);
     this.fmts.splice(beforeRow - 1, 0, ...blankF);
+    this.moveExtras(0, beforeRow - 1, n);
     this.structural();
   }
 
@@ -240,6 +243,7 @@ export class Tab {
     if (row > this.rows.length || n < 1) return;
     this.rows.splice(row - 1, n);
     this.fmts.splice(row - 1, n);
+    this.moveExtras(0, row - 1, -n);
     this.structural();
     this.trim();
   }
@@ -254,6 +258,8 @@ export class Tab {
     }
     this.colFmt = shiftKeys(this.colFmt, afterCol + 1, n);
     this.colWidths = shiftKeys(this.colWidths, afterCol + 1, n);
+    this.headerBg = shiftKeys(this.headerBg, afterCol + 1, n);
+    this.moveExtras(1, afterCol, n);
     this.maxCols += n;
     this.structural();
   }
@@ -267,9 +273,25 @@ export class Tab {
     }
     this.colFmt = dropKeys(this.colFmt, col, n);
     this.colWidths = dropKeys(this.colWidths, col, n);
+    this.headerBg = dropKeys(this.headerBg, col, n);
+    this.moveExtras(1, col - 1, -n);
     this.maxCols = Math.max(1, this.maxCols - n);
     this.structural();
     this.trim();
+  }
+
+  /** Notes and styling the sheet editor keeps per cell ("row,col", 0-based) follow their cells. */
+  private moveExtras(axis: 0 | 1, from: number, by: number): void {
+    const cx = this.mono.cellx;
+    if (!cx) return;
+    const out: Record<string, any> = {};
+    for (const k of Object.keys(cx)) {
+      const p = k.split(',').map(Number);
+      if (by < 0 && p[axis] >= from && p[axis] < from - by) continue;      // its row or column was removed
+      if (p[axis] >= from) p[axis] += by;
+      out[p[0] + ',' + p[1]] = cx[k];
+    }
+    this.mono.cellx = out;
   }
 
   private structural(): void {
@@ -298,8 +320,13 @@ export class Tab {
     while (m > 0 && (out[m - 1] === '' || out[m - 1] === null)) m--;
     out.length = m;
     if (m === 0 && !hasFmt) return null;
-    return { cells: JSON.stringify(out), fmts: hasFmt ? JSON.stringify(f) : null };
+    return { cells: JSON.stringify(out), fmts: hasFmt ? safeJson(f) : null };
   }
+}
+
+/** JSON whose strings Postgres will accept (see cleanText). */
+function safeJson(o: unknown): string {
+  return JSON.stringify(o, (_k, v) => (typeof v === 'string' ? cleanText(v) : v));
 }
 
 function shiftKeys<T>(o: Record<number, T>, from: number, by: number): Record<number, T> {
@@ -335,6 +362,8 @@ export class Workbook {
   private removedTabs: number[] = [];
 
   private chain: Promise<void> = Promise.resolve();
+  /** The newest flush as its caller sees it: rejects if that commit failed. */
+  private last: Promise<void> = Promise.resolve();
   /** Set by computed.ts: brings a tab's computed columns up to date. */
   freshHook: FreshHook | null = null;
   loadedAt = 0;
@@ -364,6 +393,7 @@ export class Workbook {
 
   createTab(name: string, book: string = MAIN): Tab {
     if (this.byName.has(key(book, name))) throw new Error('A tab named "' + name + '" already exists.');
+    name = cleanText(name);
     const t = new Tab(name);
     t.book = book;
     t.position = this.tabsOf(book).reduce((m, x) => Math.max(m, x.position), -1) + 1;
@@ -374,7 +404,7 @@ export class Workbook {
   }
 
   renameTab(tab: Tab, name: string): void {
-    name = String(name || '').trim();
+    name = cleanText(String(name || '')).trim();
     if (!name) throw new Error('A tab needs a name.');
     if (this.byName.has(key(tab.book, name)) && this.byName.get(key(tab.book, name)) !== tab) {
       throw new Error('A tab named "' + name + '" already exists.');
@@ -390,6 +420,8 @@ export class Workbook {
     this.byName.delete(key(tab.book, tab.name));
     tab.deleted = true;
     if (tab.id !== null) this.removedTabs.push(tab.id);
+    /* A tab still being stored for the first time has no id yet: flushNow
+       removes it again once the insert has finished. */
   }
 
   /* -------------------------------------------------------------- kv -- */
@@ -406,7 +438,7 @@ export class Workbook {
   }
 
   kvSet(scope: string, key: string, value: string): void {
-    this.scope(scope).set(key, String(value));
+    this.scope(scope).set(key, cleanText(String(value)));
     this.dirtyKv.add(scope + '\u0000' + key);
   }
 
@@ -422,13 +454,33 @@ export class Workbook {
 
   /* ------------------------------------------------------------ load -- */
 
-  async load(): Promise<void> {
+  /**
+   * Read everything again from the database, in place of what is in memory.
+   * Queued behind any commit in progress, and anything changed while the
+   * reading was under way is committed and read again, so an entry made
+   * during a reload is never dropped.
+   */
+  reload(): Promise<void> {
+    const run = this.chain.then(async () => {
+      for (let i = 0; i < 20; i++) {
+        if (this.hasPending()) await this.flushNow();
+        if (await this.load(true)) return;
+      }
+      throw new Error('The data is changing too quickly to reload right now. Try again in a moment.');
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** With `careful`, gives up (false) if memory changed while the queries ran. */
+  async load(careful = false): Promise<boolean> {
     const tabs = await this.pool.query('SELECT * FROM tabs ORDER BY position, id');
     const list: Tab[] = [];
     const byId = new Map<number, Tab>();
     for (const r of tabs.rows) {
       const t = new Tab(r.name);
       t.id = r.id;
+      t.savedName = r.name;
       t.book = r.book || MAIN;
       t.position = r.position;
       t.hidden = r.hidden;
@@ -464,12 +516,14 @@ export class Workbook {
       m.set(r.key, r.value);
     }
 
+    if (careful && this.hasPending()) return false;
     this.tabs = list;
     this.byName = new Map(list.map((t) => [key(t.book, t.name), t]));
     this.kv = map;
     this.dirtyKv.clear();
     this.removedTabs = [];
     this.loadedAt = Date.now();
+    return true;
   }
 
   /* ----------------------------------------------------------- flush -- */
@@ -486,9 +540,11 @@ export class Workbook {
    * they happened.
    */
   flush(): Promise<void> {
-    if (!this.hasPending()) return this.chain;
+    if (!this.hasPending()) return this.last;
     const run = this.chain.then(() => this.flushNow());
     this.chain = run.catch(() => undefined);
+    this.last = run;
+    run.catch(() => undefined);
     return run;
   }
 
@@ -499,7 +555,7 @@ export class Workbook {
        state, and anything changed while the queries run waits for the next
        flush. */
     interface TabWork {
-      tab: Tab; meta: boolean; all: boolean;
+      tab: Tab; meta: boolean; all: boolean; isNew: boolean;
       upserts: { no: number; cells: string; fmts: string | null }[];
       deletes: number[];
     }
@@ -507,7 +563,7 @@ export class Workbook {
     for (const tab of this.tabs) {
       const isNew = tab.id === null;
       if (!isNew && !tab.dirtyAll && !tab.dirtyMeta && !tab.dirtyRows.size) continue;
-      const w: TabWork = { tab, meta: isNew || tab.dirtyMeta, all: isNew || tab.dirtyAll, upserts: [], deletes: [] };
+      const w: TabWork = { tab, meta: isNew || tab.dirtyMeta, all: isNew || tab.dirtyAll, isNew, upserts: [], deletes: [] };
       const rowsToWrite = w.all ? tab.rows.map((_, i) => i) : Array.from(tab.dirtyRows);
       for (const i of rowsToWrite) {
         const enc = i < tab.rows.length ? tab.encodeRow(i) : null;
@@ -531,6 +587,13 @@ export class Workbook {
     try {
       await client.query('BEGIN');
       for (const id of removed) await client.query('DELETE FROM tabs WHERE id = $1', [id]);
+      /* Renamed tabs step aside first, so two tabs can swap names in one commit. */
+      for (const w of work) {
+        const t = w.tab;
+        if (!w.isNew && w.meta && t.savedName !== null && t.savedName !== t.name) {
+          await client.query('UPDATE tabs SET name = $2 WHERE id = $1', [t.id, '~renaming~' + t.id]);
+        }
+      }
       for (const w of work) {
         const t = w.tab;
         if (t.id === null) {
@@ -538,14 +601,14 @@ export class Workbook {
             `INSERT INTO tabs(name, position, hidden, frozen_rows, frozen_cols, max_cols, col_formats, col_widths, meta, book)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
             [t.name, t.position, t.hidden, t.frozenRows, t.frozenCols, t.maxCols,
-             JSON.stringify(t.colFmt), JSON.stringify(t.colWidths), JSON.stringify({ headerBg: t.headerBg, mono: t.mono }), t.book]);
+             safeJson(t.colFmt), JSON.stringify(t.colWidths), safeJson({ headerBg: t.headerBg, mono: t.mono }), t.book]);
           t.id = r.rows[0].id;
         } else if (w.meta) {
           await client.query(
             `UPDATE tabs SET name=$2, position=$3, hidden=$4, frozen_rows=$5, frozen_cols=$6,
                     max_cols=$7, col_formats=$8, col_widths=$9, meta=$10, updated_at=now() WHERE id=$1`,
             [t.id, t.name, t.position, t.hidden, t.frozenRows, t.frozenCols, t.maxCols,
-             JSON.stringify(t.colFmt), JSON.stringify(t.colWidths), JSON.stringify({ headerBg: t.headerBg, mono: t.mono })]);
+             safeJson(t.colFmt), JSON.stringify(t.colWidths), safeJson({ headerBg: t.headerBg, mono: t.mono })]);
         }
         if (w.all) await client.query('DELETE FROM tab_rows WHERE tab_id = $1', [t.id]);
         if (w.deletes.length) {
@@ -571,6 +634,10 @@ export class Workbook {
         }
       }
       await client.query('COMMIT');
+      for (const w of work) {
+        w.tab.savedName = w.tab.name;
+        if (w.isNew && w.tab.deleted && w.tab.id !== null) this.removedTabs.push(w.tab.id);   // deleted while being stored
+      }
     } catch (e) {
       try { await client.query('ROLLBACK'); } catch { /* connection already gone */ }
       this.restore(work, kvWork, removed);
@@ -581,9 +648,10 @@ export class Workbook {
   }
 
   /** A failed commit: mark the same changes pending again so the next flush retries them. */
-  private restore(work: { tab: Tab; meta: boolean; all: boolean; upserts: { no: number }[]; deletes: number[] }[],
+  private restore(work: { tab: Tab; meta: boolean; all: boolean; isNew: boolean; upserts: { no: number }[]; deletes: number[] }[],
                   kvWork: { scope: string; key: string }[], removed: number[]): void {
     for (const w of work) {
+      if (w.isNew) w.tab.id = null;                     // its insert was rolled back
       if (w.all) w.tab.dirtyAll = true;
       if (w.meta) w.tab.dirtyMeta = true;
       w.upserts.forEach((u) => w.tab.dirtyRows.add(u.no - 1));
@@ -596,7 +664,7 @@ export class Workbook {
   /** Replace every tab of one workbook (used by the importer). The others are untouched. */
   replaceAll(tabs: Tab[], book: string = MAIN): void {
     for (const t of this.tabs) if (t.book === book && t.id !== null) this.removedTabs.push(t.id);
-    tabs.forEach((t, i) => { t.id = null; t.book = book; t.position = i; t.dirtyAll = true; t.dirtyMeta = true; });
+    tabs.forEach((t, i) => { t.id = null; t.savedName = null; t.book = book; t.position = i; t.dirtyAll = true; t.dirtyMeta = true; });
     this.tabs = this.tabs.filter((t) => t.book !== book).concat(tabs);
     this.byName = new Map(this.tabs.map((t) => [key(t.book, t.name), t]));
   }

@@ -136,17 +136,17 @@ export const Utilities = {
     return (typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(Uint8Array.from(v.map((b) => b & 0xff))))
       .toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
   },
-  base64DecodeWebSafe: (s: string) => Array.from(Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64')).map((b) => (b > 127 ? b - 256 : b)),
+  base64DecodeWebSafe: (s: string) => signedBytes(Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64')),
   /* The one sleep in the logic slows password guessing. A sleep here would
      stall every other user for the same time, so the pause is applied to the
      sign-in response instead (routes/forms.ts). */
   sleep(_ms: number) { /* see above */ },
-  base64Decode: (s: string) => Array.from(Buffer.from(String(s), 'base64')).map((b) => (b > 127 ? b - 256 : b)),
-  base64Encode(v: string | number[]) {
-    return (typeof v === 'string' ? Buffer.from(v, 'utf8') : Buffer.from(Uint8Array.from(v.map((b) => b & 0xff)))).toString('base64');
+  base64Decode: (s: string) => signedBytes(Buffer.from(String(s), 'base64')),
+  base64Encode(v: string | ArrayLike<number>) {
+    return (typeof v === 'string' ? Buffer.from(v, 'utf8') : bytesToBuffer(v)).toString('base64');
   },
-  newBlob(data: number[] | string, contentType?: string, name?: string) {
-    const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : Buffer.from(Uint8Array.from(data.map((b) => b & 0xff)));
+  newBlob(data: ArrayLike<number> | string, contentType?: string, name?: string) {
+    const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : bytesToBuffer(data);
     return makeBlob(buf, contentType || 'application/octet-stream', name || 'file');
   },
   parseDate(s: string) { return new Date(s); }
@@ -161,10 +161,33 @@ export interface Blob {
   getDataAsString(): string;
 }
 
+/* Apps Script hands bytes to code as signed numbers (-128..127). A typed
+   array says the same in one byte each; a plain array of numbers for a 12 MB
+   video would take a hundred times that. */
+export function signedBytes(buf: Buffer): any {
+  return new Int8Array(buf.buffer, buf.byteOffset, buf.length);
+}
+export function bytesToBuffer(data: ArrayLike<number>): Buffer {
+  if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const out = Buffer.allocUnsafe(data.length);
+  for (let i = 0; i < data.length; i++) out[i] = (data[i] as number) & 0xff;
+  return out;
+}
+
+/** Refuse new files when the disk is nearly full, rather than fill it and stop the database. */
+export function needDiskSpace(dir: string): void {
+  try {
+    const st = fs.statfsSync(dir);
+    if (st.bavail * st.bsize < 1024 * 1024 * 1024) throw new Error('DISK');
+  } catch (e: any) {
+    if (e && e.message === 'DISK') throw new Error('The server is short of disk space. Tell the administrator; nothing was uploaded.');
+  }
+}
+
 export function makeBlob(buf: Buffer, contentType: string, name: string): Blob {
   const b: Blob = {
     _buf: buf,
-    getBytes: () => Array.from(buf).map((x) => (x > 127 ? x - 256 : x)),
+    getBytes: () => signedBytes(buf),
     getContentType: () => contentType,
     getName: () => name,
     setName(n: string) { name = n; return b; },
@@ -335,7 +358,8 @@ export const DriveApp = {
   getFolderById(id: string) {
     const rel = relFor(id);
     const abs = path.resolve(mediaRoot(), rel);
-    if (!abs.startsWith(path.resolve(mediaRoot())) || !fs.existsSync(abs)) throw new Error('Folder not found.');
+    const root = path.resolve(mediaRoot());
+    if ((abs !== root && !abs.startsWith(root + path.sep)) || !fs.existsSync(abs)) throw new Error('Folder not found.');
     return makeFolder(rel);
   },
   getFoldersByName: (name: string) => makeFolder('').getFoldersByName(name),

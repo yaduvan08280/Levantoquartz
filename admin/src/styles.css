@@ -104,8 +104,31 @@ iframe.sheet { width: 100%; height: 100%; border: 0; display: block; }
   .shell { flex-direction: column; } .side { width: auto; flex-direction: row; align-items: center; padding: 8px; overflow-x: auto; }
   .side .brand { padding: 0 8px; } .side .brand div:last-child, .who { display: none; } .side nav, .side .foot { flex-direction: row; border: 0; margin: 0; padding: 0; }
   .nav { white-space: nowrap; } .main { padding: 16px; } .two, .grid { grid-template-columns: 1fr; }
-  .tbl th:nth-child(4), .tbl td:nth-child(4) { display: none; }
+  /* Tables become a list of cards: every column stays reachable on a phone. */
+  .tbl, .tbl tbody { display: block; } .tbl thead { display: none; }
+  .tbl tr { display: block; padding: 10px 0; border-bottom: 1px solid #f0ede4; position: relative; }
+  .tbl tr:last-child { border-bottom: 0; }
+  .tbl td { display: block; padding: 2px 14px; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .tbl td.num { white-space: normal; font-size: 12px; color: var(--ink3); }
+  .tbl td.right { text-align: left; padding-top: 8px; }
+  .tbl td.pad { padding: 18px 14px; }
+  .head { flex-wrap: wrap; align-items: flex-start; } .toolbar .search { max-width: none; flex: 1 1 200px; }
+  .card.pad, .pad { padding: 14px; }
+  .drawer .body { padding: 14px; } .drawer header, .drawer footer { padding: 12px 14px; } .drawer footer { flex-wrap: wrap; }
+  .confirm input { width: 100%; }
 }
+/* Phones zoom the whole page in when a field's text is under 16px, and a
+   finger needs more room than a mouse pointer. */
+@media (pointer: coarse), (max-width: 760px) {
+  input[type=text], input[type=password], input:not([type]), .search, select, textarea { font-size: 16px; }
+  .btn { min-height: 40px; } .btn.sm { min-height: 36px; padding: 6px 14px; }
+  .nav { min-height: 40px; } .seg button { min-height: 40px; padding: 7px 14px; }
+  .radio, .check { padding: 4px 0; } .radio input, .check input { width: 18px; height: 18px; flex: none; }
+}
+.drawer .x { min-width: 44px; min-height: 44px; margin: -8px -10px -8px 0; }
+html { -webkit-text-size-adjust: 100%; }
+.side { padding-top: max(16px, env(safe-area-inset-top)); }
+.drawer footer { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
 
 /* user editor: one block per app */
 fieldset.offset { background: #faf8f2; }

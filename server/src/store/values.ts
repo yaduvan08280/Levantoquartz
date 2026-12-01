@@ -22,8 +22,15 @@ export function isEmpty(v: unknown): boolean {
   return v === '' || v === null || v === undefined;
 }
 
+/** A time of day is a moment on 30/12/1899; any other day is a real date. */
 export function isTimeOnly(d: Date): boolean {
-  return d.getFullYear() <= 1900;
+  return d.getFullYear() === TIME_EPOCH_YEAR && d.getMonth() === 11 && d.getDate() === 30;
+}
+
+/** Text Postgres can store: no NUL, and no half of a character pair (a cut-off emoji). */
+export function cleanText(s: string): string {
+  if (s.indexOf('\u0000') !== -1) s = s.replace(/\u0000/g, '');
+  return (s as any).isWellFormed && !(s as any).isWellFormed() ? (s as any).toWellFormed() : s;
 }
 
 export function timeOfDay(h: number, m: number, s = 0): Date {
@@ -41,6 +48,7 @@ export function encodeCell(v: Cell): StoredCell {
     return { $d: v.getTime() };
   }
   if (typeof v === 'number' && !isFinite(v)) return '';
+  if (typeof v === 'string') return cleanText(v);
   return v === undefined || v === null ? '' : v;
 }
 
@@ -114,7 +122,7 @@ export function parseEntered(value: unknown): Parsed {
   m = RE_DMY.exec(t);
   if (m) {
     const d = +m[1], mo = +m[2], y = +m[3];
-    if (validDate(y, mo, d)) {
+    if (y >= 1900 && validDate(y, mo, d)) {
       if (m[4] !== undefined) {
         const h = +m[4], mi = +m[5], s = m[6] ? +m[6] : 0;
         if (h < 24 && mi < 60 && s < 60) {
@@ -128,7 +136,7 @@ export function parseEntered(value: unknown): Parsed {
   m = RE_YMD.exec(t);
   if (m) {
     const y = +m[1], mo = +m[2], d = +m[3];
-    if (validDate(y, mo, d)) {
+    if (y >= 1900 && validDate(y, mo, d)) {
       if (m[4] !== undefined) {
         const h = +m[4], mi = +m[5], s = m[6] ? +m[6] : 0;
         if (h < 24 && mi < 60 && s < 60) {
@@ -225,7 +233,7 @@ export function normaliseDateFormat(fmt: string): string {
   if (!fmt) return fmt;
   let f = fmt.replace(/\[\$-[0-9A-Fa-f]+\]/g, '').replace(/\\/g, '').replace(/;@$/, '').replace(/"([^"]*)"/g, "'$1'");
   if (/^general$/i.test(f)) return '';
-  const hasAmPm = /am\/pm|a\/p/i.test(f);
+  const hasAmPm = /am\/pm|a\/p/i.test(f) || /(^|[^a-z'])a($|[^a-z'])/i.test(f.replace(/'[^']*'/g, ''));
   const tokens = f.match(/'[^']*'|am\/pm|a\/p|y+|m+|d+|h+|s+|./gi) || [];
   const out: string[] = [];
   for (let i = 0; i < tokens.length; i++) {

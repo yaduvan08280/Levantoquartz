@@ -13,7 +13,9 @@ import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
-import { mktUsers, mktUser, mktSave, mktRoles, marketingReady, type MktUser } from '../people.js';
+import { mktUsers, mktUser, mktSave, mktSignOut, mktRoles, marketingReady, type MktUser } from '../people.js';
+import { Attempt, TOO_MANY } from '../throttle.js';
+import { revokeAll } from '../revoke.js';
 
 interface Admin { username: string; display: string; super: boolean }
 
@@ -86,6 +88,7 @@ function listUsers() {
   const t = usersTab();
   const cols = userCols(t);
   const roles: string[] = rt.global('FORMS_ROLES');
+  const superCol = superColumn();
   const out: any[] = [];
   for (let r = 2; r <= t.lastRow(); r++) {
     const username = String(t.get(r, 1)).trim();
@@ -106,7 +109,10 @@ function listUsers() {
       role,
       telegramLinked: !!String(t.get(r, cols['Telegram Chat ID']) || '').trim(),
       super: isSuper(username),
-      superFixed: isNamedSuper(username)
+      superFixed: isNamedSuper(username),
+      /* Named in the settings or marked on the row, whatever the role or
+         state right now: only a super admin may touch this account. */
+      guarded: isNamedSuper(username) || (superCol > 0 && String(t.get(r, superCol)).trim().toUpperCase() === 'YES')
     });
   }
   return out;
@@ -129,24 +135,35 @@ function listPeople() {
     out.push({
       row: 0, username: m.username, display: m.name || m.username, assigned: '', all: false, forms: [],
       active: m.active, hasPassword: true, lastLogin: '', role: '', telegramLinked: false,
-      super: false, superFixed: false, prod: false, mkt: m
+      super: false, superFixed: false, guarded: isNamedSuper(m.username), prod: false, mkt: m
     });
   }
   return out;
 }
 
-/** Apply the Marketing part of a user form. `hasProd`: the person also has a production account. */
-async function applyMarketing(username: string, display: string, hasProd: boolean, m: any, password?: string): Promise<string | null> {
-  if (!m || typeof m !== 'object') return null;
+/** Everything that could refuse the Marketing part of a user form — checked before anything is saved. */
+function checkMarketing(username: string, hasProd: boolean, m: any): void {
+  if (!m || typeof m !== 'object') return;
   if (!marketingReady()) throw new HttpError(400, 'Domestic Marketing has no data yet. Import its workbook first (Import & backup).');
+  if (m.access === false) return;
   const cur = mktUser(username);
-  if (m.access === false) {
-    if (cur && cur.active) { await mktSave({ username, active: false }); return 'access removed'; }
-    return null;
-  }
   if (cur && hasProd && !cur.linked && m.link !== true) {
     throw new HttpError(409, 'A separate Marketing account called "' + cur.username + '" already exists (' + (cur.name || 'no name') +
       '). Tick "This is the same person" to join the two, or leave Marketing access off.');
+  }
+  const role = String(m.role || (cur && cur.role) || '');
+  if (!mktRoles()[role]) throw new HttpError(400, 'Pick a role for Marketing.');
+}
+
+/** Apply the Marketing part of a user form. `hasProd`: the person also has a production account. */
+async function applyMarketing(username: string, display: string, hasProd: boolean, m: any, password?: string): Promise<string | null> {
+  if (!m || typeof m !== 'object') return null;
+  checkMarketing(username, hasProd, m);
+  const cur = mktUser(username);
+  if (m.access === false) {
+    /* A separate account that only shares the name is someone else's: leave it alone. */
+    if (cur && cur.active && (cur.linked || !hasProd)) { await mktSave({ username, active: false }); return 'access removed'; }
+    return null;
   }
   const link = hasProd ? true : undefined;
   await mktSave({
@@ -184,7 +201,7 @@ function assignedText(forms: unknown, all: unknown): string {
 
 function checkPassword(p: unknown): string {
   const s = String(p === undefined || p === null ? '' : p);
-  if (s.length < 4) throw new HttpError(400, 'A password needs at least 4 characters.');
+  if (s.length < 6) throw new HttpError(400, 'A password needs at least 6 characters.');
   if (s.length > 200) throw new HttpError(400, 'That password is too long.');
   return s;
 }
@@ -230,9 +247,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/admin/login', async (req) => {
     const b = (req.body || {}) as any;
+    const attempt = new Attempt(req.ip, b.username);
+    if (attempt.blocked) throw new HttpError(429, TOO_MANY);
     await new Promise((r) => setTimeout(r, 250));
     const res: any = await run('api_login', [String(b.username || ''), String(b.password || '')]);
     if (!res || !res.ok) throw new HttpError(401, (res && res.error) || 'Could not sign in.');
+    attempt.succeeded();
     if (res.user.role !== 'admin') {
       await run('api_logout', [res.token]);
       throw new HttpError(403, 'This area is for administrators.');
@@ -295,6 +315,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     }
     const password = checkPassword(b.password);
     if (findUserRow(usersTab(), username) || mktUser(username)) throw new HttpError(409, 'There is already a user called "' + username + '".');
+    /* That name is a super admin by the server's settings: whoever holds it is one. */
+    if (isNamedSuper(username) && !me.super) throw new HttpError(403, 'Only a super admin can create the account "' + username + '".');
     if (b.prod === false) {
       /* Marketing only: an account in that app, with its own password. */
       if (!b.mkt || b.mkt.access === false) throw new HttpError(400, 'Give the person access to at least one app.');
@@ -305,6 +327,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const roles: string[] = rt.global('FORMS_ROLES');
     const role = roles.indexOf(String(b.role)) === -1 ? 'operator' : String(b.role);
     const assigned = assignedText(b.forms, b.all);
+    if (b.mkt && b.mkt.access) checkMarketing(username, true, b.mkt);
     await commit(() => {
       const t = usersTab();
       const cols = userCols(t);
@@ -317,7 +340,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       t.set(r, 6, b.active === false ? 'NO' : 'YES');
       t.set(r, cols['Role'], role);
       if (b.super === true && me.super && role === 'admin') setSuper(t, r, true);
+      revokeAll(username);                            // nothing issued to an earlier holder of this name survives
     });
+    rt.cache.clearData();
     const mk = b.mkt && b.mkt.access ? await applyMarketing(username, String(b.display || '').trim() || username.toUpperCase(), true, b.mkt) : null;
     await audit(me.username, 'user.create', { detail: { username, role, forms: assigned, ...(mk ? { marketing: mk } : {}) } });
     return { ok: true, users: listPeople() };
@@ -332,6 +357,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       /* Someone who only has a marketing account. */
       const m = mktUser(target);
       if (!m) throw new HttpError(404, 'No user called "' + target + '".');
+      if (isNamedSuper(m.username) && !me.super) throw new HttpError(403, 'Only a super admin can change the account "' + m.username + '".');
+      if (b.display !== undefined && !String(b.display).trim()) throw new HttpError(400, 'The display name cannot be empty.');
+      if (b.mkt) checkMarketing(m.username, !!b.grantProd, b.grantProd ? { ...b.mkt, link: true } : b.mkt);
       if (b.grantProd) {
         /* Give them the production side too: from now on one password, set here. */
         const password = checkPassword(b.password);
@@ -348,7 +376,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           t.set(r, 5, rt.call('fHash_', [password]) as string);
           t.set(r, 6, 'YES');
           t.set(r, cols['Role'], role);
+          revokeAll(m.username);
         });
+        rt.cache.clearData();
         await mktSave({ username: m.username, link: true });
         changed.production = 'access given, role ' + role;
       } else if (b.password) {
@@ -359,11 +389,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         await mktSave({ username: m.username, name: String(b.display).trim() });
         changed.display = String(b.display).trim();
       }
-      const mk = await applyMarketing(m.username, '', !!b.grantProd, b.mkt);
+      const mk = await applyMarketing(m.username, '', !!b.grantProd, b.grantProd && b.mkt ? { ...b.mkt, link: true } : b.mkt);
       if (mk) changed.marketing = mk;
       if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } });
       return { ok: true, users: listPeople() };
     }
+    let signOut = false;
+    if (b.mkt) checkMarketing(target.toLowerCase(), true, b.mkt);
     await commit(() => {
       const t = usersTab();
       const cols = userCols(t);
@@ -372,9 +404,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const current = listUsers().find((u) => u.row === r)!;
       const isSelf = current.username.toLowerCase() === me.username.toLowerCase();
       const roles: string[] = rt.global('FORMS_ROLES');
-      /* Otherwise an admin could reset a super admin's password and sign in as them. */
-      if (current.super && !me.super) throw new HttpError(403, 'Only a super admin can change a super admin.');
+      /* Otherwise an admin could reset a super admin's password and sign in
+         as them — or wake a switched-off one and do the same. */
+      if ((current.super || current.guarded) && !me.super) throw new HttpError(403, 'Only a super admin can change a super admin.');
 
+      /* Every check first, every change after: a request that is refused
+         leaves nothing half-done behind. */
+      const todo: (() => void)[] = [];
       const newRole = b.role === undefined ? current.role : (roles.indexOf(String(b.role)) === -1 ? 'operator' : String(b.role));
       const newActive = b.active === undefined ? current.active : !!b.active;
       if (current.role === 'admin' && current.active && (newRole !== 'admin' || !newActive)) {
@@ -384,47 +420,61 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       if (b.display !== undefined) {
         const d = String(b.display).trim();
         if (!d) throw new HttpError(400, 'The display name cannot be empty.');
-        if (d !== current.display) { t.set(r, 2, d); changed.display = d; }
+        if (d !== current.display) todo.push(() => { t.set(r, 2, d); changed.display = d; });
       }
       if (b.forms !== undefined || b.all !== undefined) {
         const a = assignedText(b.forms, b.all);
-        if (a !== current.assigned) { t.set(r, 3, a); changed.forms = a; }
+        if (a !== current.assigned) todo.push(() => { t.set(r, 3, a); changed.forms = a; });
       }
-      if (newRole !== current.role) { t.set(r, cols['Role'], newRole); changed.role = newRole; }
-      if (newActive !== current.active) { t.set(r, 6, newActive ? 'YES' : 'NO'); changed.active = newActive; }
+      if (newRole !== current.role) todo.push(() => { t.set(r, cols['Role'], newRole); changed.role = newRole; });
+      if (newActive !== current.active) todo.push(() => { t.set(r, 6, newActive ? 'YES' : 'NO'); changed.active = newActive; });
       if (b.password !== undefined && b.password !== '') {
-        t.set(r, 5, rt.call('fHash_', [checkPassword(b.password)]) as string);
-        t.set(r, 4, '');
-        changed.password = 'changed';
+        const hash = rt.call('fHash_', [checkPassword(b.password)]) as string;
+        todo.push(() => { t.set(r, 5, hash); t.set(r, 4, ''); changed.password = 'changed'; });
       }
+      let wantSuper = current.guarded && !current.superFixed;
       if (b.super !== undefined && !!b.super !== current.super) {
         if (!me.super) throw new HttpError(403, 'Only a super admin can make someone a super admin.');
         if (current.superFixed) throw new HttpError(400, 'This account is a super admin by the server\'s settings (SUPER_ADMINS) and stays one.');
-        if (b.super && newRole !== 'admin') throw new HttpError(400, 'A super admin must have the role admin.');
+        if (b.super && (newRole !== 'admin' || !newActive)) throw new HttpError(400, 'A super admin must be an active user with the role admin.');
         if (!b.super && isSelf) throw new HttpError(400, 'You cannot take super admin away from yourself.');
-        setSuper(t, r, !!b.super);
+        wantSuper = !!b.super;
         changed.super = !!b.super;
       }
+      /* Someone who stops being an active admin stops being a super admin
+         for good, not until the day they are made an admin again. */
+      if (newRole !== 'admin' || !newActive) wantSuper = false;
+      if (!current.superFixed && wantSuper !== (current.guarded && !current.superFixed)) todo.push(() => setSuper(t, r, wantSuper));
       if (b.unlinkTelegram) {
-        t.set(r, cols['Telegram Chat ID'], '');
-        t.set(r, cols['Telegram Code'], '');
-        changed.telegram = 'unlinked';
+        todo.push(() => {
+          t.set(r, cols['Telegram Chat ID'], '');
+          t.set(r, cols['Telegram Code'], '');
+          changed.telegram = 'unlinked';
+        });
       }
-      /* Open sessions hold the old forms and role, so they end here. The
-         admin's own session survives a change to their own name or forms. */
-      if (!isSelf && (changed.forms || changed.role || changed.active !== undefined || changed.password)) {
-        dropSessions(current.username);
-      }
+      todo.forEach((f) => f());
+      /* Open sign-ins hold the old forms and role, so they end here — on
+         every screen. The admin's own survive a change to their own name or
+         forms. A new password always ends the dashboard and marketing ones. */
+      const security = changed.role !== undefined || changed.active !== undefined || changed.password !== undefined;
+      if (!isSelf && (changed.forms || security)) dropSessions(current.username);
+      if (security && (!isSelf || changed.password)) { revokeAll(current.username); signOut = true; }
     });
-    if (b.mkt) {
-      const person = listUsers().find((u) => u.username.toLowerCase() === target.toLowerCase());
-      const mk = await applyMarketing(target.toLowerCase(), person ? person.display : '', true, b.mkt);
-      if (mk) changed.marketing = mk;
-    } else if (changed.display) {
-      const m = mktUser(target);
-      if (m && m.linked) await mktSave({ username: m.username, name: String(changed.display) });
+    rt.cache.clearData();
+    if (signOut) { try { await mktSignOut(target); } catch (e: any) { req.log.warn({ err: String(e && e.message) }, 'marketing sign-out failed'); } }
+    try {
+      if (b.mkt) {
+        const person = listUsers().find((u) => u.username.toLowerCase() === target.toLowerCase());
+        const mk = await applyMarketing(target.toLowerCase(), person ? person.display : '', true, b.mkt);
+        if (mk) changed.marketing = mk;
+      } else if (changed.display) {
+        const m = mktUser(target);
+        if (m && m.linked) await mktSave({ username: m.username, name: String(changed.display) });
+      }
+    } finally {
+      /* What did change is on record even if the Marketing part was refused. */
+      if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } });
     }
-    if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } });
     return { ok: true, users: listPeople() };
   });
 
@@ -434,6 +484,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const m = mktUser(target);
     if (!findUserRow(usersTab(), target)) {
       if (!m) throw new HttpError(404, 'No user called "' + target + '".');
+      if (isNamedSuper(m.username) && !me.super) throw new HttpError(403, 'Only a super admin can remove the account "' + m.username + '".');
       /* Their visits and orders carry their name, so the record stays; they just cannot sign in. */
       await mktSave({ username: m.username, active: false });
       await audit(me.username, 'user.delete', { detail: { username: target, marketing: 'access removed' } });
@@ -444,14 +495,17 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const r = findUserRow(t, target);
       if (target.toLowerCase() === me.username.toLowerCase()) throw new HttpError(400, 'You cannot delete your own account.');
       const u = listUsers().find((x) => x.row === r)!;
-      if (u.super && !me.super) throw new HttpError(403, 'Only a super admin can delete a super admin.');
+      if ((u.super || u.guarded) && !me.super) throw new HttpError(403, 'Only a super admin can delete a super admin.');
       if (u.role === 'admin' && u.active && activeAdmins(u.username) === 0) {
         throw new HttpError(400, 'This is the last administrator.');
       }
       dropSessions(u.username);
+      revokeAll(u.username);
       t.deleteRows(r, 1);
     });
-    if (m && m.active) await mktSave({ username: m.username, active: false });
+    rt.cache.clearData();
+    /* Their own marketing access goes with them; a separate account that only shares the name does not. */
+    if (m && m.active && m.linked) await mktSave({ username: m.username, active: false });
     await audit(me.username, 'user.delete', { detail: { username: target } });
     return { ok: true, users: listPeople() };
   });
@@ -522,14 +576,21 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
             /* Written as the same wall-clock reading, which is what a sheet stores. */
             cell.value = isTimeOnly(v)
               ? new Date(Date.UTC(1899, 11, 30, v.getHours(), v.getMinutes(), v.getSeconds()))
-              : new Date(Date.UTC(v.getFullYear(), v.getMonth(), v.getDate(), v.getHours(), v.getMinutes(), v.getSeconds()));
-            cell.numFmt = (t.format(r, c) || (isTimeOnly(v) ? 'HH:mm' : 'dd/MM/yyyy HH:mm:ss')).replace(/M/g, 'm').replace(/H/g, 'h').replace(/hh:mm/g, 'hh:mm');
+              : new Date(Date.UTC(v.getFullYear(), v.getMonth(), v.getDate(), v.getHours(), v.getMinutes(), v.getSeconds(), v.getMilliseconds()));
+            const clock = v.getHours() || v.getMinutes() || v.getSeconds();
+            cell.numFmt = (t.format(r, c) || (isTimeOnly(v) ? (v.getSeconds() ? 'HH:mm:ss' : 'HH:mm') : clock ? 'dd/MM/yyyy HH:mm:ss' : 'dd/MM/yyyy')).replace(/M/g, 'm').replace(/H/g, 'h').replace(/hh:mm/g, 'hh:mm');
           } else {
             cell.value = v as any;
             const f = t.format(r, c);
-            if (f && f !== 'General' && typeof v === 'number') cell.numFmt = f;
+            if (f && f !== 'General' && (typeof v === 'number' || f === '@')) cell.numFmt = f;
           }
         }
+      }
+      /* What a restore needs beyond the values: text columns and header colours. */
+      for (const c of Object.keys(t.colFmt)) if (t.colFmt[+c] === '@') ws.getColumn(+c).numFmt = '@';
+      for (const c of Object.keys(t.headerBg)) {
+        const bg = String(t.headerBg[+c] || '');
+        if (/^#[0-9a-f]{6}$/i.test(bg)) ws.getCell(1, +c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + bg.slice(1).toUpperCase() } };
       }
     }
     const buf = await book.xlsx.writeBuffer();
@@ -542,8 +603,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/admin/reload', async (req) => {
     const me = await requireSuper(req);
-    await wb.flush();
-    await wb.load();
+    await wb.reload();
     refreshAll(wb);
     rt.cache.clearData();
     bridge.reloadAll();

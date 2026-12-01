@@ -131,8 +131,13 @@ export class Range {
       for (let c = 0; c < this.numCols; c++) this.tab.setColFormat(this.col + c, fmt);
       return this;
     }
-    for (let r = 0; r < this.numRows; r++) {
-      for (let c = 0; c < this.numCols; c++) this.tab.setFormat(this.row + r, this.col + c, fmt);
+    /* "From row 2 to the bottom of the sheet" is a column format: rows that
+       do not exist yet must take it too (text columns keep leading zeros). */
+    const toBottom = this.row + this.numRows - 1 >= this.tab.gridRows();
+    if (toBottom) for (let c = 0; c < this.numCols; c++) this.tab.setColFormat(this.col + c, fmt);
+    const lastRow = Math.min(this.row + this.numRows - 1, this.tab.lastRow());
+    for (let r = this.row; r <= lastRow; r++) {
+      for (let c = 0; c < this.numCols; c++) this.tab.setFormat(r, this.col + c, toBottom ? '' : fmt);
     }
     return this;
   }
@@ -205,7 +210,10 @@ export class Sheet {
   isSheetHidden(): boolean { return this.tab.hidden; }
 
   getRange(a: number | string, b?: number, c?: number, d?: number): Range {
-    if (typeof a === 'string') return this.rangeA1(a);
+    if (typeof a === 'string' && !/^\d+$/.test(a.trim())) return this.rangeA1(a);
+    a = Number(a); b = Number(b);
+    if (c !== undefined) c = Number(c);
+    if (d !== undefined) d = Number(d);
     const numRows = c === undefined ? 1 : c;
     const numCols = d === undefined ? 1 : d;
     if (!(a >= 1) || !((b as number) >= 1) || numRows < 1 || numCols < 1) {
