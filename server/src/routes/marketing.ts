@@ -45,6 +45,19 @@ const BRIDGE = `<script>
 })();
 </script>`;
 
+/* The app's script keeps everything to itself (it is one closed function).
+   This line is slipped in at its very end as the page is served, and hands
+   out the few things the additions below need: its data, and its two
+   helpers for showing a file. The file on disk is not changed. */
+const INSIDE = `
+;try { window.__levApp = {
+  S: S,
+  thumbUrl: function (u, w) { return thumbUrl(u, w); },
+  wrapThumb: function (f) { var o = thumbUrl; thumbUrl = function (u, w) { return f(u, w, o); }; },
+  wrapLightbox: function (f) { var o = lightbox; lightbox = function (u, k, c) { return f(u, k, c, o); }; }
+}; } catch (e) {}
+`;
+
 /* The page builds Google Drive thumbnail and preview links from a file's id.
    Files uploaded here are not on Drive, so for those (and only those) the
    same three helpers answer with this server's addresses. Older records that
@@ -54,12 +67,13 @@ const MEDIA = `<script>
   var mine = function (url) { return /\\/files\\/d\\/[\\w-]{20,}\\//.test(String(url || '')) && String(url).indexOf('drive.google') < 0; };
   var isImg = function (url) { return /\\.(jpe?g|png|gif|webp|heic)(\\?|$)/i.test(String(url)); };
   var isVid = function (url) { return /\\.(mp4|mov|webm|m4v|3gp)(\\?|$)/i.test(String(url)); };
-  var thumb0 = window.thumbUrl, light0 = window.lightbox;
-  if (typeof thumb0 === 'function') window.thumbUrl = function (url, w) {
+  var app = window.__levApp;
+  if (!app) return;
+  app.wrapThumb(function (url, w, thumb0) {
     if (!mine(url)) return thumb0(url, w);
     return isImg(url) ? url : '';
-  };
-  if (typeof light0 === 'function') window.lightbox = function (url, kind, cap) {
+  });
+  app.wrapLightbox(function (url, kind, cap, light0) {
     if (!mine(url)) return light0(url, kind, cap);
     var lb = document.getElementById('lightbox'), safe = String(url).replace(/"/g, '&quot;');
     var body = kind === 'photo' || isImg(url) ? '<img src="' + safe + '" alt="">'
@@ -69,9 +83,19 @@ const MEDIA = `<script>
     var c = document.createElement('div'); c.textContent = cap || '';
     lb.innerHTML = body + '<div class="lbc">' + c.innerHTML + ' · <a href="' + safe + '" target="_blank" rel="noopener">Open file ↗</a> · tap outside to close</div>';
     lb.classList.add('on');
-  };
+  });
 })();
 </script>`;
+
+/* Additions to the screen that are ours, not the original app's: the map's
+   full view and customer photos in lists (server/extras/marketing.html). */
+let extrasText: string | null = null;
+function extras(): string {
+  if (extrasText === null || process.env.NODE_ENV !== 'production') {
+    try { extrasText = fs.readFileSync(path.join(config.root, 'extras', 'marketing.html'), 'utf8'); } catch { extrasText = ''; }
+  }
+  return extrasText;
+}
 
 export async function marketingRoutes(app: FastifyInstance): Promise<void> {
   /* Uploaded files of every app that keeps its own (photos, videos, slips). */
@@ -124,10 +148,12 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
     if (!ready()) return reply.header('Cache-Control', 'no-store').type('text/html; charset=utf-8').send(NOT_READY);
     const out: any = await runApp(marketing, 'doGet', [{ parameter: {} }]);
     let html = String(out._content);
+    const end = html.lastIndexOf('})();');
+    if (end !== -1) html = html.slice(0, end) + INSIDE + html.slice(end);
     const meta = (out._meta || []).map((m: string[]) => '<meta name="' + m[0] + '" content="' + m[1] + '">').join('');
     const title = out._title ? '<title>' + String(out._title).replace(/</g, '&lt;') + '</title>' : '';
     html = html.replace(/<head([^>]*)>/i, (m) => m + title + meta + ssoSnippet('mkt') + BRIDGE);
-    html = html.replace(/<\/body>/i, () => PHONE_CSS.mkt + MEDIA + switcherSnippet('mkt') + '</body>');
+    html = html.replace(/<\/body>/i, () => PHONE_CSS.mkt + MEDIA + extras() + switcherSnippet('mkt') + '</body>');
     return reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html);
   };
   app.get(BASE, page);

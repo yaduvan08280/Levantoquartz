@@ -1,0 +1,193 @@
+<!-- Additions to the Marketing screen, added as the page is served.
+     The app's own files (legacy-marketing) are not changed. -->
+<style>
+/* ---- customer photo in lists, with the rating in its corner ---- */
+.lev-ph{position:relative;flex:0 0 auto;width:52px;height:52px;border-radius:13px;background:#E9E4D6;display:inline-flex;align-items:center;justify-content:center;
+  font-weight:800;font-size:18px;color:#8C877A;margin:0 4px 4px 0}
+.lev-ph>img{width:100%;height:100%;object-fit:cover;border-radius:13px;display:block;background:#E9E4D6}
+.lev-ph>.tier{position:absolute;right:-6px;bottom:-6px;width:23px;height:23px;border-radius:8px;font-size:11.5px;border:2px solid var(--surface,#fff);box-sizing:content-box}
+.lev-ph>.tier.m{box-shadow:0 0 0 1.5px var(--charcoal,#232220)}
+.srow.dead .lev-ph>img{filter:grayscale(1);opacity:.7}
+@media (max-width:860px){.lev-ph{width:46px;height:46px;border-radius:12px;font-size:16px}.lev-ph>img{border-radius:12px}}
+
+/* ---- full-view map ---- */
+.lev-fullbtn{width:30px;height:30px;line-height:30px;text-align:center;background:#fff;border:2px solid rgba(0,0,0,.2);background-clip:padding-box;border-radius:4px;
+  cursor:pointer;font-size:17px;color:#232220;margin:10px 0 -4px 10px;padding:0;display:block;float:left;clear:both;pointer-events:auto}
+.lev-fullbtn:hover{background:#f4f4f4}
+.lev-map-full{position:fixed!important;left:0!important;top:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;height:100dvh!important;
+  max-height:none!important;max-width:none!important;margin:0!important;border-radius:0!important;z-index:100000!important}
+.lev-map-full .lev-fullbtn{width:40px;height:40px;line-height:40px;font-size:20px;margin-top:max(10px,env(safe-area-inset-top))}
+.lev-maphint{position:absolute;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:1000;background:rgba(27,26,23,.86);color:#F4F0E5;
+  font:600 13px/1.3 inherit;padding:9px 16px;border-radius:999px;pointer-events:none;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis;transition:opacity .4s}
+.lev-maphint.nudge{background:#D9A52C;color:#232220}
+</style>
+<script>
+(function () {
+  'use strict';
+
+  /* =====================  1. full-view button on every map  ===================== */
+  var OPEN = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>', CLOSE = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" style="vertical-align:-4px"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  var full = null;                       // { map, el, holder, hint, wheelWas, spaceDown }
+  var touch = function () { return window.matchMedia && matchMedia('(pointer: coarse)').matches; };
+
+  function hintText() {
+    return touch() ? 'Pinch to zoom · drag to move · ✕ to close'
+                   : 'Hold Space and scroll to zoom · drag to move · Esc to close';
+  }
+  function enter(map, el, btn) {
+    if (full) leave();
+    /* Moved to the top of the page while it is full screen, so nothing the
+       map sat inside (a sliding panel, a scrolling card) can clip it. */
+    var holder = document.createElement('div');
+    holder.style.cssText = 'height:' + el.offsetHeight + 'px';
+    el.parentNode.insertBefore(holder, el);
+    document.body.appendChild(el);
+    el.classList.add('lev-map-full');
+    var hint = document.createElement('div');
+    hint.className = 'lev-maphint'; hint.textContent = hintText();
+    el.appendChild(hint);
+    full = { map: map, el: el, holder: holder, hint: hint, btn: btn, wheelWas: map.scrollWheelZoom.enabled(), spaceDown: false };
+    map.scrollWheelZoom.disable();
+    btn.innerHTML = CLOSE; btn.title = 'Close full view'; btn.setAttribute('aria-label', 'Close full view');
+    document.documentElement.style.overflow = 'hidden';
+    setTimeout(function () { map.invalidateSize(); }, 30);
+    setTimeout(function () { if (full && full.hint === hint) hint.style.opacity = '.55'; }, 6000);
+  }
+  /* `gone`: the app has already taken the map away (it redrew the screen). */
+  function leave(gone) {
+    if (!full) return;
+    var f = full; full = null;
+    f.el.classList.remove('lev-map-full');
+    if (f.hint.parentNode) f.hint.parentNode.removeChild(f.hint);
+    document.documentElement.style.overflow = '';
+    f.btn.innerHTML = OPEN; f.btn.title = 'Full view'; f.btn.setAttribute('aria-label', 'Full view');
+    if (gone) {
+      if (f.holder.parentNode) f.holder.parentNode.removeChild(f.holder);
+      if (f.el.parentNode === document.body) document.body.removeChild(f.el);
+    } else if (f.holder.isConnected) {
+      f.holder.parentNode.insertBefore(f.el, f.holder);
+      f.holder.parentNode.removeChild(f.holder);
+      if (f.wheelWas) f.map.scrollWheelZoom.enable(); else f.map.scrollWheelZoom.disable();
+      setTimeout(function () { try { f.map.invalidateSize(); } catch (e) {} }, 30);
+    } else {
+      /* The screen it came from has been redrawn meanwhile: nothing to go back to. */
+      try { f.map.remove(); } catch (e) {}
+      if (f.el.parentNode) f.el.parentNode.removeChild(f.el);
+    }
+  }
+  function addButton(map) {
+    var el = map.getContainer(), corner = el.querySelector('.leaflet-top.leaflet-left');
+    if (!corner || corner.querySelector('.lev-fullbtn')) return;
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'lev-fullbtn'; btn.innerHTML = OPEN;
+    btn.title = 'Full view'; btn.setAttribute('aria-label', 'Full view');
+    var stop = function (e) { e.stopPropagation(); };
+    ['mousedown', 'dblclick', 'touchstart', 'pointerdown', 'wheel'].forEach(function (n) { btn.addEventListener(n, stop); });
+    btn.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      if (full && full.map === map) leave(); else enter(map, el, btn);
+    });
+    corner.insertBefore(btn, corner.firstChild);          // above the + and − buttons
+    map.on('unload', function () { if (full && full.map === map) leave(true); });
+  }
+  function wrapLeaflet(L) {
+    if (!L || !L.map || L.map.__lev) return;
+    var make = L.map;
+    L.map = function () {
+      var m = make.apply(this, arguments);
+      try { addButton(m); } catch (e) {}
+      return m;
+    };
+    L.map.__lev = true;
+  }
+  /* The map library is loaded the first time a map is needed. */
+  if (window.L) wrapLeaflet(window.L);
+  else {
+    var held;
+    try {
+      Object.defineProperty(window, 'L', {
+        configurable: true, enumerable: true,
+        get: function () { return held; },
+        set: function (v) { held = v; try { wrapLeaflet(v); } catch (e) {} }
+      });
+    } catch (e) { var t = setInterval(function () { if (window.L && window.L.map) { clearInterval(t); wrapLeaflet(window.L); } }, 300); }
+  }
+
+  /* In full view: the wheel zooms only while Space is held, so scrolling past
+     the map by habit does not throw the view about. */
+  var typing = function (e) { var t = e.target; return t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName); };
+  window.addEventListener('keydown', function (e) {
+    if (!full) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); leave(); return; }
+    if ((e.code === 'Space' || e.key === ' ') && !typing(e)) {
+      e.preventDefault();
+      if (!full.spaceDown) { full.spaceDown = true; full.map.scrollWheelZoom.enable(); }
+    }
+  }, true);
+  window.addEventListener('keyup', function (e) {
+    if (full && (e.code === 'Space' || e.key === ' ')) { full.spaceDown = false; full.map.scrollWheelZoom.disable(); }
+  }, true);
+  window.addEventListener('blur', function () { if (full && full.spaceDown) { full.spaceDown = false; full.map.scrollWheelZoom.disable(); } });
+  window.addEventListener('wheel', function (e) {
+    if (!full || full.spaceDown || !full.el.contains(e.target)) return;
+    /* Scrolled without Space: remind, once in a while. */
+    var h = full.hint;
+    h.style.opacity = '1'; h.classList.add('nudge');
+    clearTimeout(h._t); h._t = setTimeout(function () { h.classList.remove('nudge'); h.style.opacity = '.55'; }, 1800);
+  }, { passive: true, capture: true });
+
+  /* =====================  2. customer photos in lists  ===================== */
+  var visitPhoto = null, stamp = '';
+  function state() { return window.__levApp ? window.__levApp.S : null; }
+  function photoOf(c, st) {
+    if (c.photo) return c.photo;
+    /* No front photo on the customer: the newest visit photo of that shop. */
+    var key = (st.V ? st.V.size : 0) + '|' + (st.C ? st.C.size : 0);
+    if (!visitPhoto || key !== stamp) {
+      visitPhoto = new Map(); stamp = key;
+      if (st.V && st.V.forEach) st.V.forEach(function (v) {
+        if (!v || !v.custId || v.deleted) return;
+        var p = v.photo;
+        if (!p && Array.isArray(v.media)) { var m = v.media.filter(function (x) { return x && x.type === 'photo' && x.url; })[0]; p = m && m.url; }
+        if (!p) return;
+        var at = +new Date(v.at || 0) || 0, old = visitPhoto.get(v.custId);
+        if (!old || at >= old.at) visitPhoto.set(v.custId, { at: at, url: p });
+      });
+    }
+    var hit = visitPhoto.get(c.id);
+    return hit ? hit.url : '';
+  }
+  function decorate() {
+    var st = state();
+    if (!st || !st.C || !st.C.get) return;
+    var rows = document.querySelectorAll('.srow[data-act="openC"][data-id]');
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i], tier = row.firstElementChild;
+      if (!tier || !tier.classList || !tier.classList.contains('tier')) continue;       // already done, or not a customer row
+      if (!/^(A|B|C|🚩)$/.test((tier.textContent || '').trim())) continue;    // a task row with its own icon
+      var c = st.C.get(row.dataset.id) || (st.Cdel && st.Cdel.get && st.Cdel.get(row.dataset.id));
+      if (!c) continue;
+      var box = document.createElement('span');
+      box.className = 'lev-ph';
+      var url = photoOf(c, st), src = url && window.__levApp ? window.__levApp.thumbUrl(url, 200) : '';
+      if (src) {
+        var im = document.createElement('img');
+        im.loading = 'lazy'; im.decoding = 'async'; im.alt = ''; im.referrerPolicy = 'no-referrer';
+        im.onerror = function () { var p = this.parentNode; if (p) { p.insertBefore(document.createTextNode(p.getAttribute('data-i') || ''), this); p.removeChild(this); } };
+        im.src = src;
+        box.appendChild(im);
+      } else box.appendChild(document.createTextNode(String(c.shop || '?').trim().charAt(0).toUpperCase()));
+      box.setAttribute('data-i', String(c.shop || '?').trim().charAt(0).toUpperCase());
+      row.insertBefore(box, tier);
+      box.appendChild(tier);                                                          // the rating sits in the photo's corner
+    }
+  }
+  var queued = false;
+  function soon() { if (queued) return; queued = true; requestAnimationFrame(function () { queued = false; try { decorate(); } catch (e) {} }); }
+  function watch() {
+    new MutationObserver(soon).observe(document.body, { childList: true, subtree: true });
+    soon();
+  }
+  if (document.body) watch(); else document.addEventListener('DOMContentLoaded', watch);
+})();
+</script>

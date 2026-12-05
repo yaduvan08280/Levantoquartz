@@ -21,6 +21,7 @@ COPY --from=build /src/server/legacy-dashboard legacy-dashboard
 COPY --from=build /src/server/monosheets monosheets
 COPY --from=build /src/server/legacy-marketing legacy-marketing
 COPY --from=build /src/server/migrations migrations
+COPY --from=build /src/server/extras extras
 COPY --from=build /src/server/public public
 RUN mkdir -p /data && chown node:node /data
 USER node
