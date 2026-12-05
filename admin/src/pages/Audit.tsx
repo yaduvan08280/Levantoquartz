@@ -4,7 +4,7 @@ import { api, type AuditEntry } from '../api';
 const LABEL: Record<string, string> = {
   'data.edit': 'Cell edited', 'data.rows': 'Rows changed', 'data.bulk': 'Bulk edit', 'user.create': 'User added',
   'user.update': 'User changed', 'user.delete': 'User deleted', 'tab.create': 'Tab added', 'tab.update': 'Tab changed',
-  import: 'Data imported', reload: 'Data reloaded'
+  import: 'Data imported', reload: 'Data reloaded', backup: 'Full backup downloaded', restore: 'Full backup restored'
 };
 
 function colLetter(n: number): string {

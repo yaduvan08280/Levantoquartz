@@ -350,6 +350,15 @@ function dropKeys<T>(o: Record<number, T>, from: number, count: number): Record<
 
 /* ====================================================================== */
 
+export const BACKUP_FORMAT = 'levanto-full-backup';
+export interface FullBackup {
+  format: string; version: number; madeAt: string;
+  tabs: { book: string; name: string; position: number; hidden: boolean; frozenRows: number; frozenCols: number; maxCols: number;
+    colFormats: Record<string, string>; colWidths: Record<string, number>; meta: any; rows: [number, any[], any][] }[];
+  kv: [string, string, string][];
+  audit?: any[][];
+}
+
 export type FreshHook = (wb: Workbook, tab: Tab) => void;
 
 export class Workbook {
@@ -659,6 +668,113 @@ export class Workbook {
     }
     kvWork.forEach((k) => this.dirtyKv.add(k.scope + '\u0000' + k.key));
     this.removedTabs = removed.concat(this.removedTabs);
+  }
+
+  /* ----------------------------------------------------- full backup -- */
+
+  /**
+   * Everything the database holds, as one object: every workbook's tabs with
+   * their layout and styling, every setting, and the change log. Taken after
+   * whatever is waiting has been committed.
+   */
+  dump(): Promise<FullBackup> {
+    const run = this.chain.then(async () => {
+      if (this.hasPending()) await this.flushNow();
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const tabs = (await client.query('SELECT * FROM tabs ORDER BY book, position, id')).rows;
+        const rows = (await client.query({ text: 'SELECT tab_id, row_no, cells, fmts FROM tab_rows ORDER BY tab_id, row_no', rowMode: 'array' })).rows as any[][];
+        /* Sign-ins are not part of a backup: restoring one must not bring old ones back to life. */
+        const kv = (await client.query({ text: `SELECT scope, key, value FROM kv WHERE NOT (scope = 'prop' AND key LIKE 'sess\_%') ORDER BY scope, key`, rowMode: 'array' })).rows;
+        const audit = (await client.query({ text: 'SELECT at, actor, action, tab, row_no, col_no, old_val, new_val, detail FROM audit_log ORDER BY id', rowMode: 'array' })).rows;
+        await client.query('COMMIT');
+        const byTab = new Map<number, any[][]>();
+        for (const r of rows) { let l = byTab.get(r[0]); if (!l) { l = []; byTab.set(r[0], l); } l.push([r[1], r[2], r[3]]); }
+        return {
+          format: BACKUP_FORMAT, version: 1, madeAt: new Date().toISOString(),
+          tabs: tabs.map((t) => ({
+            book: t.book, name: t.name, position: t.position, hidden: t.hidden, frozenRows: t.frozen_rows, frozenCols: t.frozen_cols,
+            maxCols: t.max_cols, colFormats: t.col_formats || {}, colWidths: t.col_widths || {}, meta: t.meta || {}, rows: byTab.get(t.id) || []
+          })),
+          kv, audit
+        } as FullBackup;
+      } catch (e) {
+        try { await client.query('ROLLBACK'); } catch { /* connection gone */ }
+        throw e;
+      } finally { client.release(); }
+    });
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  /**
+   * Put a full backup back: the database becomes exactly what the file holds
+   * (people stay signed in). All or nothing — if any part fails, nothing changes.
+   */
+  restoreDump(b: FullBackup): Promise<{ tabs: number; rows: number }> {
+    if (!b || b.format !== BACKUP_FORMAT || !Array.isArray(b.tabs) || !Array.isArray(b.kv)) throw new Error('That is not a Levanto full backup file.');
+    if (b.version !== 1) throw new Error('That backup was made by a newer version of the app. Update the app first.');
+    const seen = new Set<string>();
+    for (const t of b.tabs) {
+      if (!t || typeof t.name !== 'string' || !t.name || typeof t.book !== 'string' || !Array.isArray(t.rows)) throw new Error('The backup file is damaged (a tab is incomplete).');
+      if (seen.has(key(t.book, t.name))) throw new Error('The backup file is damaged (two tabs called "' + t.name + '").');
+      seen.add(key(t.book, t.name));
+    }
+    const run = this.chain.then(async () => {
+      const client = await this.pool.connect();
+      let rows = 0;
+      try {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM tabs');                       // their rows go with them
+        await client.query(`DELETE FROM kv WHERE NOT (scope = 'prop' AND key LIKE 'sess\_%')`);
+        for (const t of b.tabs) {
+          const r = await client.query(
+            `INSERT INTO tabs(name, position, hidden, frozen_rows, frozen_cols, max_cols, col_formats, col_widths, meta, book)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+            [t.name, t.position | 0, !!t.hidden, t.frozenRows | 0, t.frozenCols | 0, Math.max(1, t.maxCols | 0),
+             safeJson(t.colFormats || {}), JSON.stringify(t.colWidths || {}), safeJson(t.meta || {}), t.book]);
+          const id = r.rows[0].id;
+          for (let i = 0; i < t.rows.length; i += 2000) {
+            const part = t.rows.slice(i, i + 2000);
+            await client.query(
+              `INSERT INTO tab_rows(tab_id, row_no, cells, fmts)
+               SELECT $1, u.no, u.cells::jsonb, u.fmts::jsonb FROM unnest($2::int[], $3::text[], $4::text[]) AS u(no, cells, fmts)`,
+              [id, part.map((p) => p[0]), part.map((p) => safeJson(p[1] || [])), part.map((p) => (p[2] ? safeJson(p[2]) : null))]);
+            rows += part.length;
+          }
+        }
+        for (let i = 0; i < b.kv.length; i += 2000) {
+          const part = b.kv.slice(i, i + 2000).filter((k) => !(k[0] === 'prop' && String(k[1]).startsWith('sess_')));
+          await client.query(
+            `INSERT INTO kv(scope, key, value) SELECT * FROM unnest($1::text[], $2::text[], $3::text[])
+             ON CONFLICT (scope, key) DO UPDATE SET value = EXCLUDED.value`,
+            [part.map((k) => String(k[0])), part.map((k) => String(k[1])), part.map((k) => cleanText(String(k[2])))]);
+        }
+        if (Array.isArray(b.audit)) {
+          await client.query('DELETE FROM audit_log');
+          for (let i = 0; i < b.audit.length; i += 2000) {
+            const part = b.audit.slice(i, i + 2000);
+            await client.query(
+              `INSERT INTO audit_log(at, actor, action, tab, row_no, col_no, old_val, new_val, detail)
+               SELECT u.at::timestamptz, u.actor, u.action, u.tab, u.row_no, u.col_no, u.old_val, u.new_val, u.detail::jsonb
+                 FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[], $6::int[], $7::text[], $8::text[], $9::text[])
+                   AS u(at, actor, action, tab, row_no, col_no, old_val, new_val, detail)`,
+              [part.map((a) => String(a[0])), part.map((a) => a[1]), part.map((a) => a[2]), part.map((a) => a[3]), part.map((a) => a[4]),
+               part.map((a) => a[5]), part.map((a) => a[6]), part.map((a) => a[7]), part.map((a) => (a[8] === null || a[8] === undefined ? null : safeJson(a[8])))]);
+          }
+        }
+        await client.query('COMMIT');
+      } catch (e) {
+        try { await client.query('ROLLBACK'); } catch { /* connection gone */ }
+        throw e;
+      } finally { client.release(); }
+      /* Whatever was waiting to be written belonged to the data just replaced. */
+      await this.load();
+      return { tabs: b.tabs.length, rows };
+    });
+    this.chain = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   /** Replace every tab of one workbook (used by the importer). The others are untouched. */

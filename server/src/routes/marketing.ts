@@ -10,9 +10,11 @@ import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { marketing, runApp, run, commit } from '../app.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
+import { PHONE_CSS } from './phone.js';
 import { mktUser, mktTokenFor, mktWho, mktSignOut, marketingReady, prodPasswordOk, prodActive } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
+import { setPassword, settle } from '../passwords.js';
 
 const BASE = '/marketing';
 
@@ -125,7 +127,7 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
     const meta = (out._meta || []).map((m: string[]) => '<meta name="' + m[0] + '" content="' + m[1] + '">').join('');
     const title = out._title ? '<title>' + String(out._title).replace(/</g, '&lt;') + '</title>' : '';
     html = html.replace(/<head([^>]*)>/i, (m) => m + title + meta + ssoSnippet('mkt') + BRIDGE);
-    html = html.replace(/<\/body>/i, () => MEDIA + switcherSnippet('mkt') + '</body>');
+    html = html.replace(/<\/body>/i, () => PHONE_CSS.mkt + MEDIA + switcherSnippet('mkt') + '</body>');
     return reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html);
   };
   app.get(BASE, page);
@@ -157,6 +159,7 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
           if (!u.active || !prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Invalid username or password.' };
           const token = mktTokenFor(u.username)!;
           attempt!.succeeded();
+          await settle(u.username, args[1], String(args[1] || ''));
           return { ok: true, result: { token, boot: await runApp(marketing, 'boot', [token]) } };
         }
       }
@@ -170,7 +173,7 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
         if (u && u.linked) {
           if (!prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Current password is wrong.' };
           if (String(args[2] || '').length < 6) return { ok: false, error: 'New password must be at least 6 characters.' };
-          await run('setFormsPassword', [u.username, String(args[2])]);
+          await commit(() => setPassword(u.username, String(args[2])));
           /* A new password ends every sign-in made with the old one, here and on the dashboard. */
           await commit(() => revokeAll(u.username));
           await mktSignOut(u.username);

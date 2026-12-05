@@ -7,12 +7,14 @@
  * object over plain HTTP, so nothing in the page had to change.
  */
 import { Attempt, TOO_MANY, tooSoon } from '../throttle.js';
+import { prepare, settle } from '../passwords.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { rt, run } from '../app.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
+import { PHONE_CSS } from './phone.js';
 
 const BRIDGE = `<script>
 /* google.script.run, over HTTP. Same calling convention, same callbacks. */
@@ -55,7 +57,7 @@ function buildTemplate(): { head: string; tail: string } {
   let page = read('FormsPage.html');
   const title = String((rt.global('FORMS_CFG') || {}).APP_TITLE || 'Slabworks Production Forms');
   page = page.replace(/<\?!=\s*formsInclude\('FormsCss'\);?\s*\?>/, () => '<title>' + escHtml(title) + '</title>\n' + read('FormsCss.html'));
-  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => ssoSnippet('forms') + '\n' + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html'));
+  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + ssoSnippet('forms') + '\n' + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html'));
   const marker = /<\?!=\s*deepLink\s*\?>/;
   const m = marker.exec(page);
   if (!m) throw new Error('FormsPage.html: deep-link marker not found');
@@ -88,10 +90,13 @@ export async function formsRoutes(app: FastifyInstance): Promise<void> {
     const args = Array.isArray(req.body) ? (req.body as unknown[]) : [];
 
     let attempt: Attempt | null = null;
+    let typed: unknown;
     if (fn === 'api_login') {
       attempt = new Attempt(req.ip, args[0]);
       if (attempt.blocked) return { ok: true, result: { ok: false, error: TOO_MANY } };
       await sleep(250);                              // the pause the logic asks for on every sign-in
+      typed = args[1];
+      args[1] = await prepare(args[0], typed);       // see passwords.ts
     }
     /* These make the server call Telegram and wait for it; one person
        pressing the button over and over must not hold everyone else up. */
@@ -100,7 +105,7 @@ export async function formsRoutes(app: FastifyInstance): Promise<void> {
     }
     try {
       const result = await run(fn, args);
-      if (attempt && result && (result as any).ok) attempt.succeeded();
+      if (attempt && result && (result as any).ok) { attempt.succeeded(); await settle(args[0], typed, String(args[1])); }
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {
       const msg = String((e && e.message) || e);

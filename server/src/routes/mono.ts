@@ -17,6 +17,7 @@ import { rt, run, commit, bridge, apps, runApp } from '../app.js';
 import { BridgeError, MAIN_BOOK, type Change } from '../mono/bridge.js';
 import { isSuper } from '../super.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
+import { prepare, settle } from '../passwords.js';
 
 const COOKIE = 'levanto_sheets';
 
@@ -145,9 +146,11 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
     const attempt = new Attempt(req.ip, b.username);
     if (attempt.blocked) return reply.status(429).send({ ok: false, error: TOO_MANY });
     await new Promise((r) => setTimeout(r, 250));
-    const res: any = await run('api_login', [String(b.username || ''), String(b.password || '')]);
+    const pass = await prepare(b.username, b.password);
+    const res: any = await run('api_login', [String(b.username || ''), pass]);
     if (!res || !res.ok) return reply.status(401).send({ ok: false, error: (res && res.error) || 'Could not sign in.' });
     attempt.succeeded();
+    await settle(b.username, b.password, pass);
     if (!isSuper(res.user.username)) {
       await run('api_logout', [res.token]);
       return reply.status(403).send({ ok: false, error: 'The data sheets are for super admins.' });

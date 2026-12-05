@@ -7,11 +7,12 @@
 process.env.SCHEDULER = 'off';
 import '../config.js';
 import { pool, migrate } from '../db.js';
-import { boot, rt, wb } from '../app.js';
+import { boot, wb } from '../app.js';
+import { setPassword } from '../passwords.js';
 
 const [username, password] = process.argv.slice(2);
-if (!username || !password || password.length < 4) {
-  console.error('Usage: set-password <username> <new password, at least 4 characters>');
+if (!username || !password || password.length < 6) {
+  console.error('Usage: set-password <username> <new password, at least 6 characters>');
   process.exit(2);
 }
 const quiet = console.log;
@@ -20,7 +21,8 @@ await migrate();
 await boot();
 console.log = quiet;
 try {
-  console.log(rt.call('setFormsPassword', [username, password]));
+  setPassword(username, password);
+  console.log('Password set for ' + username);
   await wb.flush();
   console.log('Now restart the app.');
 } catch (e: any) {

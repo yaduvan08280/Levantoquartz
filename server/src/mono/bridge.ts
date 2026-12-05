@@ -288,7 +288,9 @@ export class Bridge {
 
   private applyMeta(tab: Tab, meta: any): void {
     if (!meta || typeof meta !== 'object') return;
-    if (typeof meta.name === 'string' && meta.name.trim() && meta.name !== tab.name && !(tab.book === MAIN && hasComputed(tab.name))) {
+    /* A tab the app calculates columns for keeps its name, and no other tab may take such a name. */
+    if (typeof meta.name === 'string' && meta.name.trim() && meta.name !== tab.name &&
+        !(tab.book === MAIN && (hasComputed(tab.name) || hasComputed(meta.name.trim())))) {
       try { this.wb.renameTab(tab, meta.name); } catch { /* name taken: keep ours */ }
     }
     if (meta.hidden !== undefined && !!meta.hidden !== tab.hidden) { tab.hidden = !!meta.hidden; tab.dirtyMeta = true; }

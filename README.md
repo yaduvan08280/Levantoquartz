@@ -160,3 +160,31 @@ npx tsx test/lifecycle.ts         # one slab through all stages (writes test row
 
 `server/test/security.py` (against a running test copy, never production)
 walks through the user-management and sign-in rules.
+
+## Passwords
+
+The original app kept a fast, unsalted hash. Accounts are now converted, one
+by one, to a slow per-person derivation (scrypt with a random salt) the first
+time their owner signs in — nobody has to change a password or do anything.
+The app's own sign-in code is untouched; `server/src/passwords.ts` explains
+how. Passwords set from the admin panel or the `set-password` command are
+stored the strong way straight away.
+
+## Full backup
+
+**Import & backup → Full backup** (super admins) downloads one `.lvbak` file
+holding everything in the database: both workbooks with layout and colours,
+users, every setting (Telegram, alerts, schedules) and the change log.
+**Restore a full backup** puts the whole system back to that moment, all or
+nothing. Uploaded photos and videos are files on disk and are covered by the
+nightly backup (`deploy/BACKUP.md`), not by this file. The file contains the
+Telegram bot token and hashed passwords: keep it private.
+
+The Excel download remains, as a readable copy of the data only.
+
+## Phones
+
+On phone-width screens only, the dashboard and Marketing get finger-sized
+buttons and fields (`server/src/routes/phone.ts`); on desktop and tablets
+they are exactly the original screens. iPhones no longer zoom the page when a
+field is tapped, and date fields are given a stable size in Safari.

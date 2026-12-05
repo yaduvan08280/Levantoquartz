@@ -34,7 +34,11 @@ export async function buildServer(): Promise<FastifyInstance> {
 
   app.addHook('onSend', async (_req, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
-    reply.header('Referrer-Policy', 'same-origin');
+    /* Other sites are told which site a request comes from, never the page or
+       its address (a dashboard sign-in can be in the address). The map
+       service (OpenStreetMap) refuses requests that do not say where they
+       are from, so 'same-origin' here leaves the Marketing maps blank. */
+    reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
     /* No other site may put these screens in a frame. */
     if (!reply.hasHeader('Content-Security-Policy')) reply.header('Content-Security-Policy', "frame-ancestors 'self'");
     reply.header('X-Frame-Options', 'SAMEORIGIN');

@@ -146,24 +146,22 @@ export class Range {
 
   /** Ctrl+Arrow from this cell. Only the directions the logic uses matter, but all four work. */
   getNextDataCell(direction: string): Range {
+    /* Ctrl+Arrow: from inside a block of filled cells, to the block's edge;
+       from its edge or from an empty cell, to the next filled cell (or the
+       sheet's edge if there is none). */
+    const dr = direction === 'UP' ? -1 : direction === 'DOWN' ? 1 : 0;
+    const dc = direction === 'PREVIOUS' ? -1 : direction === 'NEXT' ? 1 : 0;
+    const maxR = Math.max(this.tab.lastRow(), this.row), maxC = Math.max(this.tab.lastCol(), this.col);
+    const inside = (rr: number, cc: number) => rr >= 1 && cc >= 1 && rr <= maxR && cc <= maxC;
+    const filled = (rr: number, cc: number) => inside(rr, cc) && !isEmpty(this.tab.get(rr, cc));
     let r = this.row, c = this.col;
-    const filled = (rr: number, cc: number) => !isEmpty(this.tab.get(rr, cc));
-    if (direction === 'UP') {
-      r--;
-      while (r > 1 && !filled(r, c)) r--;
-      if (r < 1) r = 1;
-    } else if (direction === 'DOWN') {
-      const last = this.tab.lastRow();
-      r++;
-      while (r < last && !filled(r, c)) r++;
-    } else if (direction === 'PREVIOUS') {
-      c--;
-      while (c > 1 && !filled(r, c)) c--;
-      if (c < 1) c = 1;
+    if (!dr && !dc) return new Range(this.tab, r, c, 1, 1);
+    if (filled(r, c) && filled(r + dr, c + dc)) {
+      while (filled(r + dr, c + dc)) { r += dr; c += dc; }
     } else {
-      const last = this.tab.lastCol();
-      c++;
-      while (c < last && !filled(r, c)) c++;
+      r += dr; c += dc;
+      while (inside(r, c) && !filled(r, c)) { r += dr; c += dc; }
+      if (!inside(r, c)) { r = Math.min(Math.max(r, 1), maxR); c = Math.min(Math.max(c, 1), maxC); }
     }
     return new Range(this.tab, r, c, 1, 1);
   }

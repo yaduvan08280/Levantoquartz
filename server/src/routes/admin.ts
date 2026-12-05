@@ -3,11 +3,16 @@
  * trail, import and backup. Admins only — the same accounts as the forms app,
  * with the role "admin".
  */
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import ExcelJS from 'exceljs';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
 import { rt, wb, run, commit, bridge, apps, runApp } from '../app.js';
-import { refreshAll } from '../store/computed.js';
+import { refreshAll, installComputed } from '../store/computed.js';
+
+const gzip = promisify(zlib.gzip) as (b: Buffer) => Promise<Buffer>;
+const gunzip = promisify(zlib.gunzip) as (b: Buffer, o?: zlib.ZlibOptions) => Promise<Buffer>;
 import { editValue, formatDate, isEmpty, isTimeOnly } from '../store/values.js';
 import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
@@ -16,6 +21,7 @@ import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { mktUsers, mktUser, mktSave, mktSignOut, mktRoles, marketingReady, type MktUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
+import { strongHash, forgetPassword, prepare, settle } from '../passwords.js';
 
 interface Admin { username: string; display: string; super: boolean }
 
@@ -250,9 +256,11 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const attempt = new Attempt(req.ip, b.username);
     if (attempt.blocked) throw new HttpError(429, TOO_MANY);
     await new Promise((r) => setTimeout(r, 250));
-    const res: any = await run('api_login', [String(b.username || ''), String(b.password || '')]);
+    const pass = await prepare(b.username, b.password);
+    const res: any = await run('api_login', [String(b.username || ''), pass]);
     if (!res || !res.ok) throw new HttpError(401, (res && res.error) || 'Could not sign in.');
     attempt.succeeded();
+    await settle(b.username, b.password, pass);
     if (res.user.role !== 'admin') {
       await run('api_logout', [res.token]);
       throw new HttpError(403, 'This area is for administrators.');
@@ -336,7 +344,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       t.set(r, 1, username);
       t.set(r, 2, String(b.display || '').trim() || username.toUpperCase());
       t.set(r, 3, assigned);
-      t.set(r, 5, rt.call('fHash_', [password]) as string);
+      t.set(r, 5, strongHash(username, password));
       t.set(r, 6, b.active === false ? 'NO' : 'YES');
       t.set(r, cols['Role'], role);
       if (b.super === true && me.super && role === 'admin') setSuper(t, r, true);
@@ -373,7 +381,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           t.set(r, 1, m.username);
           t.set(r, 2, String(b.display || m.name || '').trim() || m.username.toUpperCase());
           t.set(r, 3, assigned);
-          t.set(r, 5, rt.call('fHash_', [password]) as string);
+          t.set(r, 5, strongHash(m.username, password));
           t.set(r, 6, 'YES');
           t.set(r, cols['Role'], role);
           revokeAll(m.username);
@@ -429,8 +437,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       if (newRole !== current.role) todo.push(() => { t.set(r, cols['Role'], newRole); changed.role = newRole; });
       if (newActive !== current.active) todo.push(() => { t.set(r, 6, newActive ? 'YES' : 'NO'); changed.active = newActive; });
       if (b.password !== undefined && b.password !== '') {
-        const hash = rt.call('fHash_', [checkPassword(b.password)]) as string;
-        todo.push(() => { t.set(r, 5, hash); t.set(r, 4, ''); changed.password = 'changed'; });
+        const fresh = checkPassword(b.password);
+        todo.push(() => { t.set(r, 5, strongHash(current.username, fresh)); t.set(r, 4, ''); changed.password = 'changed'; });
       }
       let wantSuper = current.guarded && !current.superFixed;
       if (b.super !== undefined && !!b.super !== current.super) {
@@ -501,6 +509,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
       dropSessions(u.username);
       revokeAll(u.username);
+      forgetPassword(u.username);
       t.deleteRows(r, 1);
     });
     rt.cache.clearData();
@@ -599,6 +608,43 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       .header('Content-Disposition', 'attachment; filename="' + (bookId === 'newbase' ? 'levanto-data' : bookId) + '-' + stamp + '.xlsx"');
     return Buffer.from(buf as ArrayBuffer);
+  });
+
+  /* A complete copy: every workbook with its layout and styling, the users
+     and their (hashed) passwords, every setting, the change log. */
+  app.get('/api/admin/backup', async (req, reply) => {
+    const me = await requireSuper(req);
+    const dump = await wb.dump();
+    const buf = await gzip(Buffer.from(JSON.stringify(dump), 'utf8'));
+    const d = new Date();
+    const two = (n: number) => ('0' + n).slice(-2);
+    const stamp = d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes());
+    await audit(me.username, 'backup', { detail: { tabs: dump.tabs.length, bytes: buf.length } });
+    reply.header('Content-Type', 'application/gzip').header('Cache-Control', 'no-store')
+      .header('Content-Disposition', 'attachment; filename="levanto-full-' + stamp + '.lvbak"');
+    return buf;
+  });
+
+  app.post('/api/admin/restore', async (req) => {
+    const me = await requireSuper(req);
+    const file = await (req as any).file();
+    if (!file) throw new HttpError(400, 'Choose a full backup file (.lvbak).');
+    const packed = await file.toBuffer();
+    let dump: any;
+    try { dump = JSON.parse((await gunzip(packed, { maxOutputLength: 1024 * 1024 * 1024 })).toString('utf8')); }
+    catch { throw new HttpError(400, 'That file could not be read. It must be a full backup (.lvbak) downloaded from this page.'); }
+    let done: { tabs: number; rows: number };
+    try { done = await wb.restoreDump(dump); }
+    catch (e: any) { throw new HttpError(400, String((e && e.message) || e)); }
+    installComputed(wb);
+    refreshAll(wb);
+    rt.cache.clearData();
+    for (const a of apps) a.cache.clearData();
+    bridge.reloadAll();
+    try { if (rt.has('noteFullChange_')) await run('noteFullChange_', []); } catch { /* next rebuild catches up */ }
+    for (const a of apps) if (a.installed && a.has('reloadAll_') && wb.tabsOf(a.id).length) { try { await runApp(a, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
+    await audit(me.username, 'restore', { detail: { file: file.filename, madeAt: dump.madeAt, ...done } });
+    return { ok: true, madeAt: dump.madeAt, ...done };
   });
 
   app.post('/api/admin/reload', async (req) => {

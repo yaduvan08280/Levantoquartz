@@ -17,6 +17,7 @@
  * account is trusted to open the production side.
  */
 import { marketing, rt, wb, commit } from './app.js';
+import { passwordOk } from './passwords.js';
 
 export const LINK_MARK = 'linked';
 
@@ -125,8 +126,7 @@ export function mktWho(token: string): MktUser | null {
 
 /** Does this password belong to this production user? */
 export function prodPasswordOk(username: string, password: string): boolean {
-  const u: any = rt.call('fFindUser_', [username]);
-  return !!u && u.active && !!u.hash && rt.call('fHash_', [String(password || '')]) === u.hash;
+  return passwordOk(username, String(password || ''));
 }
 
 export function prodActive(username: string): boolean {

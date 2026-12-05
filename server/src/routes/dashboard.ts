@@ -8,8 +8,10 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { rt, run } from '../app.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
+import { prepare, settle } from '../passwords.js';
 import { dashKeyClaim, isRevoked } from '../revoke.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
+import { PHONE_CSS } from './phone.js';
 
 /* Added to the page as it is served; the file itself is untouched. The style
    keeps the brand and the foot of the side menu in place and scrolls only the
@@ -20,7 +22,7 @@ const HEAD_EXTRA = '<style>.side{overflow:hidden}.side>*{flex-shrink:0}' +
   /* The smallest phones (under 360px wide): a chart's canvas starts life 300px
      wide and its card could not shrink below that, so the page slid sideways. */
   '@media (max-width:359px){.card,.chart-box,.pie-grid>*,.halt-item,.halt-body{min-width:0;max-width:100%}' +
-  '.chart-box canvas{max-width:100%!important}.pie-grid{grid-template-columns:minmax(0,1fr)}.main,.view{min-width:0;max-width:100vw}}</style>' + ssoSnippet('dash') + switcherSnippet('dash');
+  '.chart-box canvas{max-width:100%!important}.pie-grid{grid-template-columns:minmax(0,1fr)}.main,.view{min-width:0;max-width:100vw}}</style>' + PHONE_CSS.dash + ssoSnippet('dash') + switcherSnippet('dash');
 
 function send(reply: FastifyReply, out: any) {
   reply.header('Cache-Control', 'no-store');
@@ -69,8 +71,10 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       const attempt = new Attempt(req.ip, body.username);
       if (attempt.blocked) return send(reply, { _kind: 'json', _content: JSON.stringify({ ok: false, error: TOO_MANY }) });
       await sleep(250);                              // the pause the logic asks for on sign-in
-      const out: any = await run('doPost', [{ parameter: q, postData: { contents, type: 'text/plain' } }]);
-      try { if (JSON.parse(out._content).ok) attempt.succeeded(); } catch { /* not a sign-in answer */ }
+      const pass = await prepare(body.username, body.password);       // see passwords.ts
+      const sent = JSON.stringify({ ...body, password: pass });
+      const out: any = await run('doPost', [{ parameter: q, postData: { contents: sent, type: 'text/plain' } }]);
+      try { if (JSON.parse(out._content).ok) { attempt.succeeded(); await settle(body.username, body.password, pass); } } catch { /* not a sign-in answer */ }
       return send(reply, out);
     }
     if (dashKeyRevoked(body.s || q.s)) return send(reply, SIGN_IN_AGAIN);

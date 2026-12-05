@@ -37,6 +37,34 @@ export function timeOfDay(h: number, m: number, s = 0): Date {
   return new Date(TIME_EPOCH_YEAR, 11, 30, h, m, s, 0);
 }
 
+/**
+ * A length of time of a day or more ("26:30", a sheet's [h]:mm) is, like a
+ * time of day, a moment counted from 30/12/1899 — just past the first day.
+ * Anything before 1900 that is not a plain time of day is one of these.
+ */
+export function isDuration(d: Date): boolean {
+  return d.getFullYear() < 1900 && !isTimeOnly(d);
+}
+/** Whole seconds from the epoch, by the clock (no time-zone history involved). */
+export function durationSeconds(d: Date): number {
+  const days = Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(TIME_EPOCH_YEAR, 11, 30)) / 86400000);
+  return days * 86400 + d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+}
+function formatDuration(d: Date, fmt: string): string {
+  let t = durationSeconds(d);
+  const neg = t < 0; t = Math.abs(t);
+  const unit = /\[h+\]/i.test(fmt) ? 'h' : /\[m+\]/i.test(fmt) ? 'm' : 's';
+  const withSec = /s/.test(fmt.replace(/\[[^\]]*\]/g, '')) || unit === 's';
+  const two = (n: number) => (n < 10 ? '0' : '') + n;
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+  let out: string;
+  if (unit === 'h') out = h + ':' + two(m) + (withSec ? ':' + two(sec) : '');
+  else if (unit === 'm') out = (h * 60 + m) + (withSec ? ':' + two(sec) : '');
+  else out = String(t);
+  return (neg ? '-' : '') + out;
+}
+const RE_ELAPSED = /\[(h+|m+|s+)\]/i;
+
 /* ------------------------------------------------------------ storage -- */
 
 export type StoredCell = string | number | boolean | null | { $d: number } | { $t: number };
@@ -69,7 +97,10 @@ export function decodeCell(v: StoredCell): Cell {
 
 const RE_NUM = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const RE_NUM_GROUPED = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/;
-const RE_TIME = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+const RE_TIME = /^(\d{1,4}):(\d{2})(?::(\d{2}))?$/;
+const RE_TIME_AMPM = /^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*([AaPp])\.?[Mm]\.?$/;
+const RE_DMY2 = /^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2})$/;
+const RE_PCT = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*%$/;
 const RE_DMY = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
 const RE_YMD = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
 
@@ -97,6 +128,8 @@ export function parseEntered(value: unknown): Parsed {
   if (typeof value !== 'string') return { v: String(value) };
   if (value === '') return { v: '' };
 
+  /* A leading apostrophe means "keep exactly this as text". */
+  if (value.charAt(0) === "'") return { v: value.slice(1) };
   const t = value.trim();
   if (t === '') return { v: value };
 
@@ -118,6 +151,27 @@ export function parseEntered(value: unknown): Parsed {
     if (h < 24 && mi < 60 && s < 60) {
       return { v: timeOfDay(h, mi, s), f: m[3] ? 'HH:mm:ss' : 'HH:mm' };
     }
+    /* 24 hours or more: a length of time, as a sheet reads it. */
+    if (h >= 24 && mi < 60 && s < 60) return { v: timeOfDay(h, mi, s), f: '[h]:mm:ss' };
+  }
+  m = RE_TIME_AMPM.exec(t);
+  if (m) {
+    let h = +m[1];
+    const mi = m[2] ? +m[2] : 0, s = m[3] ? +m[3] : 0;
+    if (h >= 1 && h <= 12 && mi < 60 && s < 60) {
+      h = (h % 12) + (/p/i.test(m[4]) ? 12 : 0);
+      return { v: timeOfDay(h, mi, s), f: m[3] ? 'h:mm:ss a' : 'h:mm a' };
+    }
+  }
+  m = RE_PCT.exec(t);
+  if (m) {
+    const n = Number(m[1]);
+    if (isFinite(n)) return { v: n / 100, f: /\./.test(m[1]) ? '0.00%' : '0%' };
+  }
+  m = RE_DMY2.exec(t);
+  if (m) {
+    const d = +m[1], mo = +m[2], y = +m[3] + (+m[3] < 30 ? 2000 : 1900);
+    if (validDate(y, mo, d)) return { v: new Date(y, mo - 1, d), f: 'dd/MM/yyyy' };
   }
   m = RE_DMY.exec(t);
   if (m) {
@@ -185,6 +239,16 @@ export function formatDate(d: Date, pattern: string): string {
       out += d.getHours() < 12 ? 'AM' : 'PM';
       i += 5;
       continue;
+    }
+    if (ch === '.' && /^0+/.test(pattern.slice(i + 1)) && /s$/.test(pattern.slice(0, i))) {
+      const zeros = /^0+/.exec(pattern.slice(i + 1))![0].length;
+      out += '.' + pad(d.getMilliseconds(), 3).slice(0, zeros);
+      i += 1 + zeros;
+      continue;
+    }
+    if (ch === '[') {                                   // [h] and friends are handled by the caller
+      const end = pattern.indexOf(']', i);
+      if (end !== -1) { i = end + 1; continue; }
     }
     if (/[A-Za-z]/.test(ch)) {
       let n = 1;
@@ -265,7 +329,7 @@ export function normaliseDateFormat(fmt: string): string {
 
 export function isDateFormat(fmt: string | undefined): boolean {
   if (!fmt) return false;
-  const bare = fmt.replace(/'[^']*'/g, '');
+  const bare = fmt.replace(/'[^']*'/g, '').replace(/s\.0+/g, 's');
   return /[yMdHhs]/.test(bare) && !/[0#]/.test(bare);
 }
 
@@ -275,29 +339,74 @@ function general(n: number): string {
   return String(r);
 }
 
+/** Round half away from zero at `d` decimals, the way a sheet does (1.005 -> 1.01). */
+function fixed(n: number, d: number): string {
+  const r = Number(Math.round(Number(n + 'e' + d)) + 'e-' + d);
+  return (isFinite(r) ? r : n).toFixed(d);
+}
+
+/** Split a format section into literal text and the number pattern inside it. */
+function splitSection(section: string): { before: string; pattern: string; after: string } {
+  let before = '', pattern = '', after = '', seen = false, done = false;
+  for (let i = 0; i < section.length; i++) {
+    const ch = section[i];
+    if (ch === '"' || ch === "'") {
+      const end = section.indexOf(ch, i + 1);
+      const lit = end === -1 ? section.slice(i + 1) : section.slice(i + 1, end);
+      if (seen) { after += lit; done = true; } else before += lit;
+      i = end === -1 ? section.length : end;
+      continue;
+    }
+    if (ch === '\\') { const lit = section[++i] || ''; if (seen) { after += lit; done = true; } else before += lit; continue; }
+    if (ch === '_') { i++; if (seen) { after += ' '; done = true; } else before += ' '; continue; }
+    if (ch === '*') { i++; continue; }
+    if (ch === '[') { const end = section.indexOf(']', i); if (end !== -1) { i = end; continue; } }
+    if (!done && /[0#?,.]/.test(ch)) { pattern += ch; seen = true; continue; }
+    if (seen) { after += ch; done = true; } else before += ch;
+  }
+  return { before, pattern, after };
+}
+
 function formatNumber(n: number, fmt: string): string {
   if (!fmt || /^general$/i.test(fmt) || fmt === '@') return general(n);
-  const section = fmt.split(';')[0];
-  const pct = section.includes('%');
-  const m = /([#0,]*)(?:\.([0#]+))?/.exec(section.replace(/[^#0,.%]/g, ''));
-  if (!m || (!m[1] && !m[2])) return general(n);
-  const decimals = m[2] ? m[2].length : 0;
-  const grouped = m[1].includes(',');
+  const sections = fmt.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+  let section = sections[0], signed = true;
+  if (n < 0 && sections.length > 1) { section = sections[1]; signed = false; }
+  else if (n === 0 && sections.length > 2) section = sections[2];
+  const parts = splitSection(section);
+  const { before, after } = parts;
+  let pattern = parts.pattern;
+  if (!/[0#?]/.test(pattern)) return pattern === '' && (before || after) && sections.length > 1 ? before + after : general(n);
+  const pct = after.includes('%') || before.includes('%');
+  /* Commas after the last digit place scale by a thousand each. */
+  const scale = (/,+$/.exec(pattern) || [''])[0].length;
+  if (scale) pattern = pattern.slice(0, -scale);
+  const dot = pattern.indexOf('.');
+  const intPat = dot === -1 ? pattern : pattern.slice(0, dot);
+  const decPat = dot === -1 ? '' : pattern.slice(dot + 1).replace(/[^0#?]/g, '');
+  const grouped = /[0#?],[0#?]/.test(intPat);
   let val = pct ? n * 100 : n;
-  let s = Math.abs(val).toFixed(decimals);
-  if (m[2] && /#/.test(m[2])) {
-    // optional trailing digits
-    const minDec = (m[2].match(/0/g) || []).length;
-    let [ip, dp = ''] = s.split('.');
-    while (dp.length > minDec && dp.endsWith('0')) dp = dp.slice(0, -1);
-    s = dp ? ip + '.' + dp : ip;
-  }
-  if (grouped) {
-    const parts = s.split('.');
-    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-    s = parts.join('.');
-  }
-  return (val < 0 ? '-' : '') + s + (pct ? '%' : '');
+  for (let i = 0; i < scale; i++) val /= 1000;
+  let s = fixed(Math.abs(val), decPat.length);
+  let [ip, dp = ''] = s.split('.');
+  const minDec = (decPat.match(/0/g) || []).length;
+  while (dp.length > minDec && dp.endsWith('0')) dp = dp.slice(0, -1);
+  const minInt = (intPat.match(/0/g) || []).length;
+  if (ip === '0' && minInt === 0) ip = '';
+  while (ip.length < minInt) ip = '0' + ip;
+  if (grouped) ip = ip.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  s = dp ? ip + '.' + dp : ip;
+  if (s === '') s = '0';
+  const zero = !/[1-9]/.test(s);
+  return (val < 0 && signed && !zero ? '-' : '') + before + s + after;
+}
+
+/** A sheet counts days from 30/12/1899; a number shown under a date format is that many days. */
+function serialToDate(n: number): Date {
+  const days = Math.floor(n), secs = Math.round((n - days) * 86400);
+  const d = new Date(TIME_EPOCH_YEAR, 11, 30 + days);
+  d.setHours(Math.floor(secs / 3600), Math.floor((secs % 3600) / 60), secs % 60, 0);
+  return d;
 }
 
 /** What the sheet shows for a cell — getDisplayValues(). */
@@ -305,8 +414,16 @@ export function displayValue(v: Cell, fmt?: string): string {
   if (v === '' || v === null || v === undefined) return '';
   if (typeof v === 'string') return v;
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-  if (typeof v === 'number') return formatNumber(v, fmt || '');
+  if (typeof v === 'number') {
+    if (fmt && isDateFormat(fmt) && isFinite(v) && Math.abs(v) < 3000000) {
+      const d = serialToDate(v);
+      return RE_ELAPSED.test(fmt) ? formatDuration(d, fmt) : formatDate(d, fmt);
+    }
+    return formatNumber(v, fmt || '');
+  }
   if (v instanceof Date) {
+    if (fmt && RE_ELAPSED.test(fmt)) return formatDuration(v, fmt);
+    if (isDuration(v) && !(fmt && isDateFormat(fmt))) return formatDuration(v, '[h]:mm:ss');
     if (fmt && isDateFormat(fmt)) return formatDate(v, fmt);
     if (isTimeOnly(v)) return formatDate(v, v.getSeconds() ? 'HH:mm:ss' : 'HH:mm');
     const hasTime = v.getHours() || v.getMinutes() || v.getSeconds();
@@ -319,6 +436,7 @@ export function displayValue(v: Cell, fmt?: string): string {
 export function editValue(v: Cell): string {
   if (v instanceof Date) {
     if (isTimeOnly(v)) return formatDate(v, 'HH:mm:ss');
+    if (isDuration(v) && durationSeconds(v) > 0) return formatDuration(v, '[h]:mm:ss');
     const hasTime = v.getHours() || v.getMinutes() || v.getSeconds();
     return formatDate(v, hasTime ? 'dd/MM/yyyy HH:mm:ss' : 'dd/MM/yyyy');
   }
