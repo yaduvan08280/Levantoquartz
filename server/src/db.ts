@@ -3,10 +3,16 @@ import path from 'node:path';
 import pg from 'pg';
 import { config } from './config.js';
 
-export const pool = new pg.Pool({
-  connectionString: config.databaseUrl,
-  max: 6
-});
+/* In Docker the password is handed over on its own (DB_PASSWORD), not inside
+   an address: a password may contain @ : / # and the like, which an address
+   cannot carry as they are. */
+export const pool = new pg.Pool(process.env.DB_PASSWORD !== undefined
+  ? {
+      host: process.env.DB_HOST || 'db', port: Number(process.env.DB_PORT) || 5432,
+      user: process.env.DB_USER || 'levanto', database: process.env.DB_NAME || 'levanto',
+      password: process.env.DB_PASSWORD, max: 6
+    }
+  : { connectionString: config.databaseUrl, max: 6 });
 
 export async function migrate(): Promise<string[]> {
   const applied: string[] = [];

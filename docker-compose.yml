@@ -21,7 +21,8 @@ services:
     depends_on:
       db: { condition: service_healthy }
     environment:
-      DATABASE_URL: postgres://levanto:${POSTGRES_PASSWORD}@db:5432/levanto
+      DB_HOST: db
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
       PUBLIC_URL: https://${DOMAIN:?set DOMAIN in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SUPER_ADMINS: ${SUPER_ADMINS:-admin}
