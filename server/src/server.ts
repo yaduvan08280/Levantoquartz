@@ -25,7 +25,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     },
     /* Small by default; the few routes that take uploads raise it themselves. */
     bodyLimit: 1024 * 1024,
-    trustProxy: config.trustProxy
+    trustProxy: config.trustProxy as any
   });
   /* Compressed request bodies are only inflated where a route asks for it
      (the sheet editor's saves, after its sign-in has been checked). */

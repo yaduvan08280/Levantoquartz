@@ -1,0 +1,50 @@
+# The app on your own domain through a Cloudflare Tunnel.
+#
+# No static IP, no open ports on the router: this computer calls out to
+# Cloudflare, and Cloudflare serves https://<your domain> to the world.
+# Works the same on Windows (Docker Desktop) and on the Linux server.
+#
+# Set DOMAIN, POSTGRES_PASSWORD, ADMIN_PASSWORD and TUNNEL_TOKEN in a .env file
+# next to this one (see .env.example), then run go-live.bat / go-live.sh.
+# Step by step: deploy/GO-LIVE.md
+name: levanto-live
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: levanto
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: levanto
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U levanto"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgres://levanto:${POSTGRES_PASSWORD}@db:5432/levanto
+      PUBLIC_URL: https://${DOMAIN:?set DOMAIN in .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SUPER_ADMINS: ${SUPER_ADMINS:-admin}
+      TRUST_PROXY: "1"
+    volumes:
+      - media:/data
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    depends_on: [app]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env (deploy/GO-LIVE.md, step 3)}
+
+volumes:
+  dbdata:
+  media:

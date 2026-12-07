@@ -31,7 +31,12 @@ export const config = {
   migrationsDir: path.join(root, 'migrations'),
   /** Background jobs (grade-alert scan, Telegram poll). Off in tests. */
   scheduler: process.env.SCHEDULER !== 'off',
-  trustProxy: process.env.TRUST_PROXY === '1',
+  /* Behind Caddy or the Cloudflare tunnel: believe only a proxy on this machine's own
+     private network for the visitor's address (the last public entry of
+     X-Forwarded-For). The first
+     entry is whatever the visitor chose to send, and the sign-in brake is
+     counted per address. */
+  trustProxy: process.env.TRUST_PROXY === '1' ? 'loopback, uniquelocal, linklocal' : false as string | false,
   maxBodyBytes: int('MAX_BODY_MB', 30) * 1024 * 1024,
   fetchTimeoutMs: int('FETCH_TIMEOUT_MS', 10000)
 };
