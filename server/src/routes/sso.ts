@@ -9,7 +9,10 @@
  * admins-and-supervisors only, the admin panel admins only, and the forms app
  * shows each person their own forms.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { config } from '../config.js';
 import { rt, run, commit } from '../app.js';
 import { mktUser, mktTokenFor, mktWho } from '../people.js';
 import { dashKeyRevoked } from './dashboard.js';
@@ -67,7 +70,7 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt'): string {
  * browser's Back button goes back to where they were.
  */
 export function switcherSnippet(here: 'forms' | 'dash' | 'mkt'): string {
-  return `<script>
+  return `<script src="/lev-shell.js" data-app="${here}"></script><script>
 (function () {
   var here = ${JSON.stringify(here)}, last = null;
   var APPS = {
@@ -163,7 +166,17 @@ async function identify(b: { token?: string; key?: string; mkt?: string }): Prom
   return '';
 }
 
+let shellText: string | null = null;
+
 export async function ssoRoutes(app: FastifyInstance): Promise<void> {
+  /* The strip of app tabs every screen shows on a phone (server/extras/shell.js). */
+  app.get('/lev-shell.js', async (_req, reply) => {
+    if (shellText === null || process.env.NODE_ENV !== 'production') {
+      try { shellText = fs.readFileSync(path.join(config.root, 'extras', 'shell.js'), 'utf8'); } catch { shellText = ''; }
+    }
+    return reply.header('Cache-Control', 'no-cache').type('application/javascript; charset=utf-8').send(shellText);
+  });
+
   /** Which screens this person's role may open. */
   app.post('/api/apps', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');

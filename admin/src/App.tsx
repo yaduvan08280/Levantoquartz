@@ -8,12 +8,12 @@ import { Backup } from './pages/Backup';
 
 interface Me { username: string; display: string; super: boolean }
 type Page = 'overview' | 'users' | 'data' | 'audit' | 'backup';
-const PAGES: { id: Page; label: string; chip: string; superOnly?: boolean }[] = [
-  { id: 'overview', label: 'Overview', chip: 'OV' },
-  { id: 'users', label: 'Users', chip: 'US' },
-  { id: 'data', label: 'Raw data', chip: 'DT', superOnly: true },
-  { id: 'audit', label: 'Change log', chip: 'LG' },
-  { id: 'backup', label: 'Import & backup', chip: 'BK', superOnly: true }
+const PAGES: { id: Page; label: string; short: string; chip: string; superOnly?: boolean }[] = [
+  { id: 'overview', label: 'Overview', short: 'Overview', chip: 'OV' },
+  { id: 'users', label: 'Users', short: 'Users', chip: 'US' },
+  { id: 'data', label: 'Raw data', short: 'Data', chip: 'DT', superOnly: true },
+  { id: 'audit', label: 'Change log', short: 'Log', chip: 'LG' },
+  { id: 'backup', label: 'Import & backup', short: 'Backup', chip: 'BK', superOnly: true }
 ];
 
 function pageFromHash(): Page {
@@ -56,16 +56,16 @@ export function App() {
         <nav>
           {pages.map((p) => (
             <button key={p.id} className={'nav' + (shown === p.id ? ' on' : '')} onClick={() => go(p.id)}>
-              <span className="chip">{p.chip}</span>{p.label}
+              <span className="chip">{p.chip}</span><span className="lbl">{p.label}</span><span className="lbl-s">{p.short}</span>
             </button>
           ))}
         </nav>
         <div className="foot">
           <div className="who"><b>{me.display}</b><span>{me.username}</span></div>
-          <a className="nav" href="/"><span className="chip">FM</span>Forms app</a>
-          <a className="nav" href="/dashboard"><span className="chip">DB</span>Dashboard</a>
-          <a className="nav" href="/marketing"><span className="chip">MK</span>Marketing</a>
-          <button className="nav" onClick={signOut}><span className="chip">&#8592;</span>Sign out</button>
+          <a className="nav lev-applink" href="/"><span className="chip">FM</span>Forms app</a>
+          <a className="nav lev-applink" href="/dashboard"><span className="chip">DB</span>Dashboard</a>
+          <a className="nav lev-applink" href="/marketing"><span className="chip">MK</span>Marketing</a>
+          <button className="nav out" onClick={signOut}><span className="chip">&#8592;</span>Sign out</button>
         </div>
       </aside>
       <main className={'main' + (shown === 'data' ? ' wide' : '')}>
