@@ -8,7 +8,7 @@ export function Backup() {
   const [typed, setTyped] = useState('');
   const [picked, setPicked] = useState<File | null>(null);
   const [book, setBook] = useState('newbase');
-  const bookName = book === 'newbase' ? 'New Base' : 'Domestic Marketing';
+  const bookName = book === 'newbase' ? 'New Base' : book === 'marketing' ? 'Domestic Marketing' : 'Container Tracker';
 
   const download = async () => {
     setBusy('export'); setMsg(null);
@@ -84,7 +84,7 @@ export function Backup() {
       <section className="card pad">
         <h2>Full backup</h2>
         <p className="muted">
-          One file with <b>everything</b>: both workbooks with their layout and colours, all users and their access, every setting
+          One file with <b>everything</b>: every workbook with their layout and colours, all users and their access, every setting
           (Telegram, alerts, schedules) and the change log. Uploaded photos and videos are files on the server and are not inside it.
           It contains the Telegram bot token and scrambled passwords, so keep it somewhere private.
         </p>
@@ -116,6 +116,7 @@ export function Backup() {
         <div className="seg">
           <button className={book === 'newbase' ? 'on' : ''} onClick={() => { setBook('newbase'); setPicked(null); setTyped(''); }}>New Base (production)</button>
           <button className={book === 'marketing' ? 'on' : ''} onClick={() => { setBook('marketing'); setPicked(null); setTyped(''); }}>Domestic Marketing</button>
+          <button className={book === 'tracker' ? 'on' : ''} onClick={() => { setBook('tracker'); setPicked(null); setTyped(''); }}>Container Tracker</button>
         </div>
       </section>
 
@@ -130,7 +131,7 @@ export function Backup() {
         <p className="muted">
           In the "{bookName}" spreadsheet choose <b>File &rarr; Download &rarr; Microsoft Excel (.xlsx)</b> and pick that file here.
           Every tab of {bookName} is <b>replaced</b> by the file's contents, its user list included — anything entered here
-          since the file was downloaded is lost. The other workbook is not touched. Download a backup first.
+          since the file was downloaded is lost. The other workbooks are not touched. Download a backup first.
         </p>
         <input ref={file} type="file" accept=".xlsx" onChange={(e) => { setPicked(e.target.files?.[0] || null); setTyped(''); }} />
         {picked && (

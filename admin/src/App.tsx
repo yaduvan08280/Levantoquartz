@@ -65,6 +65,7 @@ export function App() {
           <a className="nav lev-applink" href="/"><span className="chip">FM</span>Forms app</a>
           <a className="nav lev-applink" href="/dashboard"><span className="chip">DB</span>Dashboard</a>
           <a className="nav lev-applink" href="/marketing"><span className="chip">MK</span>Marketing</a>
+          <a className="nav lev-applink" href="/tracker"><span className="chip">CT</span>Containers</a>
           <button className="nav out" onClick={signOut}><span className="chip">&#8592;</span>Sign out</button>
         </div>
       </aside>

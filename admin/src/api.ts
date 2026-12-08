@@ -6,7 +6,7 @@ export function getToken(): string | null {
 export function setToken(t: string | null): void {
   if (t) { localStorage.setItem(TOKEN_KEY, JSON.stringify(t)); return; }
   /* Signing out here signs out of the forms app and dashboard too. */
-  for (const k of [TOKEN_KEY, 'sw_tok', 'slabworksKey']) localStorage.removeItem(k);
+  for (const k of [TOKEN_KEY, 'sw_tok', 'slabworksKey', 'dm_token', 'ct_token']) localStorage.removeItem(k);
 }
 
 export class ApiError extends Error {
@@ -36,7 +36,7 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
 
 export interface FormInfo { key: string; no: number; title: string; abbr: string }
 export interface MktUser {
-  id: string; username: string; name: string; role: string; mobile: string; areas: string; active: boolean; linked: boolean;
+  id: string; username: string; name: string; role: string; mobile: string; areas: string; steps: string[]; active: boolean; linked: boolean;
 }
 export interface User {
   row: number; username: string; display: string; assigned: string; all: boolean; forms: string[];
@@ -46,6 +46,8 @@ export interface User {
   prod: boolean;
   /** Their Domestic Marketing account, if any. */
   mkt: MktUser | null;
+  /** Their Container Tracker account, if any. */
+  trk: MktUser | null;
 }
 export interface AuditEntry {
   id: string; at: string; actor: string; action: string; tab: string | null; row_no: number | null;

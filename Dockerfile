@@ -20,6 +20,7 @@ COPY --from=build /src/server/legacy legacy
 COPY --from=build /src/server/legacy-dashboard legacy-dashboard
 COPY --from=build /src/server/monosheets monosheets
 COPY --from=build /src/server/legacy-marketing legacy-marketing
+COPY --from=build /src/server/legacy-tracker legacy-tracker
 COPY --from=build /src/server/migrations migrations
 COPY --from=build /src/server/extras extras
 COPY --from=build /src/server/public public

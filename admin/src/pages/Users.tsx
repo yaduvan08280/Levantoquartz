@@ -9,6 +9,8 @@ interface Draft {
   super: boolean; superFixed: boolean; telegramLinked: boolean; unlinkTelegram: boolean;
   /* marketing */
   mkt: boolean; hadMkt: boolean; mktActive: boolean; mktLinked: boolean; mktRole: string; mktMobile: string; mktAreas: string; join: boolean;
+  /* container tracker */
+  trk: boolean; hadTrk: boolean; trkLinked: boolean; trkRole: string; trkMobile: string; trkSteps: string[]; joinTrk: boolean;
 }
 
 const ROLE_HELP: Record<string, string> = {
@@ -22,30 +24,40 @@ const MKT_HELP: Record<string, string> = {
   exec: 'Logs their own visits, calls and orders'
 };
 
+const TRK_HELP: Record<string, string> = {
+  admin: 'Everything in Container Tracker, including its rules and settings',
+  pc: 'Follows every container, approves changes, gets the delay alerts',
+  user: 'Does the steps ticked below'
+};
+
 interface Mkt { ready: boolean; roles: Record<string, string> }
+interface Trk { ready: boolean; roles: Record<string, string>; steps: [string, string][] }
 
 export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
   const [forms, setForms] = useState<FormInfo[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [mkt, setMkt] = useState<Mkt>({ ready: false, roles: {} });
+  const [trk, setTrk] = useState<Trk>({ ready: false, roles: {}, steps: [] });
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
   const [show, setShow] = useState<'active' | 'all'>('active');
-  const [app, setApp] = useState<'any' | 'prod' | 'mkt'>('any');
+  const [app, setApp] = useState<'any' | 'prod' | 'mkt' | 'trk'>('any');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api('/users').then((r) => { setUsers(r.users); setForms(r.forms); setRoles(r.roles); setMkt(r.marketing || { ready: false, roles: {} }); })
+    api('/users').then((r) => { setUsers(r.users); setForms(r.forms); setRoles(r.roles); setMkt(r.marketing || { ready: false, roles: {} }); setTrk(r.tracker || { ready: false, roles: {}, steps: [] }); })
       .catch((e) => setError(e.message)).finally(() => setLoading(false));
   }, []);
 
   const title = useMemo(() => Object.fromEntries(forms.map((f) => [f.key, f.title])), [forms]);
   const inMkt = (u: User) => !!u.mkt && u.mkt.active;
-  const anyActive = (u: User) => (u.prod && u.active) || inMkt(u);
+  const inTrk = (u: User) => !!u.trk && u.trk.active;
+  const anyActive = (u: User) => (u.prod && u.active) || inMkt(u) || inTrk(u);
+  const stepName = useMemo(() => Object.fromEntries(trk.steps), [trk]);
   const list = users.filter((u) => (show === 'all' || anyActive(u)) &&
-    (app === 'any' || (app === 'prod' ? u.prod : !!u.mkt)) &&
+    (app === 'any' || (app === 'prod' ? u.prod : app === 'mkt' ? !!u.mkt : !!u.trk)) &&
     (!q || (u.username + ' ' + u.display).toLowerCase().includes(q.toLowerCase())));
   const activeCount = users.filter(anyActive).length;
 
@@ -54,13 +66,16 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     prod: u.prod, hadProd: u.prod, role: u.role || 'operator', active: u.prod ? u.active : true, all: u.all, forms: u.all ? [] : u.forms,
     super: u.super, superFixed: u.superFixed, telegramLinked: u.telegramLinked, unlinkTelegram: false,
     mkt: inMkt(u), hadMkt: !!u.mkt, mktActive: inMkt(u), mktLinked: !!u.mkt && u.mkt.linked,
-    mktRole: u.mkt?.role || 'exec', mktMobile: u.mkt?.mobile || '', mktAreas: u.mkt?.areas || '', join: false
+    mktRole: u.mkt?.role || 'exec', mktMobile: u.mkt?.mobile || '', mktAreas: u.mkt?.areas || '', join: false,
+    trk: inTrk(u), hadTrk: !!u.trk, trkLinked: !!u.trk && u.trk.linked,
+    trkRole: u.trk?.role || 'user', trkMobile: u.trk?.mobile || '', trkSteps: u.trk?.steps || [], joinTrk: false
   });
   const add = () => setDraft({
     username: '', display: '', password: '', isNew: true,
     prod: true, hadProd: false, role: 'operator', active: true, all: false, forms: [],
     super: false, superFixed: false, telegramLinked: false, unlinkTelegram: false,
-    mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false
+    mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false,
+    trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false
   });
 
   return (
@@ -80,11 +95,12 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
           <button className={app === 'any' ? 'on' : ''} onClick={() => setApp('any')}>Every app</button>
           <button className={app === 'prod' ? 'on' : ''} onClick={() => setApp('prod')}>Production</button>
           <button className={app === 'mkt' ? 'on' : ''} onClick={() => setApp('mkt')}>Marketing</button>
+          <button className={app === 'trk' ? 'on' : ''} onClick={() => setApp('trk')}>Containers</button>
         </div>
       </div>
       <section className="card">
         <table className="tbl hover">
-          <thead><tr><th>User</th><th>Production</th><th>Marketing</th><th>Last sign-in</th><th></th></tr></thead>
+          <thead><tr><th>User</th><th>Production</th><th>Marketing</th><th>Containers</th><th>Last sign-in</th><th></th></tr></thead>
           <tbody>
             {list.map((u) => (
               <tr key={u.username} className={anyActive(u) ? '' : 'off'} onClick={() => edit(u)}>
@@ -105,22 +121,30 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
                     {u.mkt.areas && <div className="sub">{u.mkt.areas}</div>}
                   </>}
                 </td>
+                <td className="wrap">
+                  {!u.trk ? <span className="muted">—</span> : <>
+                    <span className={'pill ' + (u.trk.role === 'admin' ? 'admin' : u.trk.role === 'pc' ? 'supervisor' : '')}>{trk.roles[u.trk.role] || u.trk.role}</span>
+                    {!u.trk.active && <span className="pill gone">inactive</span>}
+                    {u.prod && !u.trk.linked && <span className="pill warn">separate account</span>}
+                    {u.trk.steps.length > 0 && <div className="sub">{u.trk.steps.map((k) => stepName[k] || k).join(', ')}</div>}
+                  </>}
+                </td>
                 <td className="num">{u.lastLogin || <span className="muted">{u.prod ? 'Never' : '—'}</span>}</td>
                 <td className="right"><button className="btn sm" onClick={(e) => { e.stopPropagation(); edit(u); }}>Edit</button></td>
               </tr>
             ))}
-            {!list.length && <tr><td colSpan={5} className="muted pad">{loading ? 'Loading…' : q ? 'Nobody matches "' + q + '".' : 'No users here.'}</td></tr>}
+            {!list.length && <tr><td colSpan={6} className="muted pad">{loading ? 'Loading…' : q ? 'Nobody matches "' + q + '".' : 'No users here.'}</td></tr>}
           </tbody>
         </table>
       </section>
-      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt}
+      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk}
         onClose={() => setDraft(null)} onSaved={(l) => { setUsers(l); setDraft(null); }} />}
     </>
   );
 }
 
-function Editor({ draft, me, isSuper, forms, roles, mkt, onClose, onSaved }: {
-  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt;
+function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }: {
+  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk;
   onClose: () => void; onSaved: (users: User[]) => void;
 }) {
   const [d, setD] = useState<Draft>(draft);
@@ -131,8 +155,12 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, onClose, onSaved }: {
   const toggle = (k: string) => set({ forms: d.forms.includes(k) ? d.forms.filter((x) => x !== k) : d.forms.concat(k) });
   /* A marketing account that already exists under this username but was never joined to this person. */
   const separate = d.hadProd && d.hadMkt && !d.mktLinked;
+  const separateTrk = d.hadProd && d.hadTrk && !d.trkLinked;
+  const toggleStep = (k: string) => set({ trkSteps: d.trkSteps.includes(k) ? d.trkSteps.filter((x) => x !== k) : d.trkSteps.concat(k) });
+  /* Someone without Production gets a separate account in each app, so a new one needs a password. */
+  const newSideOnly = !d.isNew && !d.hadProd && !d.prod && ((d.mkt && !d.hadMkt) || (d.trk && !d.hadTrk));
   const grantingProd = !d.isNew && !d.hadProd && d.prod;
-  const needPassword = d.isNew || grantingProd;
+  const needPassword = d.isNew || grantingProd || newSideOnly;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -143,25 +171,28 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, onClose, onSaved }: {
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!d.prod && !d.mkt && d.isNew) { setError('Give the person access to at least one app.'); return; }
+    if (!d.prod && !d.mkt && !d.trk && d.isNew) { setError('Give the person access to at least one app.'); return; }
     setBusy(true);
     try {
       const mk = mkt.ready && (d.mkt || d.hadMkt)
         ? (d.mkt ? { access: true, role: d.mktRole, mobile: d.mktMobile, areas: d.mktAreas, link: separate ? d.join : undefined } : { access: false })
+        : undefined;
+      const tk = trk.ready && (d.trk || d.hadTrk)
+        ? (d.trk ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps, link: separateTrk ? d.joinTrk : undefined } : { access: false })
         : undefined;
       const prodPart = { role: d.role, all: d.all, forms: d.forms };
       let r;
       if (d.isNew) {
         r = await api('/users', { method: 'POST', json: {
           username: d.username, display: d.display, password: d.password, prod: d.prod, active: d.active, ...prodPart,
-          super: isSuper && d.super ? true : undefined, mkt: mk
+          super: isSuper && d.super ? true : undefined, mkt: mk, trk: tk
         } });
       } else if (!d.hadProd) {
         r = await api('/users/' + encodeURIComponent(d.username), { method: 'PATCH', json: {
-          display: d.display, password: d.password || undefined, grantProd: d.prod ? prodPart : undefined, mkt: mk
+          display: d.display, password: d.password || undefined, grantProd: d.prod ? prodPart : undefined, mkt: mk, trk: tk
         } });
       } else {
-        const body: any = { display: d.display, active: d.active, ...prodPart, mkt: mk };
+        const body: any = { display: d.display, active: d.active, ...prodPart, mkt: mk, trk: tk };
         if (d.password) body.password = d.password;
         if (d.unlinkTelegram) body.unlinkTelegram = true;
         if (isSuper && d.super !== draft.super) body.super = d.super;
@@ -174,7 +205,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, onClose, onSaved }: {
   const remove = async () => {
     const what = d.hadProd
       ? 'They will be signed out and can no longer sign in to any app. Entries they made stay as they are.'
-      : 'They will no longer be able to sign in to Marketing. Their visits and orders stay as they are.';
+      : 'They will no longer be able to sign in. Everything they entered stays as it is.';
     if (!confirm('Remove ' + d.username + '?\n\n' + what)) return;
     setBusy(true); setError('');
     try { onSaved((await api('/users/' + encodeURIComponent(d.username), { method: 'DELETE' })).users); }
@@ -201,6 +232,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, onClose, onSaved }: {
             <input type="text" value={d.password} onChange={(e) => set({ password: e.target.value })} required={needPassword}
               minLength={6} autoComplete="off" placeholder={needPassword ? '' : 'Leave empty to keep the current one'} />
             <small>{grantingProd ? 'Needed to add Production: from now on this one password works in every app.'
+              : newSideOnly ? 'Needed for the new account.'
               : 'One password for every app this person can use.'}</small>
           </label>
 
@@ -265,6 +297,42 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, onClose, onSaved }: {
                     <label>Mobile<input value={d.mktMobile} onChange={(e) => set({ mktMobile: e.target.value })} inputMode="tel" /></label>
                     <label>Areas<input value={d.mktAreas} onChange={(e) => set({ mktAreas: e.target.value })} placeholder="e.g. Jaipur, Ajmer" /></label>
                   </div>
+                </>}
+              </>}
+          </fieldset>
+
+          <fieldset className={d.trk ? '' : 'offset'}>
+            <legend>Container Tracker — export containers</legend>
+            {!trk.ready
+              ? <p className="muted" style={{ margin: 0 }}>Not set up yet. Import the Container Tracker workbook under Import &amp; backup first.</p>
+              : <>
+                <label className="check strong"><input type="checkbox" checked={d.trk} onChange={(e) => set({ trk: e.target.checked })} /> Has access</label>
+                {d.trk && <>
+                  {separateTrk && (
+                    <div className="alert warn">
+                      A Container Tracker account called <b>{d.username}</b> already exists and has its own password.
+                      <label className="check" style={{ marginTop: 6 }}>
+                        <input type="checkbox" checked={d.joinTrk} onChange={(e) => set({ joinTrk: e.target.checked })} />
+                        This is the same person — join the two. They will then use their one password everywhere.
+                      </label>
+                    </div>
+                  )}
+                  <div className="sublabel">Role in Container Tracker</div>
+                  {Object.keys(trk.roles).map((r) => (
+                    <label key={r} className="radio">
+                      <input type="radio" name="trkRole" checked={d.trkRole === r} onChange={() => set({ trkRole: r })} />
+                      <span><b>{trk.roles[r]}</b><i>{TRK_HELP[r] || ''}</i></span>
+                    </label>
+                  ))}
+                  {d.trkRole !== 'admin' && <>
+                    <div className="sublabel">Steps they are responsible for</div>
+                    <div className="grid">
+                      {trk.steps.map(([k, name]) => (
+                        <label key={k} className="check"><input type="checkbox" checked={d.trkSteps.includes(k)} onChange={() => toggleStep(k)} /> {name}</label>
+                      ))}
+                    </div>
+                  </>}
+                  <label>Mobile<input value={d.trkMobile} onChange={(e) => set({ trkMobile: e.target.value })} inputMode="tel" /></label>
                 </>}
               </>}
           </fieldset>

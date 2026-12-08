@@ -15,6 +15,8 @@ import { type Cell, displayValue, isEmpty } from './values.js';
 import { MAIN, Tab, Workbook, type ComputedRange } from './workbook.js';
 
 interface Provider {
+  /** Which workbook the tab is in (New Base unless said otherwise). */
+  book?: string;
   tab: string;
   deps: string[];
   ranges: ComputedRange[];
@@ -313,14 +315,56 @@ const providers: Provider[] = [
   }
 ];
 
+const at = (book: string, tab: string) => book + '\u0000' + tab;
+/* ---------------------------------------------------- Container Tracker */
+
+/* Documents!A1 — one formula over Containers, "for offline use":
+     ={headers; IFERROR(SORT(FILTER({Booking Timestamp, Line, Vessel, Party Name, Destination, Booking No.,
+        Container No., Shipping Bill No., Shipping Bill Photo, Invoice No., Invoice Photo, BL No., BL Photo,
+        IF(S7 Dispatch — Done At<>"","Done","Pending")}, Container ID<>"", Status<>"CANCELLED"), 1, FALSE), "")}
+   Every container that is not cancelled, newest booking first. */
+const DOC_COLS: [string, string][] = [
+  ['Booking Date', 'Booking Timestamp'], ['Line', 'Line'], ['Vessel', 'Vessel'], ['Party Name', 'Party Name'], ['Destination', 'Destination'],
+  ['Booking No.', 'Booking No.'], ['Container No.', 'Container No.'], ['Shipping Bill No.', 'Shipping Bill No.'], ['Photo of SB', 'Shipping Bill Photo'],
+  ['Invoice No.', 'Invoice No.'], ['Photo of Invoice', 'Invoice Photo'], ['BL No.', 'BL No.'], ['Photo of BL', 'BL Photo']
+];
+providers.push({
+  book: 'tracker', tab: 'Documents', deps: ['Containers'],
+  ranges: [{ firstRow: 1, firstCol: 1, lastCol: DOC_COLS.length + 1 }],
+  formulas: [[1, 1, '={headers; SORT(FILTER(Containers…, Container ID<>"", Status<>"CANCELLED"), 1, FALSE)}']],
+  compute(wb, tab) {
+    const src = wb.rawTab('Containers', 'tracker');
+    const grid: Cell[][] = [DOC_COLS.map((c) => c[0] as Cell).concat(['Stuffing /dispatch'])];
+    if (src) {
+      const col = (label: string) => headerCol(src, label, 0);
+      const idC = col('Container ID'), stC = col('Status'), s7 = col('S7 Dispatch — Done At');
+      const cols = DOC_COLS.map((c) => col(c[1]));
+      const rows: Cell[][] = [];
+      for (let r = 2; r <= src.lastRow(); r++) {
+        if (!idC || isEmpty(src.get(r, idC))) continue;
+        if (stC && String(src.get(r, stC)) === 'CANCELLED') continue;
+        const line: Cell[] = cols.map((c) => (c ? src.get(r, c) : ''));
+        line.push(s7 && !isEmpty(src.get(r, s7)) ? 'Done' : 'Pending');
+        rows.push(line);
+      }
+      /* SORT(..., 1, FALSE): by the first column, largest first; equal rows keep their order. */
+      const rank = (v: Cell) => (v instanceof Date ? v.getTime() : typeof v === 'number' ? v : -Infinity);
+      rows.map((line, i) => ({ line, i })).sort((a, b) => rank(b.line[0]) - rank(a.line[0]) || a.i - b.i).forEach((x) => grid.push(x.line));
+    }
+    for (let c = 0; c <= DOC_COLS.length; c++) tab.setComputedColumn(c + 1, 1, grid.map((g) => g[c]));
+    tab.trimComputed();
+  }
+});
+
 const byTab = new Map<string, Provider[]>();
 for (const p of providers) {
-  const list = byTab.get(p.tab) || [];
+  const k = at(p.book || MAIN, p.tab);
+  const list = byTab.get(k) || [];
   list.push(p);
-  byTab.set(p.tab, list);
+  byTab.set(k, list);
 }
 
-export function hasComputed(name: string): boolean { return byTab.has(name); }
+export function hasComputed(name: string, book: string = MAIN): boolean { return byTab.has(at(book, name)); }
 
 function versionOf(tab: Tab | null, self: Tab): string {
   if (!tab) return '-';
@@ -330,8 +374,7 @@ function versionOf(tab: Tab | null, self: Tab): string {
 
 /** Bring one tab's computed columns up to date. Installed as Workbook.freshHook. */
 export function ensureFresh(wb: Workbook, tab: Tab): void {
-  if (tab.book !== MAIN) return;                 // these are New Base's formulas
-  const list = byTab.get(tab.name);
+  const list = byTab.get(at(tab.book, tab.name));
   if (!list || running.has(tab)) return;
   running.add(tab);
   try {
@@ -346,10 +389,11 @@ export function ensureFresh(wb: Workbook, tab: Tab): void {
     for (const p of list) {
       for (const d of p.deps) {
         if (d === tab.name) continue;
-        const dep = wb.rawTab(d);
+        const dep = wb.rawTab(d, tab.book);
         if (dep) ensureFresh(wb, dep);
       }
-      const key = p.deps.map((d) => versionOf(wb.rawTab(d), tab)).join('|') + '|' + (p.clock ? p.clock() : '');
+      /* ...or when the tab itself was cleared or had rows moved under the columns. */
+      const key = p.deps.map((d) => versionOf(wb.rawTab(d, tab.book), tab)).join('|') + '|' + (p.clock ? p.clock() : '') + '|' + tab.structVersion;
       if (keys.get(p) === key) continue;
       p.compute(wb, tab);
       keys.set(p, key);
@@ -362,8 +406,9 @@ export function ensureFresh(wb: Workbook, tab: Tab): void {
 
 /** Recompute everything — after a load or an import. */
 export function refreshAll(wb: Workbook): void {
-  for (const name of byTab.keys()) {
-    const t = wb.rawTab(name);
+  for (const k of byTab.keys()) {
+    const [book, name] = k.split('\u0000');
+    const t = wb.rawTab(name, book);
     if (t) ensureFresh(wb, t);
   }
 }

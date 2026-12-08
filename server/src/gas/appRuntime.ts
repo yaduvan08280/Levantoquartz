@@ -129,16 +129,23 @@ export class AppRuntime {
       createHtmlOutputFromFile: (name: string) => output('html', readHtml(name)),
       /* Apps Script templates: <?!= expr ?> prints the value as it is,
          <?= expr ?> prints it escaped. Only those two forms are used. */
-      createTemplateFromFile: (name: string) => ({
-        evaluate() {
-          const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-          const html = readHtml(name).replace(/<\?(!?)=([\s\S]*?)\?>/g, (_m, raw: string, expr: string) => {
-            const v = String(self.current!.ev('(' + expr.trim().replace(/;$/, '') + ')'));
-            return raw ? v : esc(v);
-          });
-          return output('html', html);
-        }
-      })
+      createTemplateFromFile: (name: string) => {
+        const tpl: any = {
+          evaluate() {
+            const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            /* Values the code put on the template (t.deep = ...) are names the page can print. */
+            const keys = Object.keys(tpl).filter((k) => k !== 'evaluate' && /^[A-Za-z_$][\w$]*$/.test(k));
+            const vals = keys.map((k) => tpl[k]);
+            const html = readHtml(name).replace(/<\?(!?)=([\s\S]*?)\?>/g, (_m, raw: string, expr: string) => {
+              const f = self.current!.ev('(function (' + keys.join(', ') + ') { return (' + expr.trim().replace(/;$/, '') + '); })');
+              const v = String(f.apply(null, vals));
+              return raw ? v : esc(v);
+            });
+            return output('html', html);
+          }
+        };
+        return tpl;
+      }
     };
 
     /* Files. Each gets an id and lives at /files/d/<id>/<name> — the same

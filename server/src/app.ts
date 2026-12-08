@@ -18,7 +18,9 @@ export const bridge = new Bridge(wb, () => String((rt.global('FORMS_CFG') || {})
 
 /** Further apps, each with its own workbook and settings. */
 export const marketing = new AppRuntime(wb, { id: 'marketing', title: 'Domestic Marketing', dir: config.marketingDir });
-export const apps: AppRuntime[] = [marketing];
+/** Container Tracker: export bookings from booking to gate-in. */
+export const tracker = new AppRuntime(wb, { id: 'tracker', title: 'Container Tracker', dir: config.trackerDir });
+export const apps: AppRuntime[] = [marketing, tracker];
 
 export async function boot(): Promise<void> {
   await wb.load();

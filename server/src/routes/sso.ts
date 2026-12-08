@@ -14,14 +14,14 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
 import { rt, run, commit } from '../app.js';
-import { mktUser, mktTokenFor, mktWho } from '../people.js';
+import { SIDES } from '../people.js';
 import { dashKeyRevoked } from './dashboard.js';
 
 /** Runs before the page's own scripts. `want` is the sign-in this page uses. */
-export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt'): string {
+export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): string {
   return `<script>
 (function () {
-  var K = { forms: 'sw_tok', admin: 'levanto.admin.token', dash: 'slabworksKey', mkt: 'dm_token' }, want = ${JSON.stringify(want)};
+  var K = { forms: 'sw_tok', admin: 'levanto.admin.token', dash: 'slabworksKey', mkt: 'dm_token', trk: 'ct_token' }, want = ${JSON.stringify(want)};
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   /* Signing out of one screen signs out of all three, or the next page would
      quietly sign straight back in. */
@@ -29,8 +29,8 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt'): string {
     var remove = Storage.prototype.removeItem;
     Storage.prototype.removeItem = function (k) {
       remove.call(this, k);
-      if (this === window.localStorage && (k === K.forms || k === K.admin || k === K.dash || k === K.mkt)) {
-        remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt);
+      if (this === window.localStorage && (k === K.forms || k === K.admin || k === K.dash || k === K.mkt || k === K.trk)) {
+        remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt); remove.call(this, K.trk);
       }
     };
   } catch (e) {}
@@ -46,16 +46,17 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt'): string {
   } catch (e) {}
   try {
     if (get(K[want])) return;
-    var forms = get(K.forms) || get(K.admin), dash = get(K.dash), mkt = get(K.mkt);
-    if (!forms && !(dash && dash.key) && !mkt) return;
+    var forms = get(K.forms) || get(K.admin), dash = get(K.dash), mkt = get(K.mkt), trk = get(K.trk);
+    if (!forms && !(dash && dash.key) && !mkt && !trk) return;
     var x = new XMLHttpRequest();
     x.open('POST', '/api/sso', false);
     x.setRequestHeader('Content-Type', 'application/json');
-    x.send(JSON.stringify({ want: want, token: forms || '', key: (dash && dash.key) || '', mkt: mkt || '' }));
+    x.send(JSON.stringify({ want: want, token: forms || '', key: (dash && dash.key) || '', mkt: mkt || '', trk: trk || '' }));
     var r = JSON.parse(x.responseText || '{}');
     if (r && r.ok && r.value) {
       /* Marketing keeps a snapshot of the last person's data; a new sign-in must not start from it. */
       if (want === 'mkt') localStorage.removeItem('dm_snap');
+      if (want === 'trk') localStorage.removeItem('ct_snap');
       localStorage.setItem(K[want], JSON.stringify(r.value));
     }
   } catch (e) {}
@@ -69,7 +70,7 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt'): string {
  * screens their role may open, and a link opens in the same tab, so the
  * browser's Back button goes back to where they were.
  */
-export function switcherSnippet(here: 'forms' | 'dash' | 'mkt'): string {
+export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string {
   return `<script src="/lev-shell.js" data-app="${here}"></script><script>
 (function () {
   var here = ${JSON.stringify(here)}, last = null;
@@ -77,12 +78,13 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt'): string {
     forms: { url: '/', label: 'Forms app', hint: 'Enter production data', chip: 'FM', ic: '✎' },
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', chip: 'DB', ic: '▦' },
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Field sales: visits, customers, orders', chip: 'MK', ic: '◈' },
+    trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', chip: 'CT', ic: '▤' },
     admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', chip: 'AD', ic: '⚙' }
   };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   function creds() {
     var d = get('slabworksKey');
-    return { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '' };
+    return { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '' };
   }
   function clear() {
     var old = document.querySelectorAll('[data-lev-switch]');
@@ -107,7 +109,7 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt'): string {
         if (foot) foot.insertBefore(make('button', 'navitem', '<span class="chip">' + x.chip + '</span>' + x.label, x.url), before);
         if (sheet) sheet.insertBefore(make('button', 'menurow', '<b>' + x.label + '</b><i>' + x.hint + '</i>', x.url), out);
       });
-    } else if (here === 'mkt') {
+    } else if (here === 'mkt' || here === 'trk') {
       var mfoot = document.querySelector('.side-foot'), pill = mfoot && mfoot.querySelector('.src-pill');
       if (!mfoot) return;
       list.forEach(function (a) {
@@ -129,10 +131,10 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt'): string {
     }
   }
   function check() {
-    var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt;
+    var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk;
     if (sig === last) return;
     last = sig;
-    if (!c.token && !c.key && !c.mkt) { clear(); return; }
+    if (!c.token && !c.key && !c.mkt && !c.trk) { clear(); return; }
     var x = new XMLHttpRequest();
     x.open('POST', '/api/apps', true);
     x.setRequestHeader('Content-Type', 'application/json');
@@ -151,7 +153,9 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt'): string {
  * marketing sign-in of a LINKED account (see people.ts) — an unlinked
  * marketing account says nothing about who someone is on the production side.
  */
-async function identify(b: { token?: string; key?: string; mkt?: string }): Promise<string> {
+type Creds = { token?: string; key?: string; mkt?: string; trk?: string };
+
+async function identify(b: Creds): Promise<string> {
   if (b.token) {
     try { return String(((await run('fRequireSession_', [String(b.token)])) as any).username || ''); } catch { /* expired */ }
   }
@@ -159,8 +163,10 @@ async function identify(b: { token?: string; key?: string; mkt?: string }): Prom
     const who: any = rt.call('dashCheck_', [String(b.key)]);
     if (who && who.ok) return who.user.username;
   }
-  if (b.mkt) {
-    const m = mktWho(String(b.mkt));
+  for (const side of SIDES) {
+    const tok = b[side.key];
+    if (!tok) continue;
+    const m = side.who(String(tok));
     if (m && m.active && m.linked) return m.username;
   }
   return '';
@@ -180,34 +186,38 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
   /** Which screens this person's role may open. */
   app.post('/api/apps', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const b = (req.body || {}) as { token?: string; key?: string; mkt?: string };
+    const b = (req.body || {}) as Creds;
     const username = await identify(b);
     const u: any = username ? rt.call('fFindUser_', [username]) : null;
     if (!u || !u.active) {
       /* A marketing-only person: that one app is all there is. */
-      return mktWho(String(b.mkt || '')) ? { ok: true, apps: ['mkt'] } : { ok: false, apps: [] };
+      const only = SIDES.filter((side) => side.who(String(b[side.key] || ''))).map((side) => side.key as string);
+      return only.length ? { ok: true, apps: only } : { ok: false, apps: [] };
     }
     const apps: string[] = [];
     if ((rt.call('fAssigned_', [u.assigned]) as string[]).length) apps.push('forms');
     const dashRoles: string[] = (rt.global('DASH_AUTH') || {}).ROLES || [];
     if (rt.has('doGet') && dashRoles.indexOf(u.role) !== -1) apps.push('dash');
-    const m = mktUser(u.username);
-    if (m && m.active && m.linked) apps.push('mkt');
+    for (const side of SIDES) {
+      const m = side.user(u.username);
+      if (m && m.active && m.linked) apps.push(side.key);
+    }
     if (u.role === 'admin') apps.push('admin');
     return { ok: true, role: u.role, apps };
   });
 
   app.post('/api/sso', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
-    const b = (req.body || {}) as { want?: string; token?: string; key?: string; mkt?: string };
+    const b = (req.body || {}) as Creds & { want?: string };
     let token = '';
     if (b.token) {
       try { await run('fRequireSession_', [String(b.token)]); token = String(b.token); } catch { /* expired */ }
     }
     const username = await identify(b);
     if (!username) return { ok: false };
-    if (b.want === 'mkt') {
-      const t = mktTokenFor(username);
+    const wanted = SIDES.find((side) => side.key === b.want);
+    if (wanted) {
+      const t = wanted.tokenFor(username);
       return t ? { ok: true, value: t } : { ok: false };
     }
     const u: any = rt.call('fFindUser_', [username]);

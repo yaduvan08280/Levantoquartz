@@ -66,6 +66,7 @@ Admin panel → **Import & backup**:
 
 1. Choose **New Base** → import the Excel download of the New Base sheet.
 2. Choose **Domestic Marketing** → import the Excel download of that sheet.
+3. Choose **Container Tracker** → import the Excel download of the "Container Tracker" sheet.
 
 Importing New Base brings its user list, so sign in again with your usual
 `admin` password afterwards. If you get locked out:
@@ -91,8 +92,8 @@ sheets once more (step 6) and it is current again.
 ## 8. Cutover day
 
 1. Tell everyone to stop entering data.
-2. Download both sheets as Excel and import them (step 6).
-3. In both old Apps Script projects: **Triggers** → delete every trigger
+2. Download all three sheets as Excel and import them (step 6).
+3. In every old Apps Script project: **Triggers** → delete every trigger
    (the Telegram one above all — two systems must not listen to the same bot),
    and stop sharing the old web-app links.
 4. Give people the new address. Their usernames and passwords are the same.

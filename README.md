@@ -188,3 +188,31 @@ On phone-width screens only, the dashboard and Marketing get finger-sized
 buttons and fields (`server/src/routes/phone.ts`); on desktop and tablets
 they are exactly the original screens. iPhones no longer zoom the page when a
 field is tapped, and date fields are given a stable size in Safari.
+
+## Container Tracker
+
+The export-container app (booking to gate-in) is the fifth app, at `/tracker`.
+Its page and logic are the Apps Script project in `server/legacy-tracker`,
+unchanged, running against its own workbook (`tracker`) in the database, the
+same way Domestic Marketing does.
+
+- **Data**: Import & backup → choose **Container Tracker** → import the Excel
+  download of the "Container Tracker" spreadsheet. Until that is done the
+  address shows a "not set up yet" page.
+- **People**: managed in the admin panel like every other app. Users → a
+  person → **Container Tracker**: access, role (Admin, Process Coordinator,
+  User) and the steps they are responsible for. Accounts that came with the
+  import keep their own passwords until an admin joins them to a production
+  user ("This is the same person"), after which that person has one password
+  everywhere. The app's own "add/edit user" screen is switched off.
+- **Telegram**: its bot token is a setting, not part of the spreadsheet, so
+  it has to be entered once in Container Tracker → Admin. It must be a
+  different bot from the forms app's: two listeners on one bot steal each
+  other's messages. People's Telegram links come across with the import.
+- **Files**: uploads are kept on this server. The app only accepts `https://`
+  file links, so uploading works on the live domain, not on a plain
+  `http://localhost` test copy.
+- The "Documents" tab was one spreadsheet formula over Containers; it is
+  reproduced in `server/src/store/computed.ts` and stays live.
+- Its five-minute deadline check (`cronTick`) is registered by the app
+  itself on first open and run by the scheduler.

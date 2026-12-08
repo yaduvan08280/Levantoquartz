@@ -1,24 +1,27 @@
 /**
- * Domestic Marketing — the field-sales app (visits, customers, orders),
- * served at /marketing. Its page and logic are the Apps Script project in
- * legacy-marketing, unchanged, run by gas/appRuntime.ts against its own
- * workbook in the database. It keeps its own user accounts.
+ * The apps that came as Apps Script projects of their own, each served at
+ * its own address with its page and logic unchanged, run by
+ * gas/appRuntime.ts against its own workbook in the database:
+ *
+ *   /marketing   Domestic Marketing — field sales (visits, customers, orders)
+ *   /tracker     Container Tracker — export containers, booking to gate-in
+ *
+ * Each keeps its own accounts tab; who has one, and with what role, is
+ * decided in the admin panel (people.ts).
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { marketing, runApp, run, commit } from '../app.js';
+import { runApp, commit } from '../app.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
 import { PHONE_CSS } from './phone.js';
-import { mktUser, mktTokenFor, mktWho, mktSignOut, marketingReady, prodPasswordOk, prodActive } from '../people.js';
+import { mkt, trk, SIDES, type Side, prodPasswordOk, prodActive } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
 import { setPassword, settle } from '../passwords.js';
 
-const BASE = '/marketing';
-
-const BRIDGE = `<script>
+const bridgeScript = (BASE: string) => `<script>
 /* google.script.run, over HTTP. Same calling convention, same callbacks. */
 (function () {
   function runner(ok, fail) {
@@ -56,6 +59,20 @@ const INSIDE = `
   wrapThumb: function (f) { var o = thumbUrl; thumbUrl = function (u, w) { return f(u, w, o); }; },
   wrapLightbox: function (f) { var o = lightbox; lightbox = function (u, k, c) { return f(u, k, c, o); }; }
 }; } catch (e) {}
+`;
+
+/* Container Tracker draws a file's thumbnail from its Google Drive id. A
+   file kept on this server is shown from here instead (pictures only). */
+const INSIDE_TRK = `
+;try { window.__levApp = { S: S };
+  (function () { var o = thumb; thumb = function (url) {
+    var u = String(url || '');
+    if (/\\/files\\/d\\/[\\w-]{20,}\\//.test(u) && u.indexOf('drive.google') < 0) {
+      return /\\.(jpe?g|png|gif|webp)(\\?|$)/i.test(u) ? '<img data-th="1" loading="lazy" src="' + esc(u) + '" alt="">' : '<span class="fi">📄</span>';
+    }
+    return o(url);
+  }; })();
+} catch (e) {}
 `;
 
 /* The page builds Google Drive thumbnail and preview links from a file's id.
@@ -102,7 +119,7 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
   app.get('/files/d/:id/:name', async (req, reply) => {
     const { id } = req.params as { id: string; name: string };
     if (!/^[\w-]{20,40}$/.test(id)) return reply.status(404).send({ ok: false });
-    for (const sub of ['marketing']) {
+    for (const sub of ['marketing', 'tracker']) {
       const dir = path.join(config.dataDir, 'media', sub, id);
       if (!fs.existsSync(dir)) continue;
       const names = fs.readdirSync(dir);
@@ -127,33 +144,52 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(404).send({ ok: false });
   });
 
-  if (!marketing.installed) return;
+  await mount(app, {
+    side: mkt, base: '/marketing', dir: config.marketingDir, inside: INSIDE, extra: () => MEDIA + extras(),
+    blurb: 'Its data has not been imported. A super admin can do that in the admin panel: <b>Import &amp; backup</b> → choose <b>Domestic Marketing</b> → pick the Google Sheets export.'
+  });
+  await mount(app, {
+    side: trk, base: '/tracker', dir: config.trackerDir, inside: INSIDE_TRK, extra: () => '',
+    blurb: 'Its data has not been imported. A super admin can do that in the admin panel: <b>Import &amp; backup</b> → choose <b>Container Tracker</b> → pick the Google Sheets export.'
+  });
+}
+
+interface Mount { side: Side; base: string; dir: string; inside: string; extra: () => string; blurb: string }
+
+async function mount(app: FastifyInstance, o: Mount): Promise<void> {
+  const side = o.side, rtApp = side.rt, BASE = o.base, title = rtApp.opts.title;
+  if (!rtApp.installed) return;
+
 
   /* What the page calls, read from the page itself, so nothing else is reachable. */
-  const pageSrc = fs.readFileSync(path.join(config.marketingDir, 'App.html'), 'utf8');
+  const pageSrc = fs.readFileSync(path.join(o.dir, 'App.html'), 'utf8');
   const allowed = new Set<string>();
-  for (const m of pageSrc.matchAll(/\bapi\(\s*'([A-Za-z_]\w*)'/g)) if (marketing.has(m[1]) && !m[1].endsWith('_')) allowed.add(m[1]);
+  for (const m of pageSrc.matchAll(/\bapi\(\s*'([A-Za-z_]\w*)'/g)) if (rtApp.has(m[1]) && !m[1].endsWith('_')) allowed.add(m[1]);
 
   /* Until its workbook has been imported there is nothing to show — and the
-     app's own first run would create an administrator with a published
-     default password, which must not happen on a public address. */
-  const ready = () => marketingReady();
+     app's own first run would create accounts with published default
+     passwords, which must not happen on a public address. */
+  const ready = () => side.ready();
   const NOT_READY = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-    '<title>Domestic Marketing</title><body style="font:16px/1.5 system-ui,sans-serif;background:#f4f1e9;color:#1b1a17;display:grid;place-items:center;min-height:100vh;margin:0">' +
-    '<div style="max-width:440px;padding:28px"><h1 style="font-size:22px;margin:0 0 8px">Domestic Marketing is not set up yet</h1>' +
-    '<p>Its data has not been imported. A super admin can do that in the admin panel: <b>Import &amp; backup</b> → choose <b>Domestic Marketing</b> → pick the Google Sheets export.</p>' +
+    '<title>' + title + '</title><body style="font:16px/1.5 system-ui,sans-serif;background:#f4f1e9;color:#1b1a17;display:grid;place-items:center;min-height:100vh;margin:0">' +
+    '<div style="max-width:440px;padding:28px"><h1 style="font-size:22px;margin:0 0 8px">' + title + ' is not set up yet</h1>' +
+    '<p>' + o.blurb + '</p>' +
     '<p><a href="/admin/" style="color:#b9860b;font-weight:600">Open the admin panel</a></p></div></body>';
 
-  const page = async (_req: any, reply: any) => {
+  const page = async (req: any, reply: any) => {
     if (!ready()) return reply.header('Cache-Control', 'no-store').type('text/html; charset=utf-8').send(NOT_READY);
-    const out: any = await runApp(marketing, 'doGet', [{ parameter: {} }]);
+    /* Links in alerts open one record: ...?c=<id>. */
+    const q = (req.query || {}) as Record<string, string>;
+    const parameter: Record<string, string> = {};
+    for (const k of Object.keys(q)) if (/^\w{1,20}$/.test(k)) parameter[k] = String(q[k]).slice(0, 200);
+    const out: any = await runApp(rtApp, 'doGet', [{ parameter }]);
     let html = String(out._content);
     const end = html.lastIndexOf('})();');
-    if (end !== -1) html = html.slice(0, end) + INSIDE + html.slice(end);
+    if (end !== -1) html = html.slice(0, end) + o.inside + html.slice(end);
     const meta = (out._meta || []).map((m: string[]) => '<meta name="' + m[0] + '" content="' + m[1] + '">').join('');
-    const title = out._title ? '<title>' + String(out._title).replace(/</g, '&lt;') + '</title>' : '';
-    html = html.replace(/<head([^>]*)>/i, (m) => m + title + meta + ssoSnippet('mkt') + BRIDGE);
-    html = html.replace(/<\/body>/i, () => PHONE_CSS.mkt + MEDIA + extras() + switcherSnippet('mkt') + '</body>');
+    const titleTag = out._title ? '<title>' + String(out._title).replace(/</g, '&lt;') + '</title>' : '';
+    html = html.replace(/<head([^>]*)>/i, (m) => m + titleTag + meta + ssoSnippet(side.key) + bridgeScript(BASE));
+    html = html.replace(/<\/body>/i, () => PHONE_CSS[side.key] + o.extra() + switcherSnippet(side.key) + '</body>');
     return reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html);
   };
   app.get(BASE, page);
@@ -180,38 +216,38 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
       }
       /* A linked person has one password — the production one — everywhere. */
       if (fn === 'login') {
-        const u = mktUser(String(args[0] || ''));
+        const u = side.user(String(args[0] || ''));
         if (u && u.linked) {
           if (!u.active || !prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Invalid username or password.' };
-          const token = mktTokenFor(u.username)!;
+          const token = side.tokenFor(u.username)!;
           attempt!.succeeded();
           await settle(u.username, args[1], String(args[1] || ''));
-          return { ok: true, result: { token, boot: await runApp(marketing, 'boot', [token]) } };
+          return { ok: true, result: { token, boot: await runApp(rtApp, 'boot', [token]) } };
         }
       }
       /* A linked person whose main account was switched off or removed is out here too. */
       if (fn !== 'login' && typeof args[0] === 'string' && args[0]) {
-        const who = mktWho(args[0]);
+        const who = side.who(args[0]);
         if (who && who.linked && !prodActive(who.username)) return { ok: false, error: 'AUTH' };
       }
       if (fn === 'changePassword') {
-        const u = mktWho(String(args[0] || ''));
+        const u = side.who(String(args[0] || ''));
         if (u && u.linked) {
           if (!prodPasswordOk(u.username, String(args[1] || ''))) return { ok: false, error: 'Current password is wrong.' };
           if (String(args[2] || '').length < 6) return { ok: false, error: 'New password must be at least 6 characters.' };
           await commit(() => setPassword(u.username, String(args[2])));
           /* A new password ends every sign-in made with the old one, here and on the dashboard. */
           await commit(() => revokeAll(u.username));
-          await mktSignOut(u.username);
-          return { ok: true, result: { token: mktTokenFor(u.username) } };
+          for (const other of SIDES) await other.signOut(u.username);
+          return { ok: true, result: { token: side.tokenFor(u.username) } };
         }
       }
-      const result = await runApp(marketing, fn, args);
+      const result = await runApp(rtApp, fn, args);
       if (attempt) attempt.succeeded();
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {
       const msg = String((e && e.message) || e);
-      if (msg !== 'AUTH' && !/Invalid username|not allowed/i.test(msg)) req.log.warn({ fn, err: msg }, 'marketing call failed');
+      if (msg !== 'AUTH' && !/Invalid username|not allowed/i.test(msg)) req.log.warn({ app: rtApp.id, fn, err: msg }, 'app call failed');
       return { ok: false, error: msg };
     }
   });

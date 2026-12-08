@@ -12,6 +12,7 @@
  */
 import { type Cell, colNumber, isEmpty, normaliseDateFormat } from '../store/values.js';
 import { MAIN, Tab, Workbook } from '../store/workbook.js';
+import { config } from '../config.js';
 
 /** Formatting calls are accepted and ignored: looks are the admin grid's job now. */
 const COSMETIC = [
@@ -121,6 +122,39 @@ export class Range {
   }
 
   clearContent(): this { return this.setValue(''); }
+  /* Formulas are not calculated here: the few the apps rely on are reproduced
+     in store/computed.ts, which owns those cells. Writing one is accepted and ignored. */
+  setFormula(_f: string): this { return this; }
+  setFormulas(_f: string[][]): this { return this; }
+
+  /** Find cells by their shown text, as the sheet's Find does (case does not matter unless asked). */
+  createTextFinder(find: string): any {
+    const self = this;
+    let whole = false, matchCase = false, at = -1;
+    const all = (): Range[] => {
+      const want = matchCase ? String(find) : String(find).toLowerCase();
+      const out: Range[] = [];
+      const lastRow = Math.min(self.row + self.numRows - 1, self.tab.lastRow());
+      for (let r = self.row; r <= lastRow; r++) {
+        for (let c = self.col; c < self.col + self.numCols; c++) {
+          let t = self.tab.display(r, c);
+          if (t === '') continue;
+          if (!matchCase) t = t.toLowerCase();
+          if (whole ? t === want : t.indexOf(want) !== -1) out.push(new Range(self.tab, r, c, 1, 1));
+        }
+      }
+      return out;
+    };
+    const f: any = {
+      matchEntireCell(b: boolean) { whole = !!b; return f; },
+      matchCase(b: boolean) { matchCase = !!b; return f; },
+      useRegularExpression() { return f; }, ignoreDiacritics() { return f; }, matchFormulaText() { return f; },
+      findAll: () => all(),
+      findNext() { const l = all(); at++; return at < l.length ? l[at] : null; },
+      findPrevious() { const l = all(); at = at <= 0 ? l.length - 1 : at - 1; return l[at] || null; }
+    };
+    return f;
+  }
   clear(): this { return this.setValue(''); }
 
   setNumberFormat(fmt: string): this {
@@ -301,7 +335,8 @@ export class Spreadsheet {
   getName(): string { return this.title; }
   setSpreadsheetTimeZone(): this { return this; }
   rename(): this { return this; }
-  getUrl(): string { return ''; }
+  /* "Open the sheet" in an app leads to where the sheets now live. */
+  getUrl(): string { return config.publicUrl + '/admin/#/data'; }
   getSpreadsheetTimeZone(): string { return process.env.TZ || 'Asia/Kolkata'; }
   getSheetByName(name: string): Sheet | null {
     const t = this.wb.tab(name, this.book);

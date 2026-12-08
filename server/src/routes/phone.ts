@@ -14,5 +14,9 @@ export const PHONE_CSS: Record<string, string> = {
   /* Marketing: the same, and the row of status tabs scrolls instead of squeezing. */
   mkt: '<style>' + IOS + '@media (max-width:860px){.pill-t{min-height:38px;padding:8px 13px}.ktog{padding:10px 10px}.sel,.date-in{min-height:42px}' +
     '.ctrl-bar>.seg{grid-auto-columns:minmax(70px,1fr);overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}.ctrl-bar>.seg::-webkit-scrollbar{display:none}' +
-    '.seg button{min-height:40px}}</style>'
+    '.seg button{min-height:40px}}</style>',
+  /* Container Tracker is built from the same parts as Marketing. */
+  trk: '<style>' + IOS + '@media (max-width:860px){.pill-t{min-height:38px;padding:8px 13px}.ktog{padding:10px 10px}.sel,.date-in{min-height:42px}' +
+    '.ctrl-bar>.seg{grid-auto-columns:minmax(70px,1fr);overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}.ctrl-bar>.seg::-webkit-scrollbar{display:none}' +
+    '.seg button{min-height:40px}}@media (max-width:359px){#view .btn-ghost,#view .btn-sm{padding-left:9px;padding-right:9px;font-size:12px}}</style>'
 };
