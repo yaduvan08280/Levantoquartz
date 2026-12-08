@@ -216,3 +216,22 @@ same way Domestic Marketing does.
   reproduced in `server/src/store/computed.ts` and stays live.
 - Its five-minute deadline check (`cronTick`) is registered by the app
   itself on first open and run by the scheduler.
+
+## Installing it as an app
+
+The site installs like an app on Android, Windows and iPhone: its own icon,
+its own window, no browser bars. There is nothing to download from a store
+and nothing to update by hand — an installed copy is always the live site.
+
+- **Android** (Chrome): open the site → the Apps button → **Install app**, or
+  Chrome's menu → *Install app* / *Add to Home screen*.
+- **Windows** (Chrome or Edge): open the site → the install icon at the right
+  end of the address bar → *Install*. It then has a Start-menu and taskbar
+  entry.
+- **iPhone / iPad** (Safari): Share → *Add to Home Screen*.
+
+The installed app opens `/start`, which goes to the app the person used last
+(or shows the list of apps if they are signed out). Nothing is kept for
+offline use — with no connection it says so and offers to try again — so
+nobody ever works on stale data. Files: `server/extras/start.html`, `sw.js`,
+`icons/`, and the manifest route in `server/src/routes/sso.ts`.

@@ -176,6 +176,33 @@ let shellText: string | null = null;
 
 export async function ssoRoutes(app: FastifyInstance): Promise<void> {
   /* The strip of app tabs every screen shows on a phone (server/extras/shell.js). */
+  /* ---- the site as an installable app (Android, Windows, iPhone) ---- */
+  const extra = (name: string) => fs.readFileSync(path.join(config.root, 'extras', name));
+  app.get('/manifest.webmanifest', async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('application/manifest+json; charset=utf-8').send(JSON.stringify({
+    name: 'Levanto', short_name: 'Levanto', description: 'Levanto Quartz — production forms, dashboard, marketing and container tracking',
+    id: '/start', start_url: '/start', scope: '/', display: 'standalone', orientation: 'any',
+    background_color: '#121110', theme_color: '#121110', lang: 'en',
+    icons: [
+      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    ],
+    shortcuts: [
+      { name: 'Forms', url: '/' }, { name: 'Dashboard', url: '/dashboard' },
+      { name: 'Marketing', url: '/marketing' }, { name: 'Containers', url: '/tracker' }
+    ]
+  })));
+  app.get('/icons/:name', async (req, reply) => {
+    const name = String((req.params as any).name || '');
+    if (!/^[\w-]+\.png$/.test(name) || !fs.existsSync(path.join(config.root, 'extras', 'icons', name))) return reply.status(404).send({ ok: false });
+    return reply.header('Cache-Control', 'public, max-age=604800').type('image/png').send(extra(path.join('icons', name)));
+  });
+  /* Must be served from the top of the site to cover every app. Never cached, so an update reaches everyone. */
+  app.get('/sw.js', async (_req, reply) => reply.header('Cache-Control', 'no-cache').header('Service-Worker-Allowed', '/')
+    .type('application/javascript; charset=utf-8').send(extra('sw.js')));
+  /* Where the installed app opens: the person's last app, or a list to choose from. */
+  app.get('/start', async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(extra('start.html')));
+
   app.get('/lev-shell.js', async (_req, reply) => {
     if (shellText === null || process.env.NODE_ENV !== 'production') {
       try { shellText = fs.readFileSync(path.join(config.root, 'extras', 'shell.js'), 'utf8'); } catch { shellText = ''; }

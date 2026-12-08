@@ -10,6 +10,29 @@
   'use strict';
   var me = document.currentScript, here = (me && me.getAttribute('data-app')) || '';
   var MAXW = 820;
+
+  /* ---- installable: every screen says it belongs to the one "Levanto" app ---- */
+  (function () {
+    var head = document.head || document.documentElement;
+    var add = function (tag, attrs, unless) {
+      if (unless && document.querySelector(unless)) return;
+      var el = document.createElement(tag);
+      for (var k in attrs) el.setAttribute(k, attrs[k]);
+      head.appendChild(el);
+    };
+    add('link', { rel: 'manifest', href: '/manifest.webmanifest' }, 'link[rel=manifest]');
+    add('link', { rel: 'apple-touch-icon', href: '/icons/apple-180.png' }, 'link[rel=apple-touch-icon]');
+    add('meta', { name: 'theme-color', content: '#121110' }, 'meta[name=theme-color]');
+    add('meta', { name: 'apple-mobile-web-app-capable', content: 'yes' }, 'meta[name=apple-mobile-web-app-capable]');
+    add('meta', { name: 'mobile-web-app-capable', content: 'yes' }, 'meta[name=mobile-web-app-capable]');
+    add('meta', { name: 'apple-mobile-web-app-title', content: 'Levanto' }, 'meta[name=apple-mobile-web-app-title]');
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+      try { navigator.serviceWorker.register('/sw.js').catch(function () {}); } catch (e) {}
+    }
+  })();
+  var installEvent = null;
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installEvent = e; });
+  window.addEventListener('appinstalled', function () { installEvent = null; });
   var APPS = {
     forms: { url: '/', label: 'Forms', hint: 'Enter production data', icon: '<path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h4"/>' },
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', icon: '<path d="M5 20V10M11 20V4M17 20v-7M21 20H3"/>' },
@@ -54,6 +77,7 @@
     '#levSheet a .ic{flex:0 0 auto;width:46px;height:46px;border-radius:13px;background:#232220;color:#F2C14E;display:flex;align-items:center;justify-content:center}' +
     '#levSheet a .ic svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}' +
     '#levSheet a b{display:block;font-size:16px;font-weight:700;line-height:1.25}#levSheet a i{display:block;font-style:normal;font-size:13px;color:#6B675C;margin-top:1px}' +
+    '#levSheet a.inst{margin-top:6px;border-top:1px solid #E6E2D8;border-radius:0 0 14px 14px;padding-top:14px}#levSheet a.inst .ic{background:#EFECE3;color:#232220}' +
     '#levSheet a.on{background:#FBF1D3}#levSheet a.on .ic{background:#F2C14E;color:#232220}' +
     '#levSheet a .now{margin-left:auto;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#9A6A00;white-space:nowrap}';
   var style = document.createElement('style');
@@ -89,10 +113,16 @@
       h += '<a href="' + x.url + '"' + (on ? ' class="on" aria-current="page"' : '') + '><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">' + x.icon + '</svg></span>' +
         '<span><b>' + x.label + '</b><i>' + x.hint + '</i></span>' + (on ? '<span class="now">You are here</span>' : '') + '</a>';
     });
+    if (installEvent) h += '<a href="#" class="inst"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></span><span><b>Install app</b><i>Put Levanto on this device, like any other app</i></span></a>';
     sheet.innerHTML = h;
     scrim.addEventListener('click', close);
     sheet.addEventListener('click', function (e) {
       var a = e.target.closest ? e.target.closest('a') : null;
+      if (a && a.classList.contains('inst')) {
+        e.preventDefault(); close();
+        if (installEvent) { var ev = installEvent; installEvent = null; try { ev.prompt(); } catch (err) {} }
+        return;
+      }
       if (a && a.classList.contains('on')) { e.preventDefault(); close(); }
     });
     document.body.appendChild(scrim); document.body.appendChild(sheet);
@@ -131,6 +161,7 @@
   var last = null;
   function check() {
     if (!mine()) { last = null; setApps([]); return; }
+    try { if (localStorage.getItem('lev.last') !== here) localStorage.setItem('lev.last', here); } catch (e) {}   // where the installed app opens next time
     ensure();                                                // the app may have redrawn its header
     var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk;
     if (sig === last) return;
