@@ -168,6 +168,32 @@ export class Side {
   }
 
   /**
+   * Give an account a different username. Everything the person has done is
+   * recorded against the account itself (its id) and their name, not the
+   * username, so their past work is untouched and they stay signed in; only
+   * what they type to sign in changes.
+   */
+  async rename(from: string, to: string): Promise<SideUser> {
+    if (!this.ready()) throw new Error(this.label + ' has no data yet.');
+    const d = this.d;
+    await commit(() => this.rt.evalIn(`(function (from, to) {
+      return withLock_(function () {
+        ${d.fresh}
+        need_(/^[a-z0-9][a-z0-9._-]{1,39}$/.test(to), 'A username is 2–40 letters or digits (dots, dashes and underscores allowed), no spaces.');
+        var u = userByName_(from);
+        need_(u, 'No account called "' + from + '".');
+        need_(!userByName_(to), 'There is already an account called "' + to + '".');
+        u.username = to;
+        ${d.store}
+        var text = 'Username changed from the admin panel: ' + from + ' is now ' + to;
+        ${d.log}
+        return true;
+      });
+    })(${JSON.stringify(String(from).toLowerCase().trim())}, ${JSON.stringify(String(to).toLowerCase().trim())})`));
+    return this.user(to)!;
+  }
+
+  /**
    * A linked person's password, role or access changed: every sign-in they
    * hold in this app stops working (each is tied to the account's hash, which
    * for a linked account is random and can simply be drawn again).

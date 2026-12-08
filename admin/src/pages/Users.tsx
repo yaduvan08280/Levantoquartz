@@ -11,6 +11,8 @@ interface Draft {
   mkt: boolean; hadMkt: boolean; mktActive: boolean; mktLinked: boolean; mktRole: string; mktMobile: string; mktAreas: string; join: boolean;
   /* container tracker */
   trk: boolean; hadTrk: boolean; trkLinked: boolean; trkRole: string; trkMobile: string; trkSteps: string[]; joinTrk: boolean;
+  /* a same-named account in another app: 'same' joins it, 'other' gives it a username of its own */
+  mktWho: '' | 'same' | 'other'; mktNewName: string; trkWho: '' | 'same' | 'other'; trkNewName: string;
 }
 
 const ROLE_HELP: Record<string, string> = {
@@ -102,14 +104,16 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     mkt: inMkt(u), hadMkt: !!u.mkt, mktActive: inMkt(u), mktLinked: !!u.mkt && u.mkt.linked,
     mktRole: u.mkt?.role || 'exec', mktMobile: u.mkt?.mobile || '', mktAreas: u.mkt?.areas || '', join: false,
     trk: inTrk(u), hadTrk: !!u.trk, trkLinked: !!u.trk && u.trk.linked,
-    trkRole: u.trk?.role || 'user', trkMobile: u.trk?.mobile || '', trkSteps: u.trk?.steps || [], joinTrk: false
+    trkRole: u.trk?.role || 'user', trkMobile: u.trk?.mobile || '', trkSteps: u.trk?.steps || [], joinTrk: false,
+    mktWho: '', mktNewName: u.username + '.mkt', trkWho: '', trkNewName: u.username + '.ct'
   });
   const add = () => setDraft({
     username: '', display: '', password: '', isNew: true,
     prod: true, hadProd: false, role: 'operator', active: true, all: false, forms: [],
     super: false, superFixed: false, telegramLinked: false, unlinkTelegram: false,
     mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false,
-    trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false
+    trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false,
+    mktWho: '', mktNewName: '', trkWho: '', trkNewName: ''
   });
 
   return (
@@ -208,11 +212,21 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
     if (!d.prod && !d.mkt && !d.trk && d.isNew) { setError('Give the person access to at least one app.'); return; }
     setBusy(true);
     try {
-      const mk = mkt.ready && (d.mkt || d.hadMkt)
-        ? (d.mkt ? { access: true, role: d.mktRole, mobile: d.mktMobile, areas: d.mktAreas, link: separate ? d.join : undefined } : { access: false })
+      if ((separate && d.mkt && !d.mktWho) || (separateTrk && d.trk && !d.trkWho)) {
+        throw new Error('Say whether the account of the same name is this person or someone else.');
+      }
+      /* A same-named account that is someone else's is only ever renamed from here, never changed. */
+      const mk = separate
+        ? (d.mkt && d.mktWho === 'other' ? { rename: d.mktNewName }
+          : d.mkt && d.mktWho === 'same' ? { access: true, role: d.mktRole, mobile: d.mktMobile, areas: d.mktAreas, link: true } : undefined)
+        : mkt.ready && (d.mkt || d.hadMkt)
+        ? (d.mkt ? { access: true, role: d.mktRole, mobile: d.mktMobile, areas: d.mktAreas } : { access: false })
         : undefined;
-      const tk = trk.ready && (d.trk || d.hadTrk)
-        ? (d.trk ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps, link: separateTrk ? d.joinTrk : undefined } : { access: false })
+      const tk = separateTrk
+        ? (d.trk && d.trkWho === 'other' ? { rename: d.trkNewName }
+          : d.trk && d.trkWho === 'same' ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps, link: true } : undefined)
+        : trk.ready && (d.trk || d.hadTrk)
+        ? (d.trk ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps } : { access: false })
         : undefined;
       const prodPart = { role: d.role, all: d.all, forms: d.forms };
       let r;
@@ -313,13 +327,25 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
                 {d.mkt && <>
                   {separate && (
                     <div className="alert warn">
-                      A Marketing account called <b>{d.username}</b> already exists and has its own password.
-                      <label className="check" style={{ marginTop: 6 }}>
-                        <input type="checkbox" checked={d.join} onChange={(e) => set({ join: e.target.checked })} />
-                        This is the same person — join the two. They will then use their one password everywhere.
+                      A Marketing account called <b>{d.username}</b> already exists, with its own password. Whose is it?
+                      <label className="radio" style={{ marginTop: 8 }}>
+                        <input type="radio" name="mktWho" checked={d.mktWho === 'same'} onChange={() => set({ mktWho: 'same' })} />
+                        <span><b>This person</b><i>Join the two. They then use their one password everywhere.</i></span>
                       </label>
+                      <label className="radio">
+                        <input type="radio" name="mktWho" checked={d.mktWho === 'other'} onChange={() => set({ mktWho: 'other' })} />
+                        <span><b>Someone else</b><i>Give that account a username of its own. It becomes a separate person in this list; their past work, password and settings stay exactly as they are.</i></span>
+                      </label>
+                      {d.mktWho === 'other' && (
+                        <label style={{ marginTop: 8 }}>New username for that account
+                          <input value={d.mktNewName} autoCapitalize="none" spellCheck={false}
+                            onChange={(e) => set({ mktNewName: e.target.value.toLowerCase().replace(/\s+/g, '') })} />
+                          <small>They type this to sign in from now on. Their password does not change.</small>
+                        </label>
+                      )}
                     </div>
                   )}
+                  {!(separate && d.mktWho !== 'same') && <>
                   <div className="sublabel">Role in Marketing</div>
                   {Object.keys(mkt.roles).map((r) => (
                     <label key={r} className="radio">
@@ -331,6 +357,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
                     <label>Mobile<input value={d.mktMobile} onChange={(e) => set({ mktMobile: e.target.value })} inputMode="tel" /></label>
                     <label>Areas<input value={d.mktAreas} onChange={(e) => set({ mktAreas: e.target.value })} placeholder="e.g. Jaipur, Ajmer" /></label>
                   </div>
+                  </>}
                 </>}
               </>}
           </fieldset>
@@ -344,13 +371,25 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
                 {d.trk && <>
                   {separateTrk && (
                     <div className="alert warn">
-                      A Container Tracker account called <b>{d.username}</b> already exists and has its own password.
-                      <label className="check" style={{ marginTop: 6 }}>
-                        <input type="checkbox" checked={d.joinTrk} onChange={(e) => set({ joinTrk: e.target.checked })} />
-                        This is the same person — join the two. They will then use their one password everywhere.
+                      A Container Tracker account called <b>{d.username}</b> already exists, with its own password. Whose is it?
+                      <label className="radio" style={{ marginTop: 8 }}>
+                        <input type="radio" name="trkWho" checked={d.trkWho === 'same'} onChange={() => set({ trkWho: 'same' })} />
+                        <span><b>This person</b><i>Join the two. They then use their one password everywhere.</i></span>
                       </label>
+                      <label className="radio">
+                        <input type="radio" name="trkWho" checked={d.trkWho === 'other'} onChange={() => set({ trkWho: 'other' })} />
+                        <span><b>Someone else</b><i>Give that account a username of its own. It becomes a separate person in this list; their past work, password and settings stay exactly as they are.</i></span>
+                      </label>
+                      {d.trkWho === 'other' && (
+                        <label style={{ marginTop: 8 }}>New username for that account
+                          <input value={d.trkNewName} autoCapitalize="none" spellCheck={false}
+                            onChange={(e) => set({ trkNewName: e.target.value.toLowerCase().replace(/\s+/g, '') })} />
+                          <small>They type this to sign in from now on. Their password does not change.</small>
+                        </label>
+                      )}
                     </div>
                   )}
+                  {!(separateTrk && d.trkWho !== 'same') && <>
                   <div className="sublabel">Role in Container Tracker</div>
                   {Object.keys(trk.roles).map((r) => (
                     <label key={r} className="radio">
@@ -367,6 +406,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
                     </div>
                   </>}
                   <label>Mobile<input value={d.trkMobile} onChange={(e) => set({ trkMobile: e.target.value })} inputMode="tel" /></label>
+                  </>}
                 </>}
               </>}
           </fieldset>

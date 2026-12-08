@@ -440,6 +440,23 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       return { ok: true, users: listPeople() };
     }
     let signOut = false;
+    /* "This is a different person": the other app's account of the same name
+       gets a username of its own and becomes a person of its own in the list. */
+    for (const side of SIDES) {
+      const part = b[side.key];
+      if (!part || part.rename === undefined) continue;
+      const to = String(part.rename || '').trim().toLowerCase();
+      const acct = side.user(target);
+      if (!acct) throw new HttpError(404, 'There is no ' + side.label + ' account called "' + target + '".');
+      if (acct.linked) throw new HttpError(400, 'That ' + side.label + ' account is joined to this person. It cannot be split off.');
+      if (!/^[a-z0-9][a-z0-9._-]{1,39}$/.test(to)) throw new HttpError(400, 'A username is 2–40 letters or digits (dots, dashes and underscores allowed), no spaces.');
+      if (findUserRow(usersTab(), to) || sideAccounts(to).length) throw new HttpError(409, 'There is already a user called "' + to + '". Choose another username.');
+      if (isNamedSuper(to) && !me.super) throw new HttpError(403, 'Only a super admin can use the username "' + to + '".');
+      try { await side.rename(acct.username, to); }
+      catch (e: any) { throw new HttpError(400, String((e && e.message) || e)); }
+      changed[side.rt.id] = 'separate account renamed to ' + to;
+      delete b[side.key];
+    }
     checkSides(target.toLowerCase(), true, b);
     await commit(() => {
       const t = usersTab();
