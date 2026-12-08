@@ -6,7 +6,12 @@ export function getToken(): string | null {
 export function setToken(t: string | null): void {
   if (t) { localStorage.setItem(TOKEN_KEY, JSON.stringify(t)); return; }
   /* Signing out here signs out of the forms app and dashboard too. */
-  for (const k of [TOKEN_KEY, 'sw_tok', 'slabworksKey', 'dm_token', 'ct_token']) localStorage.removeItem(k);
+  for (const k of [TOKEN_KEY, 'sw_tok', 'slabworksKey', 'dm_token', 'ct_token', 'dm_snap', 'ct_snap']) localStorage.removeItem(k);
+}
+
+/** There is one sign-in page for every app; it brings the person back here. */
+export function toSignIn(): void {
+  location.replace('/login?next=' + encodeURIComponent('/admin/' + location.hash));
 }
 
 export class ApiError extends Error {

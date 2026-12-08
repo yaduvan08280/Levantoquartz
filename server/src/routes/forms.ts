@@ -56,8 +56,8 @@ function buildTemplate(): { head: string; tail: string } {
   const read = (f: string) => fs.readFileSync(path.join(config.legacyDir, f), 'utf8');
   let page = read('FormsPage.html');
   const title = String((rt.global('FORMS_CFG') || {}).APP_TITLE || 'Slabworks Production Forms');
-  page = page.replace(/<\?!=\s*formsInclude\('FormsCss'\);?\s*\?>/, () => '<title>' + escHtml(title) + '</title>\n' + read('FormsCss.html'));
-  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + ssoSnippet('forms') + '\n' + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html'));
+  page = page.replace(/<\?!=\s*formsInclude\('FormsCss'\);?\s*\?>/, () => '<title>' + escHtml(title) + '</title>\n' + ssoSnippet('forms') + '\n' + read('FormsCss.html'));
+  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html'));
   const marker = /<\?!=\s*deepLink\s*\?>/;
   const m = marker.exec(page);
   if (!m) throw new Error('FormsPage.html: deep-link marker not found');

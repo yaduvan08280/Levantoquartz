@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { api, getToken, setToken, whenSignedOut, ApiError } from './api';
+import { useEffect, useState } from 'react';
+import { api, getToken, setToken, whenSignedOut, toSignIn } from './api';
 import { Overview } from './pages/Overview';
 import { Users } from './pages/Users';
 import { Data } from './pages/Data';
@@ -31,13 +31,17 @@ export function App() {
     const onHash = () => setPage(pageFromHash());
     addEventListener('hashchange', onHash);
     if (getToken()) {
-      api('/me').then((r) => setMe(r.user)).catch(() => setToken(null)).finally(() => setChecking(false));
+      api('/me').then((r) => setMe(r.user)).catch((e) => {
+        /* Signed in, but not an administrator: their own apps, not a sign-in form. */
+        if (e && e.status === 403) { location.replace('/start?choose&denied=admin'); return; }
+        setToken(null);
+      }).finally(() => setChecking(false));
     }
     return () => removeEventListener('hashchange', onHash);
   }, []);
 
   if (checking) return <div className="center muted">Loading…</div>;
-  if (!me) return <Login onDone={setMe} />;
+  if (!me) { toSignIn(); return <div className="center muted">Opening the sign-in page…</div>; }
   const pages = PAGES.filter((p) => !p.superOnly || me.super);
   const shown: Page = pages.some((p) => p.id === page) ? page : 'overview';
 
@@ -76,39 +80,6 @@ export function App() {
         {shown === 'audit' && <Audit />}
         {shown === 'backup' && <Backup />}
       </main>
-    </div>
-  );
-}
-
-function Login({ onDone }: { onDone: (u: Me) => void }) {
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true); setError('');
-    try {
-      const r = await api('/login', { method: 'POST', json: { username, password } });
-      setToken(r.token);
-      onDone((await api('/me')).user);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not sign in.');
-    } finally { setBusy(false); }
-  };
-
-  return (
-    <div className="login-wrap">
-      <form className="login card" onSubmit={submit}>
-        <div className="brand dark"><div className="mark">//</div><div><b>Levanto</b><span>Admin</span></div></div>
-        <h1>Sign in</h1>
-        <p className="muted">Use your forms-app username. Only administrators can open this area.</p>
-        {error && <div className="alert err">{error}</div>}
-        <label>Username<input autoFocus autoCapitalize="none" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required /></label>
-        <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
-        <button className="btn primary block" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-      </form>
     </div>
   );
 }

@@ -9,18 +9,23 @@
 <body>
   <div id="root"></div>
   <script>
-  /* Already signed in to the forms app or dashboard in this browser? Use that. */
+  /* One sign-in for everything. Signed in on another screen in this browser:
+     use that. Not signed in at all: the sign-in page. Signed in, but not an
+     administrator: their own apps. */
   (function () {
+    function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+    function away(url) { try { document.documentElement.style.visibility = 'hidden'; } catch (e) {} location.replace(url); }
     try {
-      if (JSON.parse(localStorage.getItem('levanto.admin.token') || 'null')) return;
-      var t = JSON.parse(localStorage.getItem('sw_tok') || 'null'), d = JSON.parse(localStorage.getItem('slabworksKey') || 'null');
-      if (!t && !(d && d.key)) return;
+      if (get('levanto.admin.token')) return;
+      var t = get('sw_tok'), d = get('slabworksKey'), m = get('dm_token'), c = get('ct_token');
+      if (!t && !(d && d.key) && !m && !c) { away('/login?next=' + encodeURIComponent('/admin/' + location.hash)); return; }
       var x = new XMLHttpRequest();
       x.open('POST', '/api/sso', false);
       x.setRequestHeader('Content-Type', 'application/json');
-      x.send(JSON.stringify({ want: 'admin', token: t || '', key: (d && d.key) || '' }));
+      x.send(JSON.stringify({ want: 'admin', token: t || '', key: (d && d.key) || '', mkt: m || '', trk: c || '' }));
       var r = JSON.parse(x.responseText || '{}');
       if (r && r.ok && r.value) localStorage.setItem('levanto.admin.token', JSON.stringify(r.value));
+      else away('/start?choose&denied=admin');
     } catch (e) {}
   })();
   </script>

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121110">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Levanto">
+<title>Sign in — Levanto</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%;background:#121110;color:#EFEBDF;font:16px/1.45 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  body{display:flex;align-items:center;justify-content:center;min-height:100vh;min-height:100dvh;padding:calc(20px + env(safe-area-inset-top)) 18px calc(20px + env(safe-area-inset-bottom))}
+  .card{width:100%;max-width:400px}
+  .brand{display:flex;align-items:center;gap:14px;margin-bottom:28px}
+  .brand img{width:58px;height:58px;border-radius:15px}
+  .brand b{display:block;font-size:23px;letter-spacing:-.01em}.brand span{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:#8F8A7C}
+  h1{font-size:20px;margin:0 0 4px}p.sub{margin:0 0 20px;color:#A8A294;font-size:14px}
+  label{display:block;font-size:13px;font-weight:600;color:#C9C5B7;margin-bottom:14px}
+  input{display:block;width:100%;margin-top:6px;padding:13px 14px;border-radius:12px;border:1px solid #37332D;background:#1D1B19;color:#fff;font:inherit;font-size:16px;outline:none}
+  input:focus{border-color:#F2C14E;box-shadow:0 0 0 3px rgba(242,193,78,.18)}
+  .pw{position:relative}.pw button{position:absolute;right:6px;bottom:6px;height:36px;padding:0 10px;border:0;background:none;color:#A8A294;font:600 13px inherit;cursor:pointer}
+  button.go{width:100%;margin-top:6px;padding:14px;border-radius:12px;border:0;background:#F2C14E;color:#121110;font:700 16px inherit;cursor:pointer}
+  button.go:disabled{opacity:.6;cursor:default}
+  .err{display:none;margin:0 0 14px;padding:11px 13px;border-radius:10px;background:#3A1D1A;border:1px solid #6B2E28;color:#FFB4A9;font-size:14px}
+  .foot{margin-top:22px;font-size:12.5px;color:#6F6A5E;text-align:center}
+</style>
+</head>
+<body>
+<form class="card" id="f" autocomplete="on">
+  <div class="brand"><img src="/icons/icon-192.png" alt=""><div><b>Levanto</b><span>Quartz</span></div></div>
+  <h1>Sign in</h1>
+  <p class="sub">One sign-in for everything you use.</p>
+  <div class="err" id="err" role="alert"></div>
+  <label>Username<input id="u" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
+  <label class="pw">Password<input id="p" name="password" type="password" autocomplete="current-password" required><button type="button" id="show" tabindex="-1">Show</button></label>
+  <button class="go" id="go">Sign in</button>
+  <div class="foot">Forgot your password? Ask your administrator to set a new one.</div>
+</form>
+<script>
+(function () {
+  var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token'];
+  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/' };
+  var PATH = { '/': 'forms', '/forms': 'forms', '/dashboard': 'dash', '/marketing': 'mkt', '/tracker': 'trk', '/admin': 'admin', '/admin/': 'admin' };
+  function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* Where to go afterwards: back to the screen that sent the person here, if they may open it. */
+  var next = '';
+  try { next = new URLSearchParams(location.search).get('next') || ''; } catch (e) {}
+  if (!/^\/(?!\/)/.test(next) || /^\/(login|start|api)\b/.test(next)) next = '';
+  function land(apps) {
+    var app = PATH[next.split('?')[0].split('#')[0]];
+    if (next && (!app || apps.indexOf(app) !== -1)) return next;
+    var last = ''; try { last = localStorage.getItem('lev.last') || ''; } catch (e) {}
+    return URLS[apps.indexOf(last) !== -1 ? last : apps[0]] || '/start?choose';
+  }
+
+  /* Already signed in on this device: nothing to ask. */
+  var d = get('slabworksKey');
+  if (get('sw_tok') || get('levanto.admin.token') || (d && d.key) || get('dm_token') || get('ct_token')) { location.replace('/start' + (next ? '' : '')); return; }
+
+  $('show').addEventListener('click', function () { var p = $('p'), on = p.type === 'password'; p.type = on ? 'text' : 'password'; this.textContent = on ? 'Hide' : 'Show'; p.focus(); });
+  function fail(msg) { var e = $('err'); e.textContent = msg; e.style.display = 'block'; $('go').disabled = false; $('go').textContent = 'Sign in'; }
+  $('f').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    $('err').style.display = 'none'; $('go').disabled = true; $('go').textContent = 'Signing in…';
+    fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: $('u').value, password: $('p').value }) })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'The server gave an unreadable answer (HTTP ' + r.status + ').' }; }); })
+      .then(function (r) {
+        if (!r || !r.ok) { fail((r && r.error) || 'Could not sign in.'); $('p').select(); return; }
+        try {
+          /* Whatever the last person left on this device goes first. */
+          KEYS.concat(['dm_snap', 'ct_snap']).forEach(function (k) { localStorage.removeItem(k); });
+          Object.keys(r.store || {}).forEach(function (k) { localStorage.setItem(k, JSON.stringify(r.store[k])); });
+          try { sessionStorage.setItem('lev.apps', JSON.stringify(r.apps)); } catch (e) {}
+        } catch (e) { fail('This browser is blocking storage, so the sign-in cannot be kept. Turn off private mode and try again.'); return; }
+        location.replace(land(r.apps || []));
+      })
+      .catch(function () { fail('The server could not be reached. Check the connection and try again.'); });
+  });
+  try { $('u').focus(); } catch (e) {}
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(function () {});
+})();
+</script>
+</body>
+</html>

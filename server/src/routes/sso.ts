@@ -13,7 +13,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { rt, run, commit } from '../app.js';
+import { rt, run, runApp, commit } from '../app.js';
+import { Attempt, TOO_MANY } from '../throttle.js';
+import { prepare, settle, passwordOk } from '../passwords.js';
 import { SIDES } from '../people.js';
 import { dashKeyRevoked } from './dashboard.js';
 
@@ -27,10 +29,17 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): st
      quietly sign straight back in. */
   try {
     var remove = Storage.prototype.removeItem;
+    var leaving = false;
     Storage.prototype.removeItem = function (k) {
       remove.call(this, k);
       if (this === window.localStorage && (k === K.forms || k === K.admin || k === K.dash || k === K.mkt || k === K.trk)) {
         remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt); remove.call(this, K.trk);
+        /* Signed out (or the sign-in ran out): there is one sign-in page for
+           everything. A moment is left for the app to tell the server. */
+        if (!leaving) {
+          leaving = true;
+          setTimeout(function () { location.replace('/login?next=' + encodeURIComponent(location.pathname + location.search)); }, 250);
+        }
       }
     };
   } catch (e) {}
@@ -44,10 +53,19 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): st
       });
     }
   } catch (e) {}
+  /* Not signed in to this screen and nothing to sign in from: the one sign-in
+     page, which brings the person back here. Signed in, but not allowed this
+     screen: their own apps instead. */
+  function away(signedIn) {
+    try { document.documentElement.style.visibility = 'hidden'; } catch (e) {}
+    var here = location.pathname + location.search;
+    location.replace(!signedIn ? '/login?next=' + encodeURIComponent(here) : want === 'forms' ? '/start' : '/start?choose&denied=' + want);
+  }
   try {
-    if (get(K[want])) return;
+    var own = get(K[want]);
+    if (want === 'dash' ? own && own.key : own) return;
     var forms = get(K.forms) || get(K.admin), dash = get(K.dash), mkt = get(K.mkt), trk = get(K.trk);
-    if (!forms && !(dash && dash.key) && !mkt && !trk) return;
+    if (!forms && !(dash && dash.key) && !mkt && !trk) { away(false); return; }
     var x = new XMLHttpRequest();
     x.open('POST', '/api/sso', false);
     x.setRequestHeader('Content-Type', 'application/json');
@@ -58,7 +76,7 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): st
       if (want === 'mkt') localStorage.removeItem('dm_snap');
       if (want === 'trk') localStorage.removeItem('ct_snap');
       localStorage.setItem(K[want], JSON.stringify(r.value));
-    }
+    } else away(true);
   } catch (e) {}
 })();
 </script>`;
@@ -172,6 +190,18 @@ async function identify(b: Creds): Promise<string> {
   return '';
 }
 
+const TOKEN_KEY: Record<string, string> = { mkt: 'dm_token', trk: 'ct_token' };
+
+/** What the dashboard keeps as its sign-in, for someone allowed to open it; else null. */
+function dashValue(username: string): { key: string; user: unknown; hide: unknown; names: unknown } | null {
+  if (!rt.has('dashUser_') || !rt.has('doGet')) return null;
+  const du: any = rt.call('dashUser_', [username]);
+  const roles: string[] = (rt.global('DASH_AUTH') || {}).ROLES || [];
+  if (!du || !du.active || roles.indexOf(du.role) === -1) return null;
+  const who: any = rt.call('dashWho_', [du]);
+  return { key: rt.call('dashMakeKey_', [du.username]) as string, user: who.user, hide: who.hide, names: who.names };
+}
+
 let shellText: string | null = null;
 
 export async function ssoRoutes(app: FastifyInstance): Promise<void> {
@@ -233,6 +263,68 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true, role: u.role, apps };
   });
 
+  /* ------------------------------------------------ one sign-in page -- */
+  app.get('/login', async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(extra('login.html')));
+
+  /**
+   * The one sign-in. A username and password are tried against the person's
+   * main account and against any account of their own they have in the other
+   * apps; the answer holds a sign-in for every screen they may open, under
+   * the names each screen keeps its own in.
+   */
+  app.post('/api/login', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const b = (req.body || {}) as { username?: string; password?: string };
+    const username = String(b.username || '').trim().toLowerCase().slice(0, 64);
+    const password = String(b.password === undefined || b.password === null ? '' : b.password);
+    if (!username || !password) return reply.status(400).send({ ok: false, error: 'Type your username and password.' });
+    const attempt = new Attempt(req.ip, username);
+    if (attempt.blocked) return reply.status(429).send({ ok: false, error: TOO_MANY });
+    await new Promise((r) => setTimeout(r, 250));
+
+    const store: Record<string, unknown> = {};
+    const apps: string[] = [];
+    let name = '';
+
+    /* The main account: forms, dashboard, admin panel, and every app joined to it. */
+    const pass = await prepare(username, password);
+    const u: any = rt.call('fFindUser_', [username]);
+    if (u && u.active && passwordOk(username, password)) {
+      name = u.display || u.username;
+      let token = '';
+      const res: any = await run('api_login', [username, pass]);
+      if (res && res.ok) token = String(res.token);
+      await settle(username, password, pass);
+      if (token && (rt.call('fAssigned_', [u.assigned]) as string[]).length) { store.sw_tok = token; apps.push('forms'); }
+      const dash = dashValue(u.username);
+      if (dash) { store.slabworksKey = dash; apps.push('dash'); }
+      for (const side of SIDES) {
+        const t = side.tokenFor(u.username);
+        if (t) { store[TOKEN_KEY[side.key]] = t; apps.push(side.key); }
+      }
+      if (u.role === 'admin' && token) { store['levanto.admin.token'] = token; apps.push('admin'); }
+    }
+
+    /* An account of its own in one of the other apps, with its own password. */
+    for (const side of SIDES) {
+      if (store[TOKEN_KEY[side.key]]) continue;
+      const m = side.user(username);
+      if (!m || !m.active || m.linked) continue;
+      try {
+        const r: any = await runApp(side.rt, 'login', [username, password]);
+        if (r && r.token) { store[TOKEN_KEY[side.key]] = String(r.token); apps.push(side.key); if (!name) name = m.name || m.username; }
+      } catch { /* not this account's password */ }
+    }
+
+    if (!apps.length) {
+      const known = !!u && u.active && passwordOk(username, password);
+      return reply.status(401).send({ ok: false, error: known ? 'Your account has no app assigned yet. Ask your administrator.' : 'Wrong username or password.' });
+    }
+    attempt.succeeded();
+    const order = ['forms', 'dash', 'mkt', 'trk', 'admin'];
+    return { ok: true, name, apps: order.filter((a) => apps.indexOf(a) !== -1), store };
+  });
+
   app.post('/api/sso', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     const b = (req.body || {}) as Creds & { want?: string };
@@ -251,12 +343,8 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     if (!u || !u.active) return { ok: false };
 
     if (b.want === 'dash') {
-      if (!rt.has('dashUser_')) return { ok: false };
-      const du: any = rt.call('dashUser_', [u.username]);
-      const roles: string[] = (rt.global('DASH_AUTH') || {}).ROLES || [];
-      if (!du || !du.active || roles.indexOf(du.role) === -1) return { ok: false };
-      const who: any = rt.call('dashWho_', [du]);
-      return { ok: true, value: { key: rt.call('dashMakeKey_', [du.username]), user: who.user, hide: who.hide, names: who.names } };
+      const value = dashValue(u.username);
+      return value ? { ok: true, value } : { ok: false };
     }
 
     if (b.want === 'admin' && u.role !== 'admin') return { ok: false };

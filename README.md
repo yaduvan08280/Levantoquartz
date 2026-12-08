@@ -235,3 +235,20 @@ The installed app opens `/start`, which goes to the app the person used last
 offline use — with no connection it says so and offers to try again — so
 nobody ever works on stale data. Files: `server/extras/start.html`, `sw.js`,
 `icons/`, and the manifest route in `server/src/routes/sso.ts`.
+
+## One sign-in
+
+There is one sign-in page, `/login`, for every app. Any screen opened while
+signed out sends the person there and brings them back afterwards; the
+apps' own sign-in screens are no longer shown.
+
+- The username and password are tried against the person's main account and
+  against any account of their own in Marketing or Container Tracker. They
+  come away signed in to every app they may open (`POST /api/login` in
+  `server/src/routes/sso.ts`).
+- They land on the screen they asked for if they may open it, otherwise on
+  their last-used or first app. The main address therefore works for
+  everyone, whichever apps they have.
+- Opening an app they have no access to shows their own apps with a note,
+  not a sign-in form.
+- Signing out anywhere signs out of everything and returns to `/login`.

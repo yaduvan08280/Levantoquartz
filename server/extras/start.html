@@ -31,14 +31,16 @@
 <div class="wrap">
   <div class="brand"><img src="/icons/icon-192.png" alt=""><div><b>Levanto</b><span>Quartz</span></div></div>
   <div id="wait">Opening…</div>
-  <div id="pick">
+  <div id="pick" style="display:none">
+    <div id="denied" style="display:none;margin:0 0 16px;padding:12px 14px;border-radius:12px;background:#3A2E14;border:1px solid #6B5521;color:#F2D58A;font-size:14px"></div>
     <h2>Open</h2>
-    <a class="app" href="/"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h4"/></svg></span><span><b>Forms</b><i>Enter production data</i></span></a>
-    <a class="app" href="/dashboard"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 20V10M11 20V4M17 20v-7M21 20H3"/></svg></span><span><b>Dashboard</b><i>Production overview and reports</i></span></a>
-    <a class="app" href="/marketing"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span><span><b>Marketing</b><i>Visits, customers and orders</i></span></a>
-    <a class="app" href="/tracker"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="11" rx="1.5"/><path d="M7 7v11M11 7v11M15 7v11M19 7v11"/></svg></span><span><b>Containers</b><i>Export containers, booking to gate-in</i></span></a>
-    <a class="app" href="/admin/"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg></span><span><b>Admin panel</b><i>Users, raw data and backups</i></span></a>
+    <a class="app" data-app="forms" href="/" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M9 9h6M9 13h6M9 17h4"/></svg></span><span><b>Forms</b><i>Enter production data</i></span></a>
+    <a class="app" data-app="dash" href="/dashboard" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 20V10M11 20V4M17 20v-7M21 20H3"/></svg></span><span><b>Dashboard</b><i>Production overview and reports</i></span></a>
+    <a class="app" data-app="mkt" href="/marketing" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span><span><b>Marketing</b><i>Visits, customers and orders</i></span></a>
+    <a class="app" data-app="trk" href="/tracker" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="11" rx="1.5"/><path d="M7 7v11M11 7v11M15 7v11M19 7v11"/></svg></span><span><b>Containers</b><i>Export containers, booking to gate-in</i></span></a>
+    <a class="app" data-app="admin" href="/admin/" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg></span><span><b>Admin panel</b><i>Users, raw data and backups</i></span></a>
     <button id="install">Install this app on this device</button>
+    <button id="out" style="width:100%;margin-top:12px;padding:13px;border-radius:14px;border:1px solid #37332D;background:none;color:#C9C5B7;font:600 15px inherit;cursor:pointer">Sign out</button>
     <p class="hint" id="hint"></p>
   </div>
 </div>
@@ -50,27 +52,45 @@
   var c = { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '' };
   var last = ''; try { last = localStorage.getItem('lev.last') || ''; } catch (e) {}
   var choose = /[?&]choose\b/.test(location.search);
-
-  /* Signed in already: straight to the app they used last (or their first one). */
-  if (!choose && (c.token || c.key || c.mkt || c.trk)) {
-    document.getElementById('pick').style.display = 'none';
-    document.getElementById('wait').style.display = 'block';
-    var done = false, back = function () { if (done) return; done = true; document.getElementById('wait').style.display = 'none'; document.getElementById('pick').style.display = ''; };
-    var x = new XMLHttpRequest();
-    x.open('POST', '/api/apps', true);
-    x.setRequestHeader('Content-Type', 'application/json');
-    x.onload = function () {
-      try {
-        var r = JSON.parse(x.responseText || '{}'), apps = (r && r.ok && r.apps) || [];
-        var go = apps.indexOf(last) !== -1 ? last : apps[0];
-        if (go && URLS[go]) { done = true; location.replace(URLS[go]); return; }
-      } catch (e) {}
-      back();
-    };
-    x.onerror = back;
-    x.send(JSON.stringify(c));
-    setTimeout(back, 6000);
+  var NAMES = { forms: 'the Forms app', dash: 'the Dashboard', mkt: 'Marketing', trk: 'Container Tracker', admin: 'the Admin panel' };
+  var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token'];
+  function signOut() {
+    /* Told to the server where it keeps a record of the sign-in, then forgotten here. */
+    try { if (c.token) navigator.sendBeacon && fetch('/api/run/api_logout', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([c.token]) }).catch(function () {}); } catch (e) {}
+    try { KEYS.concat(['dm_snap', 'ct_snap']).forEach(function (k) { localStorage.removeItem(k); }); sessionStorage.removeItem('lev.apps'); } catch (e) {}
+    location.replace('/login');
   }
+
+  /* Not signed in: the one sign-in page. */
+  if (!(c.token || c.key || c.mkt || c.trk)) { location.replace('/login'); return; }
+
+  document.getElementById('wait').style.display = 'block';
+  var x = new XMLHttpRequest();
+  x.open('POST', '/api/apps', true);
+  x.setRequestHeader('Content-Type', 'application/json');
+  x.onload = function () {
+    var apps = [];
+    try { var r = JSON.parse(x.responseText || '{}'); apps = (r && r.ok && r.apps) || []; } catch (e) {}
+    /* What this device holds is no longer good (expired, or access taken away). */
+    if (!apps.length) { signOut(); return; }
+    if (!choose) {
+      var go = apps.indexOf(last) !== -1 ? last : apps[0];
+      if (URLS[go]) { location.replace(URLS[go]); return; }
+    }
+    document.getElementById('wait').style.display = 'none';
+    document.getElementById('pick').style.display = '';
+    var tiles = document.querySelectorAll('a.app');
+    for (var i = 0; i < tiles.length; i++) tiles[i].style.display = apps.indexOf(tiles[i].getAttribute('data-app')) !== -1 ? '' : 'none';
+    var denied = (/[?&]denied=(\w+)/.exec(location.search) || [])[1];
+    if (denied && NAMES[denied] && apps.indexOf(denied) === -1) {
+      var box = document.getElementById('denied');
+      box.textContent = 'Your account does not have access to ' + NAMES[denied] + '. Ask your administrator if you need it.';
+      box.style.display = 'block';
+    }
+  };
+  x.onerror = function () { document.getElementById('wait').textContent = 'The server could not be reached. Check the connection and reload.'; };
+  x.send(JSON.stringify(c));
+  document.getElementById('out').addEventListener('click', signOut);
 
   /* Installing. Android and Windows offer it through the browser; an iPhone through its Share menu. */
   var prompt = null, btn = document.getElementById('install'), hint = document.getElementById('hint');
