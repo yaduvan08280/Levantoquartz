@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { api, type FormInfo, type User } from '../api';
 
 /** One person, with what they may do in each app. */
@@ -46,10 +46,37 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    api('/users').then((r) => { setUsers(r.users); setForms(r.forms); setRoles(r.roles); setMkt(r.marketing || { ready: false, roles: {} }); setTrk(r.tracker || { ready: false, roles: {}, steps: [] }); })
-      .catch((e) => setError(e.message)).finally(() => setLoading(false));
+  /* The list keeps itself current: someone may change a person from inside
+     one of the apps (who does which step in Container Tracker, say) while
+     this page is open. Only what actually changed is redrawn. */
+  const seen = useRef('');
+  const load = useCallback(async (quiet: boolean): Promise<User[] | null> => {
+    try {
+      const r = await api('/users');
+      const sig = JSON.stringify(r);
+      if (sig !== seen.current) {
+        seen.current = sig;
+        setUsers(r.users); setForms(r.forms); setRoles(r.roles);
+        setMkt(r.marketing || { ready: false, roles: {} }); setTrk(r.tracker || { ready: false, roles: {}, steps: [] });
+      }
+      if (!quiet) setError('');
+      return r.users;
+    } catch (e: any) { if (!quiet) setError(e.message); return null; }
   }, []);
+
+  useEffect(() => { load(false).finally(() => setLoading(false)); }, [load]);
+
+  /* Every few seconds while the page is in view and nobody is being edited,
+     and at once when the window is looked at again. */
+  const editing = draft !== null;
+  useEffect(() => {
+    if (editing) return;
+    const tick = () => { if (document.visibilityState === 'visible') void load(true); };
+    const t = setInterval(tick, 5000);
+    document.addEventListener('visibilitychange', tick);
+    addEventListener('focus', tick);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', tick); removeEventListener('focus', tick); };
+  }, [editing, load]);
 
   const title = useMemo(() => Object.fromEntries(forms.map((f) => [f.key, f.title])), [forms]);
   const inMkt = (u: User) => !!u.mkt && u.mkt.active;
@@ -61,7 +88,14 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     (!q || (u.username + ' ' + u.display).toLowerCase().includes(q.toLowerCase())));
   const activeCount = users.filter(anyActive).length;
 
-  const edit = (u: User) => setDraft({
+  /* Opening someone always starts from how they are right now, not from how
+     the list looked a moment ago. */
+  const edit = async (old: User) => {
+    const fresh = await load(true);
+    const u = (fresh && fresh.find((x) => x.username === old.username)) || old;
+    openEditor(u);
+  };
+  const openEditor = (u: User) => setDraft({
     username: u.username, display: u.display, password: '', isNew: false,
     prod: u.prod, hadProd: u.prod, role: u.role || 'operator', active: u.prod ? u.active : true, all: u.all, forms: u.all ? [] : u.forms,
     super: u.super, superFixed: u.superFixed, telegramLinked: u.telegramLinked, unlinkTelegram: false,
@@ -138,7 +172,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
         </table>
       </section>
       {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk}
-        onClose={() => setDraft(null)} onSaved={(l) => { setUsers(l); setDraft(null); }} />}
+        onClose={() => setDraft(null)} onSaved={(l) => { seen.current = ''; setUsers(l); setDraft(null); }} />}
     </>
   );
 }
