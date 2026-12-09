@@ -252,3 +252,18 @@ apps' own sign-in screens are no longer shown.
 - Opening an app they have no access to shows their own apps with a note,
   not a sign-in form.
 - Signing out anywhere signs out of everything and returns to `/login`.
+
+### Staying signed in
+
+- A sign-in lasts as long as it is being used: every time a screen is opened
+  it is good for another `SESSION_DAYS` (30 unless set in `.env`). A device
+  left unused that long, or a sign-out, ends it.
+- If one screen's own sign-in runs out while the person is still signed in
+  elsewhere in the browser, that screen signs itself in again and carries
+  on; nobody is sent to the sign-in page for it. Only pressing Sign out /
+  Log out, or having no valid sign-in left, does that.
+- Saving a person in the admin panel no longer ends their sign-ins in
+  Marketing or Container Tracker; changing their password, role or access
+  still does.
+- On shared plant tablets, people should press Sign out when they hand the
+  device over.

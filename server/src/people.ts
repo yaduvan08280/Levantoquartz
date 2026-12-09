@@ -40,6 +40,8 @@ export interface SideChange {
   password?: string;
   /** Tie the account to the production user of the same username. */
   link?: boolean;
+  /** With link: end every sign-in the person holds in this app. */
+  rotate?: boolean;
 }
 export type MktChange = SideChange;
 
@@ -149,7 +151,9 @@ export class Side {
         if (c.mobile !== undefined) u.mobile = String(c.mobile).trim().slice(0, 20);
         ${d.extra}
         if (c.active !== undefined) u.active = !!c.active;
-        if (c.link) {
+        if (c.link && u.salt === ${JSON.stringify(LINK_MARK)} && !c.rotate) {
+          /* Already joined: an ordinary save must leave their sign-ins alone. */
+        } else if (c.link) {
           /* No password of its own from here on: the hash is random, the salt says why. */
           u.salt = ${JSON.stringify(LINK_MARK)};
           u.passHash = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid(), Utilities.Charset.UTF_8));
@@ -200,7 +204,7 @@ export class Side {
    */
   async signOut(username: string): Promise<void> {
     const u = this.user(username);
-    if (u && u.linked) await this.save({ username: u.username, link: true });
+    if (u && u.linked) await this.save({ username: u.username, link: true, rotate: true });
   }
 
   /** A sign-in for a linked person, without a password (they proved who they are elsewhere). */

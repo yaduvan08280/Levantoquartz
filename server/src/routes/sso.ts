@@ -21,7 +21,8 @@ import { dashKeyRevoked } from './dashboard.js';
 
 /** Runs before the page's own scripts. `want` is the sign-in this page uses. */
 export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): string {
-  return `<script>
+  /* The apps' own sign-in screens are never used now: there is one sign-in page. */
+  return `<style>.login{display:none!important}</style><script>
 (function () {
   var K = { forms: 'sw_tok', admin: 'levanto.admin.token', dash: 'slabworksKey', mkt: 'dm_token', trk: 'ct_token' }, want = ${JSON.stringify(want)};
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
@@ -29,18 +30,55 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): st
      quietly sign straight back in. */
   try {
     var remove = Storage.prototype.removeItem;
+    /* Was "sign out" what the person just pressed? */
+    var pressedOut = 0;
+    document.addEventListener('click', function (e) {
+      for (var n = e.target, i = 0; n && n.nodeType === 1 && i < 4; n = n.parentNode, i++) {
+        var txt = (n.children && n.children.length > 3) ? '' : String(n.textContent || '').slice(0, 40);
+        if (/log.?out|sign.?out/i.test((n.id || '') + ' ' + (n.getAttribute('data-act') || '') + ' ' + (n.getAttribute('title') || '') + ' ' + txt)) { pressedOut = Date.now(); return; }
+      }
+    }, true);
     var leaving = false;
     Storage.prototype.removeItem = function (k) {
+      var mine = this === window.localStorage && (k === K.forms || k === K.admin || k === K.dash || k === K.mkt || k === K.trk);
+      if (!mine) { remove.call(this, k); return; }
+      if (leaving) { remove.call(this, k); return; }
+      leaving = true;
+      try { document.documentElement.style.visibility = 'hidden'; } catch (e) {}
       remove.call(this, k);
-      if (this === window.localStorage && (k === K.forms || k === K.admin || k === K.dash || k === K.mkt || k === K.trk)) {
-        remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt); remove.call(this, K.trk);
-        /* Signed out (or the sign-in ran out): there is one sign-in page for
-           everything. A moment is left for the app to tell the server. */
-        if (!leaving) {
-          leaving = true;
-          setTimeout(function () { location.replace('/login?next=' + encodeURIComponent(location.pathname + location.search)); }, 250);
-        }
+      /* The app dropped its sign-in by itself (it ran out, or was replaced):
+         the person is still signed in elsewhere in this browser, so this
+         screen is simply signed in again and carries on. */
+      /* ...but never round and round: three tries in half a minute and the
+         person is asked to sign in instead. */
+      var tries = [];
+      try { tries = JSON.parse(sessionStorage.getItem('lev.renew') || '[]').filter(function (t) { return Date.now() - t < 30000; }); } catch (e) {}
+      if (Date.now() - pressedOut > 6000 && tries.length < 3) {
+        try {
+          tries.push(Date.now()); sessionStorage.setItem('lev.renew', JSON.stringify(tries));
+          var c = { want: want, token: '', key: '', mkt: '', trk: '' }, d = get(K.dash);
+          if (k !== K.forms && k !== K.admin) c.token = get(K.forms) || get(K.admin) || '';
+          if (k !== K.dash) c.key = (d && d.key) || '';
+          if (k !== K.mkt) c.mkt = get(K.mkt) || '';
+          if (k !== K.trk) c.trk = get(K.trk) || '';
+          if (c.token || c.key || c.mkt || c.trk) {
+            var x = new XMLHttpRequest();
+            x.open('POST', '/api/sso', false);
+            x.setRequestHeader('Content-Type', 'application/json');
+            x.send(JSON.stringify(c));
+            var r = JSON.parse(x.responseText || '{}');
+            if (r && r.ok && r.value) {
+              localStorage.setItem(K[want], JSON.stringify(r.value));
+              location.reload();
+              return;
+            }
+          }
+        } catch (e) {}
       }
+      /* Signed out: of everything, and back to the one sign-in page. A
+         moment is left for the app to tell the server. */
+      remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt); remove.call(this, K.trk);
+      setTimeout(function () { location.replace('/login' + (Date.now() - pressedOut > 6000 ? '?next=' + encodeURIComponent(location.pathname + location.search) : '')); }, 250);
     };
   } catch (e) {}
   /* An iPhone zooms the whole page in when a field with small text is
@@ -173,9 +211,21 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
  */
 type Creds = { token?: string; key?: string; mkt?: string; trk?: string };
 
+/* A sign-in lasts as long as it is being used: each time a screen opens, it
+   is good for another SESSION_DAYS (30 unless set). Only a device left
+   unused that long, or a sign-out, ends it. */
+const SESSION_DAYS = Math.max(1, Number(process.env.SESSION_DAYS) || 30);
+
 async function identify(b: Creds): Promise<string> {
   if (b.token) {
-    try { return String(((await run('fRequireSession_', [String(b.token)])) as any).username || ''); } catch { /* expired */ }
+    try {
+      const sess: any = await run('fRequireSession_', [String(b.token)]);
+      const until = Date.now() + SESSION_DAYS * 864e5;
+      if (sess && sess.username && !(Number(sess.exp) > until - 3600 * 1000)) {
+        await commit(() => rt.call('fSaveSession_', [String(b.token), { ...sess, exp: until }]));
+      }
+      return String((sess && sess.username) || '');
+    } catch { /* expired */ }
   }
   if (b.key && rt.has('dashCheck_') && !dashKeyRevoked(b.key)) {
     const who: any = rt.call('dashCheck_', [String(b.key)]);
@@ -295,6 +345,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       const res: any = await run('api_login', [username, pass]);
       if (res && res.ok) token = String(res.token);
       await settle(username, password, pass);
+      if (token) await identify({ token });           // good for SESSION_DAYS from the start
       if (token && (rt.call('fAssigned_', [u.assigned]) as string[]).length) { store.sw_tok = token; apps.push('forms'); }
       const dash = dashValue(u.username);
       if (dash) { store.slabworksKey = dash; apps.push('dash'); }

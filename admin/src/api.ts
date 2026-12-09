@@ -14,6 +14,25 @@ export function toSignIn(): void {
   location.replace('/login?next=' + encodeURIComponent('/admin/' + location.hash));
 }
 
+async function renew(): Promise<boolean> {
+  try {
+    const get = (k: string) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
+    /* Never round and round: three tries in half a minute, then the sign-in page. */
+    let tries: number[] = [];
+    try { tries = (JSON.parse(sessionStorage.getItem('lev.renew') || '[]') as number[]).filter((t) => Date.now() - t < 30000); } catch { /* none */ }
+    if (tries.length >= 3) return false;
+    tries.push(Date.now()); sessionStorage.setItem('lev.renew', JSON.stringify(tries));
+    const d = get('slabworksKey');
+    const body = { want: 'admin', token: '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '' };
+    if (!body.key && !body.mkt && !body.trk) return false;
+    const r = await (await fetch('/api/sso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+    if (!r || !r.ok || !r.value) return false;
+    localStorage.setItem(TOKEN_KEY, JSON.stringify(r.value));
+    localStorage.setItem('sw_tok', JSON.stringify(r.value));
+    return true;
+  } catch { return false; }
+}
+
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
@@ -33,7 +52,12 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
   let data: any = null;
   try { data = await res.json(); } catch { /* not JSON */ }
   if (!res.ok || !data || data.ok === false) {
-    if (res.status === 401 && path !== '/login') { setToken(null); onSignedOut?.(); }
+    if (res.status === 401 && path !== '/login') {
+      /* This screen's sign-in ran out, but the person may still be signed in
+         elsewhere in this browser: sign this screen in again and carry on. */
+      if (await renew()) { location.reload(); return new Promise<T>(() => undefined); }
+      setToken(null); onSignedOut?.();
+    }
     throw new ApiError((data && data.error) || 'The server answered HTTP ' + res.status + '.', res.status);
   }
   return data as T;
