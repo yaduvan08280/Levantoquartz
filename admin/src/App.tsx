@@ -56,7 +56,7 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        <div className="brand"><div className="mark">//</div><div><b>Levanto</b><span>Admin</span></div></div>
+        <div className="brand"><img className="mark" src="/icons/icon-192.png" alt="" /><div><b>Levanto</b><span>Admin</span></div></div>
         <nav>
           {pages.map((p) => (
             <button key={p.id} className={'nav' + (shown === p.id ? ' on' : '')} onClick={() => go(p.id)}>

@@ -154,3 +154,6 @@ fieldset.offset { background: #faf8f2; }
 .check .hint { display: block; font-style: normal; color: var(--ink2); font-size: 12px; }
 .alert.warn { background: #fdf6e3; border-color: #ecd9a0; color: #6b4e00; }
 .toolbar { flex-wrap: wrap; }
+
+/* the company mark */
+img.mark { object-fit: cover; background: none !important; display: block !important; padding: 0; }

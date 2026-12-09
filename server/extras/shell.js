@@ -22,6 +22,7 @@
     };
     add('link', { rel: 'manifest', href: '/manifest.webmanifest' }, 'link[rel=manifest]');
     add('link', { rel: 'apple-touch-icon', href: '/icons/apple-180.png' }, 'link[rel=apple-touch-icon]');
+    add('link', { rel: 'icon', type: 'image/png', href: '/icons/icon-192.png' }, 'link[rel~=icon]');
     add('meta', { name: 'theme-color', content: '#121110' }, 'meta[name=theme-color]');
     add('meta', { name: 'apple-mobile-web-app-capable', content: 'yes' }, 'meta[name=apple-mobile-web-app-capable]');
     add('meta', { name: 'mobile-web-app-capable', content: 'yes' }, 'meta[name=mobile-web-app-capable]');
