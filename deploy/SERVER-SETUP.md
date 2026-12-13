@@ -34,7 +34,7 @@ somewhere other than this PC. Its drives are about to be erased.
 
 ## 2. Install Ubuntu Server
 
-1. On another computer, download **Ubuntu Server 24.04 LTS** and write it to
+1. On another computer, download the current **Ubuntu Server LTS** (24.04 or 26.04) and write it to
    a USB stick with **Rufus**.
 2. In the server's BIOS (usually `Del` or `F2` at power-on): set **Restore on
    AC power loss → Power On**, and boot from the USB stick.

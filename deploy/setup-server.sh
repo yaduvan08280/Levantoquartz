@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup of the Levanto server on a fresh Ubuntu Server 24.04.
+# One-time setup of the Levanto server on a fresh Ubuntu Server (24.04 LTS or later).
 #
 #   sudo bash setup-server.sh
 #
@@ -40,8 +40,14 @@ echo "   time zone: $(timedatectl show -p Timezone --value)"
 
 say "2/5  Docker"
 if ! command -v docker > /dev/null 2>&1; then
-  curl -fsSL https://get.docker.com | sh > /dev/null
+  # Docker's own installer first; on an Ubuntu release it does not know yet,
+  # Ubuntu's own Docker packages, which are the same thing a little older.
+  if ! (curl -fsSL https://get.docker.com | sh > /dev/null 2>&1) || ! docker compose version > /dev/null 2>&1; then
+    echo "   using Ubuntu's Docker packages"
+    apt-get install -y -qq docker.io docker-compose-v2 docker-buildx > /dev/null
+  fi
 fi
+docker compose version > /dev/null 2>&1 || { echo "Docker could not be installed. Send a photo of this screen."; exit 1; }
 systemctl enable --now docker > /dev/null 2>&1
 [ "$OWNER" != "root" ] && usermod -aG docker "$OWNER"
 echo "   $(docker --version)"
