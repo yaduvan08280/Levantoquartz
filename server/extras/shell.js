@@ -31,6 +31,55 @@
       try { navigator.serviceWorker.register('/sw.js').catch(function () {}); } catch (e) {}
     }
   })();
+  /* ---- riding out an update ----
+     When the app is updated the server is away for a few seconds. A call made
+     in that gap is simply made again until the server answers, so the person
+     sees a short "one moment" instead of an error and loses nothing. Only
+     calls that can safely be repeated word for word are retried, and only
+     when the server said it was not there (not when it gave an answer). */
+  (function () {
+    var real = window.fetch;
+    if (!real || real.__lev) return;
+    var waiting = 0, pill = null;
+    function show() {
+      if (pill || !document.body) return;
+      pill = document.createElement('div');
+      pill.setAttribute('role', 'status');
+      pill.style.cssText = 'position:fixed;left:50%;top:calc(10px + env(safe-area-inset-top));transform:translateX(-50%);z-index:100002;background:#232220;color:#F2C14E;' +
+        'font:600 13px/1.2 Inter,system-ui,sans-serif;padding:9px 16px;border-radius:999px;box-shadow:0 6px 24px rgba(0,0,0,.3);pointer-events:none';
+      pill.textContent = 'Updating — one moment…';
+      document.body.appendChild(pill);
+    }
+    function hide() { if (pill && !waiting) { if (pill.parentNode) pill.parentNode.removeChild(pill); pill = null; } }
+    var wrapped = function (input, init) {
+      var self = this, args = arguments;
+      var url = typeof input === 'string' ? input : '';
+      var same = url.charAt(0) === '/' && url.charAt(1) !== '/' || url.indexOf(location.origin + '/') === 0;
+      var again = same && (!init || init.body === undefined || init.body === null || typeof init.body === 'string') && !(init && init.signal);
+      if (!again) return real.apply(self, args);
+      var tries = 0, mine = false;
+      function pause() {
+        tries++;
+        if (!mine) { mine = true; waiting++; }
+        show();
+        return new Promise(function (res) { setTimeout(res, tries < 3 ? 1000 : 2000); });
+      }
+      function done() { if (mine) { mine = false; waiting--; } hide(); }
+      function go() {
+        return real.call(self, input, init).then(function (r) {
+          if ((r.status === 502 || r.status === 503 || r.status === 504) && tries < 12) return pause().then(go);
+          done(); return r;
+        }, function (e) {
+          if (tries < 12 && navigator.onLine !== false) return pause().then(go);
+          done(); throw e;
+        });
+      }
+      return go();
+    };
+    wrapped.__lev = true;
+    window.fetch = wrapped;
+  })();
+
   var installEvent = null;
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installEvent = e; });
   window.addEventListener('appinstalled', function () { installEvent = null; });

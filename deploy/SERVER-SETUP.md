@@ -3,6 +3,12 @@
 For the dedicated box: Ubuntu Server on the SSD, the hard disk as the backup
 drive. Allow two to three hours; the site is offline from step 2 until step 6.
 
+> **Starting fresh?** If nothing real has been entered in the app yet, skip
+> the full backup and the photos in step 1 (keep only `.env`), and in step 6
+> import the three Google Sheets downloads instead of restoring a backup:
+> Import & backup → New Base, then Domestic Marketing, then Container
+> Tracker.
+
 ## 1. On the old Windows setup, before anything is erased
 
 In PowerShell, in the project folder:
@@ -105,6 +111,36 @@ Check after an hour:
 tail /var/log/levanto-backup.log
 ls /mnt/backup/levanto/hourly
 ```
+
+## Updating the app
+
+```bash
+cd /opt/levanto && ./go-live.sh
+```
+
+The new version is built while the old one keeps running, then swapped in.
+The swap takes a few seconds. Anyone using the app in that moment sees
+"Updating — one moment…" and carries on: a save made in the gap is sent again
+by itself once the server answers, and a page opened in the gap opens by
+itself. Requests already in progress are finished before the old version
+stops. It can be run as often as needed, at any time of day.
+
+If an update turns out bad, go back to the previous version:
+
+```bash
+cd /opt/levanto && git log --oneline -5        # find the last good one
+git checkout <its code> && docker compose -f docker-compose.tunnel.yml up --build -d
+```
+
+and return to the latest later with `git checkout main && ./go-live.sh`.
+
+## After a power cut
+
+Nothing to do. The BIOS setting from step 2 switches the machine on when
+power returns, Ubuntu starts without anyone signing in, and the database, the
+app and the tunnel start with it. Allow a minute or two. Whatever was saved
+before the cut is intact; an entry being saved at that exact instant has to
+be entered again.
 
 ## Day to day
 

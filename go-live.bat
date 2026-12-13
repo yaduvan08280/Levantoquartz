@@ -15,8 +15,13 @@ git pull
 if errorlevel 1 goto failed
 
 echo.
-echo === Building and starting ===
-docker compose -f docker-compose.tunnel.yml up --build -d
+echo === Building the new version (the site stays up) ===
+docker compose -f docker-compose.tunnel.yml build app
+if errorlevel 1 goto failed
+
+echo.
+echo === Swapping it in (a few seconds) ===
+docker compose -f docker-compose.tunnel.yml up -d
 if errorlevel 1 goto failed
 
 echo.

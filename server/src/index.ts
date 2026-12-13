@@ -17,7 +17,15 @@ async function shutdown(): Promise<void> {
   if (closing) return;
   closing = true;
   stopScheduler();
-  try { await app.close(); await wb.flush(); await pool.end(); } finally { process.exit(0); }
+  /* Requests in progress are allowed to finish (so nobody's entry is cut off
+     by an update), but an open live-update stream must not hold the restart
+     up: after a few seconds what is left is closed. Everything is written to
+     the database before the process ends. */
+  try {
+    await Promise.race([app.close(), new Promise((r) => setTimeout(r, 4000))]);
+    await wb.flush();
+    await pool.end();
+  } finally { process.exit(0); }
 }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
