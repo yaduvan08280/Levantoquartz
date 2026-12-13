@@ -98,20 +98,9 @@ sheets once more (step 6) and it is current again.
    and stop sharing the old web-app links.
 4. Give people the new address. Their usernames and passwords are the same.
 
-## Moving to the Linux server later
+## Moving to the Linux server
 
-The live copy can start on the Windows PC and move without losing anything:
-
-1. On the old computer: admin panel → **Download full backup**.
-2. On the Linux server: install Docker, `git clone` the project, copy the
-   same `.env` across, run `./go-live.sh`.
-3. On the old computer: `docker compose -f docker-compose.tunnel.yml down`
-   (only one computer may run the tunnel at a time).
-4. Open the domain → admin panel → **Restore a full backup**.
-5. Copy uploaded photos if any were added:
-   the `media` volume (ask before doing this; it is one command each side).
-6. Set up the nightly backup: `deploy/BACKUP.md`, with
-   `COMPOSE_FILE=docker-compose.tunnel.yml` in `deploy/backup.env`.
+Step by step in `deploy/SERVER-SETUP.md`.
 
 ## Updating the live app
 

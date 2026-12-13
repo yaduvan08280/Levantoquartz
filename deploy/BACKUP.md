@@ -1,62 +1,81 @@
-# Nightly backup to Google Drive
+# Backups
 
-`deploy/backup.sh` copies the whole database and all uploaded photos to Google
-Drive every night, checks that the upload matches, and keeps 35 nightly copies
-plus one per month for a year.
+Three layers, all automatic once `deploy/setup-server.sh` has run:
 
-## Set up once, on the server
+| When | What | Where |
+|---|---|---|
+| Every hour, at :05 | The database, and any new photos | The backup drive in the server (`/mnt/backup/levanto/hourly`, last 72) |
+| Every night, 02:30 | Everything: database + all photos | The backup drive (`nightly`, last 14) **and** Google Drive (35 nights, plus one a month for a year) |
+| When you choose | Everything in the database, as one file | Admin panel → Import & backup → Download full backup |
 
-1. Create a shared drive in Google Drive called **Levanto Backups** (a shared
-   drive, so the backups belong to the company, not to one person's account).
+So: a mistake made this morning is undone from an hourly copy; a dead main
+drive is rebuilt from the backup drive; a fire or theft is recovered from
+Google Drive.
 
-2. Install rclone and connect it to Google Drive:
+The log is `/var/log/levanto-backup.log`. Settings are in
+`deploy/backup.env` (explained at the top of `deploy/backup.sh`).
+
+## Connect Google Drive (once)
+
+Until this is done, nightly copies stay on the backup drive only.
+
+1. In Google Drive, create a **shared drive** called **Levanto Backups** (a
+   shared drive, so the backups belong to the company, not one person).
+
+2. On the server — with `sudo`, because the scheduled backup runs as root:
 
    ```bash
-   sudo apt install rclone
-   rclone config
+   sudo rclone config
    ```
 
    Choose: `n` (new remote) → name it `gdrive` → storage type `drive` → leave
    client id and secret empty → scope `drive` → no service account file → no
    advanced config. The server has no browser, so answer **No** to "use web
-   browser"; rclone prints a command to run on your own PC, which opens Google
-   sign-in and gives back a code to paste. Then answer **Yes** to "Configure
-   this as a Shared Drive" and pick **Levanto Backups**.
+   browser"; rclone prints a command to run on your own PC, which opens
+   Google sign-in and gives back a code to paste. Then answer **Yes** to
+   "Configure this as a Shared Drive" and pick **Levanto Backups**.
 
-3. Run it once by hand and look in the shared drive:
+3. Tell the backup to use it. In `/opt/levanto/deploy/backup.env` change the
+   last line to:
+
+   ```
+   REMOTE=gdrive:
+   ```
+
+4. Run one by hand and look in the shared drive:
 
    ```bash
-   REMOTE="gdrive:" /opt/levanto/deploy/backup.sh
-   ```
-
-4. Schedule it for 02:30 every night:
-
-   ```bash
-   crontab -e
-   ```
-
-   and add this line:
-
-   ```
-   30 2 * * * REMOTE="gdrive:" /opt/levanto/deploy/backup.sh >> /var/log/levanto-backup.log 2>&1
+   sudo /opt/levanto/deploy/backup.sh nightly
    ```
 
 ## Restoring
 
-Download a night's folder from Drive, then in the app's folder:
+Everything below is run in `/opt/levanto`.
+
+**The database, from an hourly or nightly copy** (this replaces what is there now):
 
 ```bash
-docker compose stop app
-docker compose exec -T db pg_restore -U levanto -d levanto --clean --if-exists < levanto-db.dump
-docker compose start app
-docker compose exec -T app tar -C /data -xzf - < levanto-media.tar.gz
-docker compose restart app
+docker compose -f docker-compose.tunnel.yml stop app
+docker compose -f docker-compose.tunnel.yml exec -T db pg_restore -U levanto -d levanto --clean --if-exists < /mnt/backup/levanto/hourly/levanto-db_YYYY-MM-DD_HHMM.dump
+docker compose -f docker-compose.tunnel.yml start app
 ```
 
-Do a trial restore on another machine once, before relying on this.
+**The photos**, from a nightly copy:
+
+```bash
+docker compose -f docker-compose.tunnel.yml exec -T app tar -C /data -xzf - < /mnt/backup/levanto/nightly/YYYY-MM-DD_HHMM/levanto-media.tar.gz
+docker compose -f docker-compose.tunnel.yml restart app
+```
+
+**A whole new machine**: follow `deploy/SERVER-SETUP.md`, then restore the
+database and photos as above from the newest copy on Google Drive.
+
+Do one trial restore before relying on this.
 
 ## If a backup fails
 
-The script exits with an error and writes the reason to the log. To be told,
-put a command in `deploy/backup.env` that sends its argument somewhere you
-will see it, for example `ALERT_CMD=/opt/levanto/deploy/notify.sh`.
+The script stops and writes the reason to the log — including when the
+backup drive has died or come unplugged ("the backup drive is not mounted").
+To be told, put a command in `deploy/backup.env` that sends its argument
+somewhere you will see it, for example
+`ALERT_CMD=/opt/levanto/deploy/notify.sh`.

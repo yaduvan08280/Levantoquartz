@@ -7,3 +7,5 @@ server/public/admin/
 .env.*
 !.env.example
 *.xlsx
+backups/
+deploy/backup.env
