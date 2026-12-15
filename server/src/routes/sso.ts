@@ -350,9 +350,12 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       const dash = dashValue(u.username);
       if (dash) { store.slabworksKey = dash; apps.push('dash'); }
       for (const side of SIDES) {
-        const t = side.tokenFor(u.username);
+        /* One app being unable to sign someone in must never keep them out of the rest. */
+        let t: string | null = null;
+        try { t = side.tokenFor(u.username); } catch (e) { req.log.error({ err: e, app: side.key }, 'could not sign in to this app'); }
         if (t) { store[TOKEN_KEY[side.key]] = t; apps.push(side.key); }
       }
+      await commit(() => undefined);                  // a secret drawn just now is kept
       if (u.role === 'admin' && token) { store['levanto.admin.token'] = token; apps.push('admin'); }
     }
 
@@ -387,7 +390,9 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     if (!username) return { ok: false };
     const wanted = SIDES.find((side) => side.key === b.want);
     if (wanted) {
-      const t = wanted.tokenFor(username);
+      let t: string | null = null;
+      try { t = wanted.tokenFor(username); } catch (e) { req.log.error({ err: e, app: wanted.key }, 'could not sign in to this app'); }
+      await commit(() => undefined);
       return t ? { ok: true, value: t } : { ok: false };
     }
     const u: any = rt.call('fFindUser_', [username]);

@@ -211,6 +211,12 @@ export class Side {
   tokenFor(username: string): string | null {
     const u = this.user(username);
     if (!u || !u.active || !u.linked || !prodActive(u.username)) return null;
+    /* The app draws its signing secret the first time its own page is opened.
+       Someone signing in through the shared page can get here before that has
+       ever happened (a freshly imported workbook), and signing with no secret
+       fails outright — so draw it now, exactly as the app's setup would. */
+    this.rt.evalIn(`(function () { var P = PropertiesService.getScriptProperties();
+      if (!P.getProperty('SECRET')) P.setProperty('SECRET', Utilities.getUuid() + Utilities.getUuid()); })()`);
     return this.rt.evalIn(`makeToken_(userByName_(${JSON.stringify(u.username)}))`);
   }
 
