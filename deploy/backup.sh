@@ -88,7 +88,14 @@ dump_db "$work/levanto-db.dump"
 # Every uploaded photo and video, and the same again into the running mirror.
 dc exec -T app tar -C /data -czf - . > "$work/levanto-media.tar.gz"
 tar -C "$dest/media" -xzf "$work/levanto-media.tar.gz" 2>/dev/null || true
-( cd "$work" && sha256sum levanto-db.dump levanto-media.tar.gz > SHA256SUMS )
+# The brand website's data too, when it runs on this machine (deploy/website).
+site_copies="${WEBSITE_BACKUP_DIR:-$dest/website}"
+if [ -x deploy/website/website.sh ] && [ -d "${WEBSITE_DATA:-/opt/genquartz-data}/pg" ]; then
+  WEBSITE_BACKUP_DIR="$site_copies" deploy/website/website.sh backup || echo "$(date '+%F %T') website data was not copied this time"
+  latest="$(ls -1 "$site_copies"/genquartz-data_*.tar.gz 2>/dev/null | sort | tail -n 1)"
+  [ -n "$latest" ] && cp "$latest" "$work/genquartz-data.tar.gz"
+fi
+( cd "$work" && sha256sum levanto-db.dump levanto-media.tar.gz $([ -f genquartz-data.tar.gz ] && echo genquartz-data.tar.gz) > SHA256SUMS )
 
 if [ "$REMOTE" != "none" ]; then
   # To Google Drive. The copy made on the 1st of the month is also kept under monthly/ for a year.

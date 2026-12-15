@@ -1,0 +1,50 @@
+# The GenQuartz brand website (github.com/yaduvan08280/genquartzwebsite), run
+# on the same machine as the Levanto app and published through the same
+# Cloudflare Tunnel. It is a separate project: starting, stopping or updating
+# it never touches the app, and the other way round.
+#
+#   code   /opt/genquartz          a clone of the website's repository
+#   data   /opt/genquartz-data     players, coupons, enquiries (back this up)
+#   .env   /opt/genquartz/.env     ADMIN_PASSWORD and SESSION_SECRET
+#
+# Use deploy/website/website.sh rather than running this by hand.
+name: genquartz
+
+services:
+  website:
+    build:
+      context: ${WEBSITE_DIR:-/opt/genquartz}
+      dockerfile_inline: |
+        FROM node:22-slim
+        WORKDIR /site
+        COPY package.json package-lock.json ./
+        RUN npm ci --no-audit --no-fund
+        COPY . .
+        RUN npm run build
+        ENV NODE_ENV=production PORT=3000 DATA_DIR=/data/pg
+        EXPOSE 3000
+        CMD ["node", "server/index.mjs"]
+    restart: unless-stopped
+    env_file:
+      - ${WEBSITE_DIR:-/opt/genquartz}/.env
+    environment:
+      PORT: "3000"
+      DATA_DIR: /data/pg
+      DATABASE_URL: ""
+    volumes:
+      - ${WEBSITE_DATA:-/opt/genquartz-data}:/data
+    networks:
+      tunnel:
+        aliases: [website]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  # The app's network, so its tunnel can reach this site as http://website:3000
+  tunnel:
+    name: ${TUNNEL_NETWORK:-levanto-live_default}
+    external: true
