@@ -267,3 +267,15 @@ apps' own sign-in screens are no longer shown.
   still does.
 - On shared plant tablets, people should press Sign out when they hand the
   device over.
+
+## Adding missed entries from Excel
+
+Admin panel → **Import & backup** → **Add missed entries from Excel** (super admins).
+For entries that were never made at the time and were written up by hand later.
+
+- One sheet per tab, named exactly like the tab (for example `Batching Form`), with the tab's own headings in row 1.
+- The file is checked as soon as it is picked; nothing is written until **Add rows** is pressed, and nothing at all if any row fails.
+- Rows are added in time order by their Timestamp. Existing rows are never changed.
+- Formula columns (such as Batching's "Slab Numbers") are left to the app. For Batching, put the slab in "Slab Number (A)" or "Slab Number (B)".
+- A slab number already in the tab, or twice in the file, is refused — so loading the same file twice does nothing.
+- The addition is recorded in the change log.

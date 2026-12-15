@@ -16,6 +16,7 @@ const gunzip = promisify(zlib.gunzip) as (b: Buffer, o?: zlib.ZlibOptions) => Pr
 import { editValue, formatDate, isEmpty, isTimeOnly } from '../store/values.js';
 import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
+import { planAddRows } from '../importer/addrows.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -619,6 +620,40 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (owner && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
     await audit(me.username, 'import', { detail: { file: file.filename, book, tabs: parsed.summary } });
     return { ok: true, tabs: parsed.summary };
+  });
+
+  /* Add rows to existing tabs (entries that were missed and written up
+     later). `dry=1` only checks the file and says what would happen. */
+  app.post('/api/admin/addrows', async (req) => {
+    const me = await requireSuper(req);
+    const file = await (req as any).file();
+    if (!file) throw new HttpError(400, 'Choose the .xlsx file with the rows to add.');
+    const buf: Buffer = await file.toBuffer();
+    let parsed;
+    try { parsed = await readXlsx(buf); }
+    catch (e: any) { throw new HttpError(400, 'That file could not be read as an Excel workbook: ' + (e.message || e)); }
+    const q = (req.query || {}) as any;
+    const book = String(q.book || 'newbase');
+    const owner = apps.find((a) => a.id === book && a.installed);
+    if (book !== 'newbase' && !owner) throw new HttpError(400, 'There is no workbook called "' + book + '".');
+    const sheets = parsed.tabs.filter((t) => t.rows.length > 0);
+    if (!sheets.length) throw new HttpError(400, 'The file is empty.');
+    const tsFormat = String(rt.global('FORMS_CFG').TIMESTAMP_FORMAT || 'dd/MM/yyyy HH:mm:ss');
+    const plans = planAddRows(wb, sheets, book, tsFormat);
+    const report = plans.map((p) => ({ tab: p.tab, rows: p.rows, ignored: p.ignored, placed: p.placed, errors: p.errors }));
+    const bad = plans.some((p) => p.errors.length > 0);
+    if (q.dry === '1' || q.dry === 'true') return { ok: true, dry: true, clean: !bad, tabs: report };
+    if (bad) throw new HttpError(400, 'Nothing was added: ' + plans.filter((p) => p.errors.length).map((p) => p.tab + ' — ' + p.errors[0]).join('; '));
+    await commit(() => {
+      for (const p of plans) p.apply!();
+      refreshAll(wb);
+    });
+    rt.cache.clearData();
+    bridge.reloadAll();
+    try { if (rt.has('noteFullChange_')) await run('noteFullChange_', []); } catch { /* next rebuild catches up */ }
+    if (owner && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
+    await audit(me.username, 'addrows', { detail: { file: file.filename, book, tabs: report.map((r) => ({ tab: r.tab, rows: r.rows, placed: r.placed })) } });
+    return { ok: true, tabs: report };
   });
 
   app.get('/api/admin/export', async (req, reply) => {

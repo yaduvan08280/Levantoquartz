@@ -25,12 +25,12 @@
 // ---- shared option lists ---------------------------------------------------
 
 var FOPT = {
-  GRIT: ['QG4CV', 'QG4AM', 'QG4AR', 'QG4LA', 'QG4KD', 'QG1CV', 'QG1AM', 'QG1AR'],
+  GRIT: ['QG4CV', 'QG4AM', 'QG4AR', 'QG4LA', 'QG4KD', 'QG1CV', 'QG1AM', 'QG1AR', 'QG4AQ'],
 
   FILLER: ['QFDM - 325', 'QFMP -325', 'QFMP - 400', 'QFTM -325', 'QFTM - 400',
            'QFNP - 325', 'QFNP - 400', 'CRISTOBALITE POWDER -325',
            'CRISTOBALITE POWDER - 400', 'QFRP - 325', 'QFRP - 400',
-           'QFRR -325', 'QFRR -400', 'QFGR -325', 'QFGR -400','QF5AQ','QF4AQ'],
+           'QFRR -325', 'QFRR -400', 'QFGR -325', 'QFGR -400','QF5AQ','QF4AQ', 'QFAQ- 400'],
 
   SIZE: ['LQS - 3600*2080*36', 'LQS - 3600*2080*26', 'SKS - 3530*2010*36',
          'SKS - 3530*2010*26', 'DSS - 3380*2060*36', 'DSS - 3380*2060*26',

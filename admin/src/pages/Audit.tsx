@@ -27,6 +27,7 @@ function describe(e: AuditEntry) {
     const bits = Object.keys(rest).map((k) => k + (rest[k] === true || rest[k] === 'changed' ? '' : ': ' + String(rest[k])));
     return <><b>{username}</b>{bits.length ? ' — ' + bits.join(', ') : ''}</>;
   }
+  if (e.action === 'addrows') return <>{e.detail?.file} — {(e.detail?.tabs || []).map((t: any) => t.rows + ' rows added to ' + t.tab).join(', ')}</>;
   if (e.action === 'import') return <>{e.detail?.file} — {(e.detail?.tabs || []).length} tabs</>;
   return <>{e.tab || ''}</>;
 }
