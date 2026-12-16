@@ -184,3 +184,33 @@ test('a restore of the data underneath replaces what is in memory', () => {
   w.box.epoch++;
   assert.equal(w.s.get(id), null);
 });
+
+test('Repolish In: only graded slabs still in the plant, by scanner or from the list, with or without a scanner', () => {
+  const w = world();
+  const { id } = w.s.start({ kind: 'repolish', stations: [], by: 'sup' });      // list only: no scanner needed
+  assert.equal(w.s.addByHand(id, 'A26L16001').colour, 'green');
+  assert.equal(w.s.addByHand(id, 'A26L16001').code, 'twice');
+  assert.equal(w.s.addByHand(id, 'A26L16004').code, 'dispatched');
+  assert.equal(w.s.addByHand(id, 'A26L16005').code, 'repolish', 'already in repolish');
+  assert.equal(w.s.addByHand(id, 'A26L16006').code, 'ungraded');
+  assert.equal(w.s.addByHand(id, 'NOPE').code, 'unknown');
+  assert.equal(w.s.addByHand(id, 'A26L16003').colour, 'green', 'any grade can go to repolish, Sample included');
+  assert.deepEqual(w.s.get(id)!.scans.map((x) => [x.slab, x.via, x.wasGrade]), [['A26L16001', 'list', 'A'], ['A26L16003', 'list', 'Sample']]);
+  assert.deepEqual(w.s.blockers(id), []);
+  assert.throws(() => w.s.setGrade(id, 'A26L16001', 'B'), Refusal, 'grades are not changed on the way into repolish');
+
+  w.s.hello('Scanner 1', 'dev1', 'op');
+  w.s.setStations(id, ['Scanner 1']);
+  assert.equal(w.s.scan('Scanner 1', 'dev1', 'A26L16002').colour, 'green');
+  assert.equal(w.s.get(id)!.scans[2].via, 'scanner');
+});
+
+test('a slab being sent to repolish cannot be loaded for dispatch at the same time - only within the same kind', () => {
+  const w = world();
+  w.s.hello('Scanner 1', 'dev1', 'op'); w.s.hello('Scanner 2', 'dev2', 'op');
+  const a = w.s.start({ kind: 'repolish', stations: ['Scanner 1'], by: 'sup' });
+  const b = w.s.start({ kind: 'repolish', stations: ['Scanner 2'], by: 'sup' });
+  assert.equal(w.s.scan('Scanner 1', 'dev1', 'A26L16001').colour, 'green');
+  assert.equal(w.s.scan('Scanner 2', 'dev2', 'A26L16001').code, 'elsewhere');
+  assert.ok(a.id !== b.id);
+});

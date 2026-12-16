@@ -129,6 +129,8 @@ export class Sessions {
     const w = this.waiters; this.waiters = [];
     w.forEach((f) => f());
   }
+  /** Something outside the sessions changed that waiting screens show (a slab's state). */
+  poke(): void { this.changed(); }
   /** Resolves when something changes after `since`, or after `ms`. */
   wait(since: number, ms: number): Promise<void> {
     if (since !== this.tick) return Promise.resolve();

@@ -273,6 +273,11 @@ function fDispatchSlabs_() {
     grade[slab] = g;
   }
 
+  /* Repolish (server/src/slabs/overlay.ts): a slab waiting in repolish is not
+     offered, and a slab graded again after repolish carries that newer grade.
+     With no repolish records this changes nothing. */
+  if (typeof LEV_SLABS !== 'undefined') order = LEV_SLABS.dispatchList(order, grade, allowed);
+
   var out = { slabs: order, grades: order.map(function (s) { return grade[s]; }) };
   try {
     fCache_().put(key, fDispatchPack_(out), D.cacheSeconds);
@@ -331,6 +336,9 @@ function fQcGrades_(slabs) {
     if (!slab || !want[slab]) continue;
     out[slab] = String(rows[i][D.qcGradeCol - 1] || '').trim();   // later row overwrites
   }
+  /* A slab graded again after repolish: that later grade is the one a
+     dispatched grade is compared with (server/src/slabs/overlay.ts). */
+  if (typeof LEV_SLABS !== 'undefined') LEV_SLABS.latestGrades(out);
   return out;
 }
 

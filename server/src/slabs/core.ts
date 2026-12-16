@@ -37,3 +37,14 @@ export const sessions = new Sessions({
   /* A restore or a reload replaces the store: what is held in memory is read again. */
   epoch: () => wb.loadedAt
 });
+
+/* ------------------------------------------------- what the forms see -- */
+import { dispatchList, latestGrades } from './overlay.js';
+
+/* The Dispatch form's own code asks here about repolish (see overlay.ts).
+   A plain object in the logic's scope: it is not one of the logic's files,
+   so re-running those files for each call leaves it in place. */
+(globalThis as any).LEV_SLABS = {
+  dispatchList: (order: string[], grade: Record<string, string>, allowed: Record<string, boolean>) => dispatchList(slabs(), order, grade, allowed),
+  latestGrades: (out: Record<string, string>) => latestGrades(slabs(), out)
+};

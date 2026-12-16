@@ -140,8 +140,9 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
    * the phone, so a label cannot carry a grade the sheet does not hold.
    */
   app.post('/api/slabs/print', guard(async (req) => {
-    const me = await whoIs(req, 'stickers');
     const b = (req.body || {}) as any;
+    /* New labels after Repolish QC belong to that screen, whoever holds Print Stickers. */
+    const me = await whoIs(req, b.source === 'repolish' ? ['repolishQc', 'stickers'] : 'stickers');
     const asked = slabKey(b.slab);
     const source = PRINT_SOURCES[String(b.source)] ? String(b.source) : 'form';
     const copies = Math.min(Math.max(parseInt(b.copies, 10) || 3, 1), 9);
@@ -152,6 +153,9 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
       return { ok: true, label: { slab: asked, grade: String(b.grade || (s ? s.grade : '') || 'A').slice(0, 8), copies: 1 }, slab: view(s, asked) };
     }
     if (!s || !s.known) throw new Refused(404, asked + ' is not a slab number in the system.');
+    if (source === 'repolish' && me.keys.indexOf('stickers') === -1 && s.gradeFrom !== 'repolish') {
+      throw new Refused(403, 'Labels can be printed from here only for a slab graded after repolish.');
+    }
     if (s.dispatched && !b.evenIfDispatched) {
       throw new Refused(409, asked + ' was already dispatched' + (s.dispatched.ref ? ' in ' + s.dispatched.ref : '') + '.', { needConfirm: 'dispatched', slab: view(s) });
     }
@@ -383,8 +387,65 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
     });
   }
 
-  /* Filled in by the repolish and stock-check steps. */
-  const FINISH: Partial<Record<Kind, (s: Session, me: Me) => Promise<unknown>>> = {};
+  /* ---------------------------------------------------------- repolish -- */
+  const HOW: Record<string, string> = { scanner: 'Scanned', camera: 'Scanned (camera)', list: 'Picked from list', typed: 'Typed' };
+
+  /** Repolish In, Done: each slab is marked as in repolish from now. */
+  async function finishRepolish(s: Session, me: Me) {
+    const now = new Date();
+    await commit(() => {
+      for (const x of s.scans) {
+        addRow(wb, TABS.repolishIn, { Timestamp: now, Username: me.username, 'Slab Number': x.slab, Session: s.id, How: HOW[x.via] || x.via, Scanner: x.station, 'Grade Before': x.wasGrade });
+      }
+      logSession(s, me, 'Saved', '');
+      sessions.close(s.id);
+    });
+    rt.cache.clearData();                              // the Dispatch form's list no longer offers them
+    return { ok: true, saved: s.scans.length, changed: 0, note: 'They are no longer offered for dispatch until Repolish QC grades them again.', ref: '', refType: '' };
+  }
+
+  /** Slabs waiting for their grading after repolish, longest wait first. */
+  app.get('/api/slabs/repolish/waiting', guard(async (req) => {
+    await whoIs(req, ['repolishQc', 'repolishIn']);
+    const out = slabs().all().filter((x) => statusOf(x) === 'repolish').sort((a, b) => a.repolish!.since - b.repolish!.since).map((x) => view(x));
+    return { ok: true, slabs: out };
+  }));
+
+  /**
+   * Repolish QC: the same questions as Q.C. Final, for a slab that is waiting
+   * after repolish. Saved to its own tab — the first grading stays where it is.
+   */
+  app.post('/api/slabs/repolish/qc', guard(async (req) => {
+    const me = await whoIs(req, 'repolishQc');
+    const b = (req.body || {}) as any;
+    const slab = slabKey(b.slab);
+    const s = slabs().get(slab);
+    if (!slab) throw new Refused(400, 'Choose a slab.');
+    const quality = String(b.quality || '');
+    const grade = String(b.grade || '');
+    const defects: string[] = (Array.isArray(b.defects) ? b.defects.map(String) : []).filter((d: string) => qcDefects().indexOf(d) !== -1);
+    if (quality !== 'Perfect' && quality !== 'Defect') throw new Refused(400, 'Choose Perfect or Defect.');
+    if (qcGrades().indexOf(grade) === -1) throw new Refused(400, 'Choose the grade.');
+    if (!s || statusOf(s) !== 'repolish') {
+      /* The same save arriving twice (a second tap, a retry on bad signal) is not an error. */
+      if (s && s.gradeFrom === 'repolish' && s.grade === grade && Date.now() - s.gradeAt < 120000) {
+        return { ok: true, duplicate: true, slab: view(s), round: s.rounds };
+      }
+      throw new Refused(409, slab + ' is not waiting after repolish' + (s ? ' (' + STATUS_WORDS[statusOf(s)].toLowerCase() + ')' : '') + '.');
+    }
+    const round = s.repolish!.round;
+    await commit(() => {
+      addRow(wb, TABS.repolishQc, {
+        'Slab Number': slab, Timestamp: new Date(), 'Email address': me.username, Quality: quality, 'Material Final Grade': grade,
+        Defects: quality === 'Defect' ? defects.join(', ') : '', Remark: String(b.remark || '').trim().slice(0, 500), Round: round, 'Grade Before': s.grade
+      });
+    });
+    rt.cache.clearData();                              // it is a dispatch candidate again, with the new grade
+    sessions.poke();
+    return { ok: true, slab: view(slabs().get(slab)), round };
+  }));
+
+  const FINISH: Partial<Record<Kind, (s: Session, me: Me) => Promise<unknown>>> = { repolish: finishRepolish };
   const stockSetup = (_raw: unknown) => ({ mode: 'open' as const });
   void shortList;
 }
