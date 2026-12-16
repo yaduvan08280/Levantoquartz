@@ -255,6 +255,8 @@
       }).catch(function (e2) { toast(e2.message, 'bad'); });
     });
     search(); loadRecent();
+    /* During a stock check of one set: numbers for slabs found without a label (stock.js). */
+    if (window.SlabApp.stickersExtra) window.SlabApp.stickersExtra(root, loadRecent);
     if (!SlabLabels.isPhone()) input.focus();
   };
 

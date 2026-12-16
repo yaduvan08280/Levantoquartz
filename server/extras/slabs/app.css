@@ -145,3 +145,17 @@ body.station .in{background:#232220;border-color:#4A463E;color:#fff}
 .stn{min-height:48px;padding:0 16px;border-radius:12px;border:1px solid #BEB8A9;background:#fff;font-weight:700;cursor:pointer}
 .stn.on{background:var(--dark);color:#fff;border-color:var(--dark)}
 .stn:disabled{opacity:.45}
+
+/* ------------------------------------------------------ stock check -- */
+.tiles{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:12px}
+@media (max-width:640px){.tiles{grid-template-columns:repeat(3,1fr)}}
+.stat{background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px 8px;text-align:center}
+.stat b{display:block;font-size:26px;line-height:1.1;font-variant-numeric:tabular-nums}
+.stat span{font-size:11px;font-weight:700;color:var(--mut);letter-spacing:.03em}
+.stat.miss b{color:var(--bad)}.stat.ok b{color:var(--good)}.stat.extra b{color:var(--warn)}
+td.neg{color:var(--bad);font-weight:750}td.zero{color:var(--good);font-weight:750}td.pos{color:var(--warn);font-weight:750}
+tr.tap{cursor:pointer}
+tr.tap:active{background:#FAF7EE}
+.mark{display:inline-block;width:22px;text-align:center;font-weight:800}
+.mark.yes{color:var(--good)}.mark.no{color:var(--bad)}
+select.in{appearance:auto}

@@ -18,6 +18,7 @@ import { slabs, sessions, dispatchGrades, qcGrades, qcDefects } from '../slabs/c
 import { Refusal, KIND_KEY, KIND_WORDS, shortList, type Kind, type Session, type Via } from '../slabs/sessions.js';
 import { statusOf, slabKey, findCol, STATUS_WORDS, TABS, HEADERS, type SlabInfo } from '../slabs/model.js';
 import { addRow } from '../slabs/tabs.js';
+import { stockReport, stockSets, setWords, groupKey, type StockReport, type StockRow, type SetKey } from '../slabs/stock.js';
 
 export class Refused extends Error {
   constructor(public status: number, message: string, public extra: Record<string, unknown> = {}) { super(message); }
@@ -239,6 +240,7 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
   });
   function full(s: Session) {
     const ix = slabs();
+    if (s.kind === 'stock') return fullStock(s);
     return {
       ...summary(s),
       blockers: sessions.blockers(s.id),
@@ -446,7 +448,157 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
   }));
 
   const FINISH: Partial<Record<Kind, (s: Session, me: Me) => Promise<unknown>>> = { repolish: finishRepolish };
-  const stockSetup = (_raw: unknown) => ({ mode: 'open' as const });
   void shortList;
+
+  /* ======================================================= stock check == */
+  const LIST_MAX = 400;                 // rows of one list sent to a screen at a time
+  const cut = (rows: StockRow[]) => ({ rows: rows.slice(0, LIST_MAX), total: rows.length });
+
+  function stockSetup(raw: any): { mode: 'set' | 'open'; set?: SetKey } {
+    if (!raw || raw.mode !== 'set') return { mode: 'open' };
+    const set: SetKey = { design: String((raw.set || {}).design || ''), size: String((raw.set || {}).size || ''),
+      thickness: String((raw.set || {}).thickness || ''), grade: String((raw.set || {}).grade || '') };
+    const known = stockSets(slabs()).some((x) => groupKey(x) === groupKey(set));
+    if (!known) throw new Refused(400, 'There is no stock recorded for that design, size, thickness and grade.');
+    return { mode: 'set', set };
+  }
+
+  /** A stock check as its screen shows it: the totals, the table, and the lists that matter while scanning. */
+  function fullStock(s: Session) {
+    const rep = stockReport(slabs(), s.stock || { mode: 'open' }, s.scans);
+    return {
+      ...summary(s), blockers: sessions.blockers(s.id), scans: [],
+      setWords: setWords(rep.set),
+      report: {
+        mode: rep.mode, totals: rep.totals, groups: rep.groups,
+        /* One set: the whole should-be list. Everything: the table, and a group's slabs on request. */
+        should: rep.mode === 'set' ? cut(rep.missing.concat(rep.matched)) : null,
+        extra: cut(rep.extra), repolish: cut(rep.repolish), left: cut(rep.left),
+        last: s.scans.slice(-8).reverse().map((x) => ({ slab: x.slab, at: x.at, station: x.station, via: x.via, design: x.design, grade: x.wasGrade }))
+      }
+    };
+  }
+
+  app.get('/api/slabs/stock/sets', guard(async (req) => {
+    await whoIs(req, 'stockCheck');
+    return { ok: true, sets: stockSets(slabs()) };
+  }));
+
+  /** The slabs of one line of the table: which were scanned, which not. */
+  app.get('/api/slabs/sessions/:id/group', guard(async (req) => {
+    const { s } = await mine(req);
+    if (s.kind !== 'stock') throw new Refused(400, 'Not a stock check.');
+    const q = req.query as any;
+    const want = groupKey({ design: String(q.design || ''), size: String(q.size || ''), thickness: String(q.thickness || ''), grade: String(q.grade || '') });
+    const rep = stockReport(slabs(), s.stock || { mode: 'open' }, s.scans);
+    const pick = (rows: StockRow[]) => rows.filter((r) => groupKey(r) === want);
+    return { ok: true, missing: cut(pick(rep.missing)), matched: cut(pick(rep.matched)) };
+  }));
+
+  /**
+   * A slab that is there but has no label: a QC user gives it one of the
+   * set's numbers nobody scanned. The number counts as found, the labels are
+   * printed, and the print is recorded as "Assigned in stock check".
+   */
+  app.post('/api/slabs/sessions/:id/assign', guard(async (req) => {
+    const me = await whoIs(req, 'stickers');
+    const s = sessions.get(String((req.params as any).id || ''));
+    if (!s || s.kind !== 'stock') throw new Refused(404, 'That stock check is no longer open.', { gone: true });
+    const slab = slabKey(((req.body || {}) as any).slab);
+    const info = slabs().get(slab);
+    await commit(() => {
+      sessions.assign(s.id, slab);
+      logPrint(me, slab, info ? info.grade : '', 3, PRINT_SOURCES.stock, 'check ' + s.id);
+    });
+    return { ok: true, label: { slab, grade: info ? info.grade : '', copies: 3 }, tick: sessions.version };
+  }));
+
+  /** For Print Stickers: the open one-set checks and the numbers still unscanned in each. */
+  app.get('/api/slabs/stock/unlabelled', guard(async (req) => {
+    await whoIs(req, 'stickers');
+    const out = sessions.list('stock').filter((s) => s.stock && s.stock.mode === 'set').map((s) => {
+      const rep = stockReport(slabs(), s.stock!, s.scans);
+      return { id: s.id, setWords: setWords(rep.set), startedBy: s.startedBy, scanned: rep.totals.matched, shouldBe: rep.totals.shouldBe, left: cut(rep.missing) };
+    });
+    return { ok: true, checks: out };
+  }));
+
+  /** Done: the check is kept, with its date and every result. */
+  async function finishStock(s: Session, me: Me) {
+    const rep: StockReport = stockReport(slabs(), s.stock || { mode: 'open' }, s.scans);
+    const now = new Date();
+    await commit(() => {
+      addRow(wb, TABS.stockChecks, {
+        Check: s.id, Mode: rep.mode === 'set' ? 'By set' : 'Open', Set: setWords(rep.set), 'Started By': s.startedBy, 'Started At': new Date(s.startedAt),
+        'Finished By': me.username, 'Finished At': now, 'Should Be': rep.totals.shouldBe, Matched: rep.totals.matched, Missing: rep.totals.missing,
+        Extra: rep.totals.extra, 'In Repolish': rep.totals.repolish, Scanners: s.stations.join(', ')
+      });
+      const put = (result: string, rows: StockRow[]) => rows.forEach((r) => addRow(wb, TABS.stockResults, {
+        Check: s.id, Result: result, 'Slab Number': r.slab, Design: r.design, Size: r.size, Thickness: r.thickness, Grade: r.grade,
+        'Scanned At': r.at ? new Date(r.at) : '', Scanner: r.station, Note: r.why || (result === 'In repolish' ? (r.scanned ? 'scanned' : 'not scanned') : '')
+      }));
+      put('Missing', rep.missing); put('Extra', rep.extra); put('In repolish', rep.repolish); put('Dispatched during check', rep.left); put('Matched', rep.matched);
+      logSession(s, me, 'Saved', rep.totals.matched + ' matched, ' + rep.totals.missing + ' missing, ' + rep.totals.extra + ' extra');
+      sessions.close(s.id);
+    });
+    return { ok: true, saved: s.scans.length, check: s.id, totals: rep.totals };
+  }
+  FINISH.stock = finishStock;
+
+  /** Finished checks, newest first. */
+  app.get('/api/slabs/stock/history', guard(async (req) => {
+    await whoIs(req, 'stockCheck');
+    const t = wb.rawTab(TABS.stockChecks), out: any[] = [];
+    if (t) {
+      const c = (h: string) => findCol(t, [h]) + 1;
+      const num = (r: number, h: string) => Number(t.get(r, c(h))) || 0, txt = (r: number, h: string) => String(t.get(r, c(h)) || '');
+      const time = (r: number, h: string) => { const v = t.get(r, c(h)); return v instanceof Date ? v.getTime() : 0; };
+      for (let r = t.lastRow(); r >= 2 && out.length < 60; r--) {
+        if (!txt(r, 'Check')) continue;
+        out.push({ id: txt(r, 'Check'), mode: txt(r, 'Mode'), set: txt(r, 'Set'), startedBy: txt(r, 'Started By'), startedAt: time(r, 'Started At'),
+          finishedBy: txt(r, 'Finished By'), finishedAt: time(r, 'Finished At'), shouldBe: num(r, 'Should Be'), matched: num(r, 'Matched'),
+          missing: num(r, 'Missing'), extra: num(r, 'Extra'), repolish: num(r, 'In Repolish'), scanners: txt(r, 'Scanners') });
+      }
+    }
+    return { ok: true, checks: out };
+  }));
+
+  /** One finished check: its results as they were saved. */
+  app.get('/api/slabs/stock/history/:id', guard(async (req) => {
+    await whoIs(req, 'stockCheck');
+    const id = String((req.params as any).id || '');
+    const t = wb.rawTab(TABS.stockResults);
+    const lists: Record<string, any[]> = { Missing: [], Extra: [], 'In repolish': [], 'Dispatched during check': [], Matched: [] };
+    const groups = new Map<string, { design: string; size: string; thickness: string; grade: string; shouldBe: number; scanned: number }>();
+    if (t) {
+      const c = (h: string) => findCol(t, [h]);
+      const cId = c('Check'), cRes = c('Result'), cSlab = c('Slab Number'), cDes = c('Design'), cSize = c('Size'), cTh = c('Thickness'),
+        cGr = c('Grade'), cAt = c('Scanned At'), cSc = c('Scanner'), cNote = c('Note');
+      for (let r = 1; r < t.rows.length; r++) {
+        const row = t.rows[r];
+        if (!row || String(row[cId] || '') !== id) continue;
+        const res = String(row[cRes] || '');
+        const item = { slab: String(row[cSlab] || ''), design: String(row[cDes] || ''), size: String(row[cSize] || ''), thickness: String(row[cTh] || ''),
+          grade: String(row[cGr] || ''), at: row[cAt] instanceof Date ? (row[cAt] as Date).getTime() : 0, station: String(row[cSc] || ''), why: String(row[cNote] || '') };
+        if (lists[res]) lists[res].push(item);
+        if (res === 'Matched' || res === 'Missing') {
+          const k = groupKey(item);
+          let g = groups.get(k);
+          if (!g) { g = { design: item.design, size: item.size, thickness: item.thickness, grade: item.grade, shouldBe: 0, scanned: 0 }; groups.set(k, g); }
+          g.shouldBe++;
+          if (res === 'Matched') g.scanned++;
+        }
+      }
+    }
+    const total = Object.values(lists).reduce((n, l) => n + l.length, 0);
+    if (!total) throw new Refused(404, 'No saved results for check ' + id + '.');
+    return {
+      ok: true, id,
+      groups: Array.from(groups.values()).map((g) => ({ ...g, diff: g.scanned - g.shouldBe })),
+      /* An open check can leave thousands missing: a screen gets the first few hundred, the tab has them all. */
+      missing: cut(lists.Missing), extra: cut(lists.Extra), repolish: cut(lists['In repolish']), left: cut(lists['Dispatched during check']),
+      matched: cut(lists.Matched)
+    };
+  }));
 }
 

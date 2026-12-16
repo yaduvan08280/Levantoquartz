@@ -15,9 +15,11 @@
  * saved; routes/slabs.ts supplies both. That keeps every rule testable.
  */
 import { SlabIndex, statusOf, slabKey, type SlabInfo } from './model.js';
+import { inSet, type StockSetup } from './stock.js';
+export type { StockSetup } from './stock.js';
 
 export type Kind = 'dispatch' | 'repolish' | 'stock';
-export type Via = 'scanner' | 'camera' | 'list' | 'typed';
+export type Via = 'scanner' | 'camera' | 'list' | 'typed' | 'assigned';
 export const KIND_KEY: Record<Kind, string> = { dispatch: 'dispatchScan', repolish: 'repolishIn', stock: 'stockCheck' };
 export const KIND_WORDS: Record<Kind, string> = { dispatch: 'Dispatch', repolish: 'Repolish In', stock: 'Stock check' };
 
@@ -29,12 +31,6 @@ export interface Scan {
   /** Stock check: how the scan counted. */
   result?: 'matched' | 'extra' | 'repolish';
   why?: string;
-}
-
-export interface StockSetup {
-  mode: 'set' | 'open';
-  /** By set: the one combination being counted. */
-  set?: { design: string; size: string; thickness: string; grade: string };
 }
 
 export interface Session {
@@ -324,10 +320,11 @@ export class Sessions {
     if (s.kind === 'stock') {
       const c = this.classify(s, info);
       scan.result = c.result; scan.why = c.why;
-      if (c.result !== 'matched') {
+      if (c.result === 'extra') {
         s.scans.push(scan); this.saveScan(s, scan); this.changed();
         return { colour: 'red', code: 'extra', message: c.why, slab, grade: was, ...facts, count: s.scans.length };
       }
+      if (c.result === 'repolish') message = 'In repolish — counted separately';
     }
     s.scans.push(scan);
     this.saveScan(s, scan);
@@ -343,10 +340,29 @@ export class Sessions {
     if (st === 'ungraded') return { result: 'extra', why: 'Never graded' };
     if (st === 'repolish') return { result: 'repolish', why: 'In repolish' };
     const set = s.stock && s.stock.mode === 'set' ? s.stock.set : null;
-    if (set && !(info!.design === set.design && info!.size === set.size && info!.thickness === set.thickness && info!.grade === set.grade)) {
+    if (!inSet(info!, set)) {
       return { result: 'extra', why: 'Not in this set (' + [info!.design, info!.size, info!.grade].filter(Boolean).join(', ') + ')' };
     }
     return { result: 'matched', why: '' };
+  }
+
+  /**
+   * Stock check of one set: a slab that is there but has no label is given
+   * one of the set's numbers that nobody has scanned. It counts as found.
+   */
+  assign(id: string, slabRaw: string): Scan {
+    const s = this.need(id, 'stock');
+    const set = s.stock && s.stock.mode === 'set' ? s.stock.set : null;
+    if (!set) throw new Refusal('A number can be assigned only in a check of one set.');
+    const slab = slabKey(slabRaw);
+    const info = this.d.slabs().get(slab);
+    if (!info || statusOf(info) !== 'stock' || !inSet(info, set)) throw new Refusal(slab + ' is not one of this set\'s numbers in stock.');
+    if (s.scans.some((x) => x.slab === slab)) throw new Refusal(slab + ' has already been scanned in this check.');
+    const scan: Scan = { slab, at: this.d.now(), station: '', via: 'assigned', grade: info.grade, wasGrade: info.grade, ...this.facts(info), result: 'matched', why: 'Assigned in stock check' };
+    s.scans.push(scan);
+    this.saveScan(s, scan);
+    this.changed();
+    return scan;
   }
 
   remove(id: string, slabRaw: string): Session {

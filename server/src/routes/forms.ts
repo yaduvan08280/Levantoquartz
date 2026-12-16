@@ -15,6 +15,7 @@ import { config } from '../config.js';
 import { rt, run } from '../app.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
 import { PHONE_CSS } from './phone.js';
+import { sessions } from '../slabs/core.js';
 
 const BRIDGE = `<script>
 /* google.script.run, over HTTP. Same calling convention, same callbacks. */
@@ -110,6 +111,8 @@ export async function formsRoutes(app: FastifyInstance): Promise<void> {
     }
     try {
       const result = await run(fn, args);
+      /* An entry changes what the stock-check and scanning screens show (a slab graded or dispatched): tell them now. */
+      if (fn === 'api_submit') sessions.poke();
       if (attempt && result && (result as any).ok) { attempt.succeeded(); await settle(args[0], typed, String(args[1])); }
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {
