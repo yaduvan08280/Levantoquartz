@@ -279,3 +279,12 @@ For entries that were never made at the time and were written up by hand later.
 - Formula columns (such as Batching's "Slab Numbers") are left to the app. For Batching, put the slab in "Slab Number (A)" or "Slab Number (B)".
 - A slab number already in the tab, or twice in the file, is refused — so loading the same file twice does nothing.
 - The addition is recorded in the change log.
+
+## Stickers, scanning, repolish and stock check
+
+Slab labels (QR), scanner stations, dispatch by scanning, repolish and the
+monthly stock check live at `/slabs`. See
+[docs/STICKERS-AND-SCANNING.md](docs/STICKERS-AND-SCANNING.md) for who sees
+what, where the data goes, the label printer set-up and testing on a phone.
+
+Tests: `cd server && npm run typecheck && npm test`.
