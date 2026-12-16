@@ -234,7 +234,24 @@ parentPort.on('message', async (job) => {
 
 let fetchWorker: Worker | null = null;
 
+/** Telegram calls this copy held back because it is not the real site (config.telegram). */
+export const heldBack = { telegram: 0, last: '' };
+
+export function isTelegramUrl(url: string): boolean {
+  try { return /(^|\.)telegram\.org$/i.test(new URL(String(url)).hostname); } catch { return /telegram\.org/i.test(String(url)); }
+}
+
 export function fetchSync(url: string, opts: any) {
+  if (!config.telegram && isTelegramUrl(url)) {
+    /* Answered here, as Telegram would answer a refused call: nothing leaves
+       this machine, and the logic sees "not sent" and carries on. */
+    heldBack.telegram++;
+    heldBack.last = new Date().toISOString();
+    return {
+      ok: true, status: 200, headers: {} as Record<string, string>,
+      text: JSON.stringify({ ok: false, error_code: 503, description: 'Telegram is switched off on this copy (it is not the live site).' })
+    };
+  }
   if (!fetchWorker) {
     fetchWorker = new Worker(WORKER_SOURCE, { eval: true });
     fetchWorker.unref();

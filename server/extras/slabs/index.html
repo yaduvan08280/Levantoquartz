@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121110">
+<title>Stickers &amp; Scanning — Levanto</title>
+<!--SIGNIN-->
+<link rel="stylesheet" href="/slabs/assets/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="back" id="backBtn" href="#/" aria-label="Back" hidden>&#8249;</a>
+  <h1 id="title">Stickers &amp; Scanning</h1>
+  <span class="badge-test" id="testBadge" hidden title="This is not the live app. Telegram is switched off here.">TEST COPY</span>
+  <span id="appsSpot"></span>
+  <button class="who" id="whoBtn" type="button" aria-label="Account"></button>
+</header>
+<main id="view"><p class="muted pad">Loading…</p></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/lev-shell.js" data-app="slabs"></script>
+<script src="/slabs/assets/vendor/qrcode.js"></script>
+<script src="/slabs/assets/labels.js"></script>
+<script src="/slabs/assets/app.js"></script>
+<script src="/slabs/assets/scan.js"></script>
+<script src="/slabs/assets/repolish.js"></script>
+<script src="/slabs/assets/stock.js"></script>
+<script>SlabApp.start();</script>
+</body>
+</html>

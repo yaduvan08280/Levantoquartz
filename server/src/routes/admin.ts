@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import ExcelJS from 'exceljs';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
+import { config } from '../config.js';
 import { rt, wb, run, commit, bridge, apps, runApp } from '../app.js';
 import { refreshAll, installComputed } from '../store/computed.js';
 
@@ -17,12 +18,13 @@ import { editValue, formatDate, isEmpty, isTimeOnly } from '../store/values.js';
 import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
 import { planAddRows } from '../importer/addrows.js';
-import { listTriggers } from '../gas/services.js';
+import { listTriggers, heldBack } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
 import { strongHash, forgetPassword, prepare, settle } from '../passwords.js';
+import { SLAB_KEYS, grantedKeys, setGrantedKeys, forgetAccess } from '../slabs/access.js';
 
 interface Admin { username: string; display: string; super: boolean }
 
@@ -115,6 +117,8 @@ function listUsers() {
       lastLogin: t.get(r, 7) instanceof Date ? formatDate(t.get(r, 7) as Date, 'dd MMM yyyy, HH:mm') : t.display(r, 7),
       role,
       telegramLinked: !!String(t.get(r, cols['Telegram Chat ID']) || '').trim(),
+      /* Stickers, scanning, repolish, stock check: ticked per person (slabs/access.ts). */
+      slab: grantedKeys(wb, username),
       super: isSuper(username),
       superFixed: isNamedSuper(username),
       /* Named in the settings or marked on the row, whatever the role or
@@ -148,7 +152,7 @@ function listPeople() {
       const row: any = {
         row: 0, username: m.username, display: m.name || m.username, assigned: '', all: false, forms: [],
         active: others.some((x) => x.active), hasPassword: true, lastLogin: '', role: '', telegramLinked: false,
-        super: false, superFixed: false, guarded: isNamedSuper(m.username), prod: false
+        super: false, superFixed: false, guarded: isNamedSuper(m.username), prod: false, slab: []
       };
       for (const x of lists) row[x.side.key] = x.byName.get(k) || null;
       out.push(row);
@@ -322,7 +326,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         entriesToday++;
       }
     }
-    const tg: any = rt.call('fTelegramToken_', []) ? 'connected' : 'not set up';
+    const tg: any = !config.telegram ? 'held' : rt.call('fTelegramToken_', []) ? 'connected' : 'not set up';
     return {
       ok: true,
       users: { total: users.length, active: users.filter((u) => u.active).length, admins: users.filter((u) => u.active && u.role === 'admin').length },
@@ -330,6 +334,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       rows: wb.tabs.reduce((n, t) => n + t.lastRow(), 0),
       entriesToday, lastEntry,
       telegram: tg,
+      telegramHeld: heldBack.telegram,
       jobs: listTriggers(wb).map((t) => ({ handler: t.handler, everyMinutes: t.everyMinutes })),
       loadedAt: wb.loadedAt
     };
@@ -339,7 +344,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/admin/users', async (req) => {
     await requireAdmin(req);
     return {
-      ok: true, users: listPeople(), forms: formCatalog(), roles: rt.global('FORMS_ROLES'),
+      ok: true, users: listPeople(), forms: formCatalog(), roles: rt.global('FORMS_ROLES'), slabKeys: SLAB_KEYS,
       marketing: { ready: SIDES[0].ready(), roles: SIDES[0].roles() },
       tracker: { ready: SIDES[1].ready(), roles: SIDES[1].roles(), steps: SIDES[1].steps() }
     };
@@ -382,11 +387,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       t.set(r, cols['Role'], role);
       if (b.super === true && me.super && role === 'admin') setSuper(t, r, true);
       revokeAll(username);                            // nothing issued to an earlier holder of this name survives
+      setGrantedKeys(wb, username, b.slab);            // none unless ticked; an earlier holder's ticks never carry over
     });
     rt.cache.clearData();
     const made: Record<string, unknown> = {};
     try { await applySides(username, String(b.display || '').trim() || username.toUpperCase(), true, b, made); }
-    finally { await audit(me.username, 'user.create', { detail: { username, role, forms: assigned, ...made } }); }
+    finally { await audit(me.username, 'user.create', { detail: { username, role, forms: assigned, ...(grantedKeys(wb, username).length ? { slab: grantedKeys(wb, username).join(', ') } : {}), ...made } }); }
     return { ok: true, users: listPeople() };
   });
 
@@ -422,6 +428,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           t.set(r, 6, 'YES');
           t.set(r, cols['Role'], role);
           revokeAll(uname);
+          setGrantedKeys(wb, uname, b.grantProd.slab);
         });
         rt.cache.clearData();
         /* Every account they already had is theirs: joined, unless the form switches it off below. */
@@ -508,6 +515,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
          for good, not until the day they are made an admin again. */
       if (newRole !== 'admin' || !newActive) wantSuper = false;
       if (!current.superFixed && wantSuper !== (current.guarded && !current.superFixed)) todo.push(() => setSuper(t, r, wantSuper));
+      if (b.slab !== undefined) {
+        const before = grantedKeys(wb, current.username).join(', ');
+        todo.push(() => {
+          const now = setGrantedKeys(wb, current.username, b.slab).join(', ');
+          if (now !== before) changed.slab = now || 'none';
+        });
+      }
       if (b.unlinkTelegram) {
         todo.push(() => {
           t.set(r, cols['Telegram Chat ID'], '');
@@ -572,6 +586,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       dropSessions(u.username);
       revokeAll(u.username);
       forgetPassword(u.username);
+      forgetAccess(wb, u.username);
       t.deleteRows(r, 1);
     });
     rt.cache.clearData();

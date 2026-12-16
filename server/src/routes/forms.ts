@@ -46,6 +46,11 @@ const BRIDGE = `<script>
 })();
 </script>`;
 
+/* After a Q.C. entry is saved, people who have been given Print Stickers are
+   offered that slab's labels. The script does nothing at all for anyone else
+   (extras/slabs/qc-hook.js); the forms page itself is not changed. */
+const QC_HOOK = '\n<script src="/slabs/assets/qc-hook.js" defer></script>';
+
 let template: { head: string; tail: string } | null = null;
 
 function escHtml(s: string): string {
@@ -57,7 +62,7 @@ function buildTemplate(): { head: string; tail: string } {
   let page = read('FormsPage.html');
   const title = String((rt.global('FORMS_CFG') || {}).APP_TITLE || 'Slabworks Production Forms');
   page = page.replace(/<\?!=\s*formsInclude\('FormsCss'\);?\s*\?>/, () => '<title>' + escHtml(title) + '</title>\n' + ssoSnippet('forms') + '\n' + read('FormsCss.html'));
-  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html'));
+  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html') + QC_HOOK);
   const marker = /<\?!=\s*deepLink\s*\?>/;
   const m = marker.exec(page);
   if (!m) throw new Error('FormsPage.html: deep-link marker not found');

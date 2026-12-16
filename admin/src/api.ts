@@ -64,6 +64,7 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
 }
 
 export interface FormInfo { key: string; no: number; title: string; abbr: string }
+export interface SlabKey { key: string; title: string; hint: string; lead?: boolean }
 export interface MktUser {
   id: string; username: string; name: string; role: string; mobile: string; areas: string; steps: string[]; active: boolean; linked: boolean;
 }
@@ -71,6 +72,8 @@ export interface User {
   row: number; username: string; display: string; assigned: string; all: boolean; forms: string[];
   active: boolean; hasPassword: boolean; lastLogin: string; role: string; telegramLinked: boolean;
   super: boolean; superFixed: boolean;
+  /** Stickers, scanning, repolish and stock check: the screens ticked for them. */
+  slab: string[];
   /** Has an account on the production side (forms, dashboard, admin panel). */
   prod: boolean;
   /** Their Domestic Marketing account, if any. */

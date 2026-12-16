@@ -11,6 +11,7 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { ssoRoutes } from './routes/sso.js';
 import { monoRoutes } from './routes/mono.js';
 import { marketingRoutes } from './routes/marketing.js';
+import { slabRoutes } from './routes/slabs.js';
 import { wb } from './app.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
@@ -44,7 +45,7 @@ export async function buildServer(): Promise<FastifyInstance> {
     reply.header('X-Frame-Options', 'SAMEORIGIN');
   });
 
-  app.get('/healthz', async () => ({ ok: true, tabs: wb.tabs.length, loadedAt: wb.loadedAt }));
+  app.get('/healthz', async () => ({ ok: true, tabs: wb.tabs.length, loadedAt: wb.loadedAt, telegram: config.telegram ? 'on' : 'off' }));
 
   const media = path.join(config.dataDir, 'media');
   fs.mkdirSync(media, { recursive: true });
@@ -69,6 +70,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(dashboardRoutes);
   await app.register(ssoRoutes);
   await app.register(marketingRoutes);
+  await app.register(slabRoutes);
   await app.register(monoRoutes);
   await app.register(adminRoutes);
 

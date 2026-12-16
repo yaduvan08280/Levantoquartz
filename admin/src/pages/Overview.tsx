@@ -25,8 +25,10 @@ export function Overview({ go, isSuper }: { go: (p: any) => void; isSuper: boole
           <i>rows across {d.tabs} tabs</i>
         </button>
         <div className="tile flat">
-          <span>Telegram alerts</span><b className={d.telegram === 'connected' ? 'good' : 'warn'}>{d.telegram === 'connected' ? 'On' : 'Off'}</b>
-          <i>{d.telegram === 'connected' ? 'Bot connected' : 'Set the bot up from Notifications in the forms app'}</i>
+          <span>Telegram alerts</span><b className={d.telegram === 'connected' ? 'good' : 'warn'}>{d.telegram === 'connected' ? 'On' : d.telegram === 'held' ? 'Off (test copy)' : 'Off'}</b>
+          <i>{d.telegram === 'connected' ? 'Bot connected' : d.telegram === 'held'
+            ? 'This copy never contacts Telegram. ' + (d.telegramHeld || 0) + ' message' + (d.telegramHeld === 1 ? '' : 's') + ' held back since it started.'
+            : 'Set the bot up from Notifications in the forms app'}</i>
         </div>
       </div>
       <section className="card pad">

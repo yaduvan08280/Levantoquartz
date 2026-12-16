@@ -18,6 +18,8 @@ import { Attempt, TOO_MANY } from '../throttle.js';
 import { prepare, settle, passwordOk } from '../passwords.js';
 import { SIDES } from '../people.js';
 import { dashKeyRevoked } from './dashboard.js';
+import { wb } from '../app.js';
+import { usableKeys } from '../slabs/access.js';
 
 /** Runs before the page's own scripts. `want` is the sign-in this page uses. */
 export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): string {
@@ -132,6 +134,7 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
   var here = ${JSON.stringify(here)}, last = null;
   var APPS = {
     forms: { url: '/', label: 'Forms app', hint: 'Enter production data', chip: 'FM', ic: '✎' },
+    slabs: { url: '/slabs', label: 'Stickers & Scanning', hint: 'Slab labels, scanners, repolish, stock check', chip: 'SC', ic: '▥' },
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', chip: 'DB', ic: '▦' },
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Field sales: visits, customers, orders', chip: 'MK', ic: '◈' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', chip: 'CT', ic: '▤' },
@@ -303,6 +306,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     }
     const apps: string[] = [];
     if ((rt.call('fAssigned_', [u.assigned]) as string[]).length) apps.push('forms');
+    if (usableKeys(wb, u.username, u.role).length) apps.push('slabs');
     const dashRoles: string[] = (rt.global('DASH_AUTH') || {}).ROLES || [];
     if (rt.has('doGet') && dashRoles.indexOf(u.role) !== -1) apps.push('dash');
     for (const side of SIDES) {
@@ -347,6 +351,8 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       await settle(username, password, pass);
       if (token) await identify({ token });           // good for SESSION_DAYS from the start
       if (token && (rt.call('fAssigned_', [u.assigned]) as string[]).length) { store.sw_tok = token; apps.push('forms'); }
+      /* The sticker and scanning screens use the same sign-in as the forms. */
+      if (token && usableKeys(wb, u.username, u.role).length) { store.sw_tok = token; apps.push('slabs'); }
       const dash = dashValue(u.username);
       if (dash) { store.slabworksKey = dash; apps.push('dash'); }
       for (const side of SIDES) {
@@ -375,7 +381,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(401).send({ ok: false, error: known ? 'Your account has no app assigned yet. Ask your administrator.' : 'Wrong username or password.' });
     }
     attempt.succeeded();
-    const order = ['forms', 'dash', 'mkt', 'trk', 'admin'];
+    const order = ['forms', 'slabs', 'dash', 'mkt', 'trk', 'admin'];
     return { ok: true, name, apps: order.filter((a) => apps.indexOf(a) !== -1), store };
   });
 

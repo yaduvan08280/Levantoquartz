@@ -14,6 +14,36 @@ function int(name: string, dflt: number): number {
   return isFinite(v) ? v : dflt;
 }
 
+/** A name only this machine or this building can reach: never the real site. */
+export function isPrivateHost(host: string): boolean {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.localhost') || h.endsWith('.lan') || h.indexOf('.') === -1) return true;
+  const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(h);
+  if (!m) return false;
+  const a = Number(m[1]), b = Number(m[2]);
+  return a === 127 || a === 10 || a === 0 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+}
+
+/**
+ * May this copy talk to Telegram?
+ *
+ * Only the real site may. A copy on someone's computer usually holds a backup
+ * of the real data, and with it the real bot's token and every supervisor's
+ * chat: left to itself it would message them about test entries, and would
+ * take the bot's incoming messages away from the real site. So Telegram is on
+ * only where PUBLIC_URL is a public https address, and off everywhere else,
+ * unless TELEGRAM=on / TELEGRAM=off says otherwise.
+ */
+export function telegramAllowed(env: Record<string, string | undefined> = process.env): boolean {
+  const v = String(env.TELEGRAM || '').trim().toLowerCase();
+  if (v === 'on') return true;
+  if (v === 'off') return false;
+  try {
+    const u = new URL(String(env.PUBLIC_URL || ''));
+    return u.protocol === 'https:' && !isPrivateHost(u.hostname);
+  } catch { return false; }
+}
+
 export const config = {
   root,
   timezone: process.env.TZ!,
@@ -39,7 +69,9 @@ export const config = {
      counted per address. */
   trustProxy: process.env.TRUST_PROXY === '1' ? 'loopback, uniquelocal, linklocal' : false as string | false,
   maxBodyBytes: int('MAX_BODY_MB', 30) * 1024 * 1024,
-  fetchTimeoutMs: int('FETCH_TIMEOUT_MS', 10000)
+  fetchTimeoutMs: int('FETCH_TIMEOUT_MS', 10000),
+  /** See telegramAllowed: off on any copy that is not the real site. */
+  telegram: telegramAllowed()
 };
 
 export type Config = typeof config;

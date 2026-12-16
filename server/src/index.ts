@@ -10,6 +10,7 @@ await boot();
 const app = await buildServer();
 await app.listen({ port: config.port, host: config.host });
 app.log.info({ tabs: wb.tabs.length, ms: Date.now() - t0 }, 'data loaded');
+app.log.warn(config.telegram ? 'Telegram: ON (this is the live site)' : 'Telegram: OFF on this copy - nothing is sent and the bot is not listened to');
 if (config.scheduler) startScheduler(app.log);
 
 let closing = false;

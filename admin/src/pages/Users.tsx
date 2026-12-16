@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { api, type FormInfo, type User } from '../api';
+import { api, type FormInfo, type SlabKey, type User } from '../api';
 
 /** One person, with what they may do in each app. */
 interface Draft {
   username: string; display: string; password: string; isNew: boolean;
   /* production: forms app, dashboard, admin panel */
   prod: boolean; hadProd: boolean; role: string; active: boolean; all: boolean; forms: string[];
+  /* stickers, scanning, repolish, stock check */
+  slab: string[];
   super: boolean; superFixed: boolean; telegramLinked: boolean; unlinkTelegram: boolean;
   /* marketing */
   mkt: boolean; hadMkt: boolean; mktActive: boolean; mktLinked: boolean; mktRole: string; mktMobile: string; mktAreas: string; join: boolean;
@@ -38,6 +40,7 @@ interface Trk { ready: boolean; roles: Record<string, string>; steps: [string, s
 export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
   const [forms, setForms] = useState<FormInfo[]>([]);
+  const [slabKeys, setSlabKeys] = useState<SlabKey[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
   const [mkt, setMkt] = useState<Mkt>({ ready: false, roles: {} });
   const [trk, setTrk] = useState<Trk>({ ready: false, roles: {}, steps: [] });
@@ -58,7 +61,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
       const sig = JSON.stringify(r);
       if (sig !== seen.current) {
         seen.current = sig;
-        setUsers(r.users); setForms(r.forms); setRoles(r.roles);
+        setUsers(r.users); setForms(r.forms); setRoles(r.roles); setSlabKeys(r.slabKeys || []);
         setMkt(r.marketing || { ready: false, roles: {} }); setTrk(r.tracker || { ready: false, roles: {}, steps: [] });
       }
       if (!quiet) setError('');
@@ -99,7 +102,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   };
   const openEditor = (u: User) => setDraft({
     username: u.username, display: u.display, password: '', isNew: false,
-    prod: u.prod, hadProd: u.prod, role: u.role || 'operator', active: u.prod ? u.active : true, all: u.all, forms: u.all ? [] : u.forms,
+    prod: u.prod, hadProd: u.prod, role: u.role || 'operator', active: u.prod ? u.active : true, all: u.all, forms: u.all ? [] : u.forms, slab: u.slab || [],
     super: u.super, superFixed: u.superFixed, telegramLinked: u.telegramLinked, unlinkTelegram: false,
     mkt: inMkt(u), hadMkt: !!u.mkt, mktActive: inMkt(u), mktLinked: !!u.mkt && u.mkt.linked,
     mktRole: u.mkt?.role || 'exec', mktMobile: u.mkt?.mobile || '', mktAreas: u.mkt?.areas || '', join: false,
@@ -109,7 +112,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   });
   const add = () => setDraft({
     username: '', display: '', password: '', isNew: true,
-    prod: true, hadProd: false, role: 'operator', active: true, all: false, forms: [],
+    prod: true, hadProd: false, role: 'operator', active: true, all: false, forms: [], slab: [],
     super: false, superFixed: false, telegramLinked: false, unlinkTelegram: false,
     mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false,
     trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false,
@@ -148,7 +151,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
                     {u.super ? <span className="pill admin">super admin</span> : <span className={'pill ' + u.role}>{u.role}</span>}
                     {!u.active && <span className="pill gone">inactive</span>}
                     {!u.hasPassword && <span className="pill warn">no password</span>}
-                    <div className="sub">{u.all ? 'All forms' : u.forms.length ? u.forms.map((k) => title[k] || k).join(', ') : 'No forms'}</div>
+                    <div className="sub">{u.all ? 'All forms' : u.forms.length ? u.forms.map((k) => title[k] || k).join(', ') : 'No forms'}{u.slab && u.slab.length ? ' · Stickers/scanning: ' + u.slab.length : ''}</div>
                   </>}
                 </td>
                 <td className="wrap">
@@ -175,14 +178,14 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
           </tbody>
         </table>
       </section>
-      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk}
+      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} slabKeys={slabKeys} roles={roles} mkt={mkt} trk={trk}
         onClose={() => setDraft(null)} onSaved={(l) => { seen.current = ''; setUsers(l); setDraft(null); }} />}
     </>
   );
 }
 
-function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }: {
-  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk;
+function Editor({ draft, me, isSuper, forms, slabKeys, roles, mkt, trk, onClose, onSaved }: {
+  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; slabKeys: SlabKey[]; roles: string[]; mkt: Mkt; trk: Trk;
   onClose: () => void; onSaved: (users: User[]) => void;
 }) {
   const [d, setD] = useState<Draft>(draft);
@@ -191,6 +194,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
   const isSelf = !d.isNew && d.username.toLowerCase() === me.toLowerCase();
   const set = (patch: Partial<Draft>) => setD({ ...d, ...patch });
   const toggle = (k: string) => set({ forms: d.forms.includes(k) ? d.forms.filter((x) => x !== k) : d.forms.concat(k) });
+  const toggleSlab = (k: string) => set({ slab: d.slab.includes(k) ? d.slab.filter((x) => x !== k) : d.slab.concat(k) });
   /* A marketing account that already exists under this username but was never joined to this person. */
   const separate = d.hadProd && d.hadMkt && !d.mktLinked;
   const separateTrk = d.hadProd && d.hadTrk && !d.trkLinked;
@@ -228,7 +232,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
         : trk.ready && (d.trk || d.hadTrk)
         ? (d.trk ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps } : { access: false })
         : undefined;
-      const prodPart = { role: d.role, all: d.all, forms: d.forms };
+      const prodPart = { role: d.role, all: d.all, forms: d.forms, slab: d.slab };
       let r;
       if (d.isNew) {
         r = await api('/users', { method: 'POST', json: {
@@ -312,6 +316,21 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
                   ))}
                 </div>
               )}
+              {slabKeys.length > 0 && <>
+                <div className="sublabel">Stickers, scanning &amp; stock</div>
+                <small>Nobody has these until they are ticked here — "All forms" does not include them.</small>
+                <div className="grid">
+                  {slabKeys.map((k) => {
+                    const blocked = !!k.lead && d.role === 'operator';
+                    return (
+                      <label key={k.key} className="check" title={k.hint}>
+                        <input type="checkbox" checked={d.slab.includes(k.key)} onChange={() => toggleSlab(k.key)} />
+                        <span>{k.title}{blocked && d.slab.includes(k.key) ? <i className="hint"> — needs the role supervisor or admin to work</i> : null}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </>}
               {d.telegramLinked && (
                 <label className="check"><input type="checkbox" checked={d.unlinkTelegram} onChange={(e) => set({ unlinkTelegram: e.target.checked })} /> Disconnect their Telegram</label>
               )}

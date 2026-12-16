@@ -43,8 +43,8 @@
 <script>
 (function () {
   var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token'];
-  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/' };
-  var PATH = { '/': 'forms', '/forms': 'forms', '/dashboard': 'dash', '/marketing': 'mkt', '/tracker': 'trk', '/admin': 'admin', '/admin/': 'admin' };
+  var URLS = { forms: '/', slabs: '/slabs', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/' };
+  var PATH = { '/': 'forms', '/forms': 'forms', '/slabs': 'slabs', '/slabs/': 'slabs', '/dashboard': 'dash', '/marketing': 'mkt', '/tracker': 'trk', '/admin': 'admin', '/admin/': 'admin' };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   var $ = function (id) { return document.getElementById(id); };
 
