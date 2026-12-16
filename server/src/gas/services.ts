@@ -288,8 +288,25 @@ export const UrlFetchApp = {
       getAllHeaders: () => r.headers || {},
       getHeaders: () => r.headers || {}
     };
-  }
+  },
+  fetchAll(requests: any[]) { return fetchAllVia(UrlFetchApp.fetch, requests); }
 };
+
+/**
+ * UrlFetchApp.fetchAll: each entry is a URL, or a request object carrying
+ * `url` beside the options fetch() takes. Answers come back in the same
+ * order. The requests are made one after another through the given fetch, so
+ * whatever that fetch does (and refuses to do) holds for a batch as well.
+ */
+export function fetchAllVia(fetchOne: (url: string, opts?: any) => any, requests: any[]) {
+  if (!Array.isArray(requests)) throw new Error('UrlFetchApp.fetchAll needs an array of requests');
+  return requests.map((req) => {
+    if (typeof req === 'string') return fetchOne(req, {});
+    if (!req || typeof req.url !== 'string' || !req.url) throw new Error('UrlFetchApp.fetchAll: a request has no url');
+    const { url, ...opts } = req;
+    return fetchOne(url, opts);
+  });
+}
 
 /* ============================================================ file store == */
 /*

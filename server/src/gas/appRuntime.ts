@@ -19,7 +19,7 @@ import { config } from '../config.js';
 import { Workbook } from '../store/workbook.js';
 import { makeSpreadsheetApp } from './spreadsheet.js';
 import {
-  MemoryCache, makeProperties, LockService, Utilities, UrlFetchApp, makeScriptApp, Session, Logger,
+  MemoryCache, makeProperties, LockService, Utilities, UrlFetchApp, fetchAllVia, makeScriptApp, Session, Logger,
   makeBlob, listTriggers, bytesToBuffer, needDiskSpace, type Trigger
 } from './services.js';
 
@@ -250,7 +250,7 @@ export class AppRuntime {
           return makeBlob(buf, contentType || 'application/octet-stream', name || 'file');
         }
       }),
-      UrlFetchApp: { fetch },
+      UrlFetchApp: { fetch, fetchAll: (requests: any[]) => fetchAllVia(fetch, requests) },
       DriveApp,
       ScriptApp: makeScriptApp(this.wb, this.triggerScope, () => this.publicUrl()),
       Session, Logger, HtmlService,
