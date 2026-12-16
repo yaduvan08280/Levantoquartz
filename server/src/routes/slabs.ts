@@ -14,8 +14,9 @@ import { config } from '../config.js';
 import { rt, wb, run, commit } from '../app.js';
 import { ssoSnippet } from './sso.js';
 import { SLAB_KEYS, usableKeys } from '../slabs/access.js';
-import { slabs, dispatchGrades, qcGrades, qcDefects } from '../slabs/core.js';
-import { statusOf, slabKey, STATUS_WORDS, TABS, type SlabInfo } from '../slabs/model.js';
+import { slabs, sessions, dispatchGrades, qcGrades, qcDefects } from '../slabs/core.js';
+import { Refusal, KIND_KEY, KIND_WORDS, shortList, type Kind, type Session, type Via } from '../slabs/sessions.js';
+import { statusOf, slabKey, findCol, STATUS_WORDS, TABS, HEADERS, type SlabInfo } from '../slabs/model.js';
 import { addRow } from '../slabs/tabs.js';
 
 export class Refused extends Error {
@@ -75,6 +76,7 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
     try { return await fn(req, reply); }
     catch (e: any) {
       if (e instanceof Refused) return reply.status(e.status).send({ ok: false, error: e.message, ...e.extra });
+      if (e instanceof Refusal) return reply.status(409).send({ ok: false, error: e.message });
       req.log.error({ err: e }, 'slab call failed');
       return reply.status(500).send({ ok: false, error: 'Something went wrong on the server: ' + String((e && e.message) || e) });
     }
@@ -171,4 +173,219 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
     }
     return { ok: true, prints: out };
   }));
+
+  /* ====================================================== scanner stations == */
+  /* How long a waiting screen is held before it is told "nothing new". Short
+     of the 30 seconds after which proxies start cutting quiet connections. */
+  const HOLD_MS = 22000;
+  const since = (req: FastifyRequest) => Number((req.query as any).since) || 0;
+
+  function stationState(name: string) {
+    const s = sessions.forStation(name);
+    return {
+      tick: sessions.version, station: name,
+      session: s ? {
+        id: s.id, kind: s.kind, kindWord: KIND_WORDS[s.kind], ref: s.ref, refType: s.refType, startedBy: s.startedBy, count: s.scans.length,
+        stock: s.stock || null,
+        last: s.scans.slice(-6).reverse().map((x) => ({ slab: x.slab, grade: x.grade || x.wasGrade, design: x.design, result: x.result || '' }))
+      } : null
+    };
+  }
+
+  app.post('/api/slabs/station/hello', guard(async (req) => {
+    const me = await whoIs(req, 'scanner');
+    const b = (req.body || {}) as any;
+    const st = sessions.hello(String(b.name || ''), String(b.device || ''), me.username);
+    return { ok: true, ...stationState(st.name) };
+  }));
+
+  app.get('/api/slabs/station/poll', guard(async (req) => {
+    const me = await whoIs(req, 'scanner');
+    const q = req.query as any;
+    const st = sessions.hello(String(q.name || ''), String(q.device || ''), me.username);
+    await sessions.wait(since(req), HOLD_MS);
+    sessions.hello(st.name, String(q.device || ''), me.username);       // still here
+    return { ok: true, ...stationState(st.name) };
+  }));
+
+  app.post('/api/slabs/station/scan', guard(async (req) => {
+    await whoIs(req, 'scanner');
+    const b = (req.body || {}) as any;
+    const via: Via = b.via === 'camera' ? 'camera' : b.via === 'typed' ? 'typed' : 'scanner';
+    const reply = await commit(() => sessions.scan(String(b.name || ''), String(b.device || ''), String(b.code || '').slice(0, 80), via));
+    return { ok: true, reply, ...stationState(String(b.name || '')) };
+  }));
+
+  app.post('/api/slabs/station/bye', guard(async (req) => {
+    await whoIs(req, 'scanner');
+    const b = (req.body || {}) as any;
+    sessions.bye(String(b.name || ''), String(b.device || ''));
+    return { ok: true };
+  }));
+
+  /* ============================================================ sessions == */
+  const kindOf = (v: unknown): Kind => {
+    const k = String(v || '');
+    if (k !== 'dispatch' && k !== 'repolish' && k !== 'stock') throw new Refused(400, 'Unknown kind of session.');
+    return k;
+  };
+  const summary = (s: Session) => ({
+    id: s.id, kind: s.kind, kindWord: KIND_WORDS[s.kind], ref: s.ref, refType: s.refType, stations: s.stations,
+    startedBy: s.startedBy, startedAt: s.startedAt, count: s.scans.length, stock: s.stock || null
+  });
+  function full(s: Session) {
+    const ix = slabs();
+    return {
+      ...summary(s),
+      blockers: sessions.blockers(s.id),
+      scans: s.scans.slice().reverse().map((x) => {
+        const now = statusOf(ix.get(x.slab));
+        return { slab: x.slab, at: x.at, station: x.station, via: x.via, grade: x.grade, wasGrade: x.wasGrade, design: x.design, size: x.size,
+          thickness: x.thickness, result: x.result || '', why: x.why || '', now: s.kind === 'stock' || now === 'stock' ? '' : STATUS_WORDS[now] };
+      })
+    };
+  }
+  /** The session, for someone who holds the screen for its kind. */
+  async function mine(req: FastifyRequest): Promise<{ me: Me; s: Session }> {
+    const s = sessions.get(String((req.params as any).id || ''));
+    if (!s) { await whoIs(req, Object.values(KIND_KEY)); throw new Refused(404, 'That session is no longer open. It was finished or cancelled.', { gone: true }); }
+    return { me: await whoIs(req, KIND_KEY[s.kind]), s };
+  }
+
+  /** Open sessions of one kind and the stations that are waiting. Held until something changes. */
+  app.get('/api/slabs/sessions', guard(async (req) => {
+    const kind = kindOf((req.query as any).kind);
+    await whoIs(req, KIND_KEY[kind]);
+    await sessions.wait(since(req), HOLD_MS);
+    return { ok: true, tick: sessions.version, sessions: sessions.list(kind).map(summary), stations: sessions.online() };
+  }));
+
+  app.post('/api/slabs/sessions', guard(async (req) => {
+    const b = (req.body || {}) as any;
+    const kind = kindOf(b.kind);
+    const me = await whoIs(req, KIND_KEY[kind]);
+    const s = await commit(() => sessions.start({
+      kind, stations: Array.isArray(b.stations) ? b.stations.map(String) : [], by: me.username, refType: String(b.refType || ''), ref: String(b.ref || ''),
+      stock: kind === 'stock' ? stockSetup(b.stock) : undefined
+    }));
+    return { ok: true, session: full(s) };
+  }));
+
+  app.get('/api/slabs/sessions/:id', guard(async (req) => {
+    const first = await mine(req);
+    await sessions.wait(since(req), HOLD_MS);
+    const s = sessions.get(first.s.id);
+    if (!s) throw new Refused(404, 'That session is no longer open. It was finished or cancelled.', { gone: true });
+    return { ok: true, tick: sessions.version, session: full(s), stations: sessions.online() };
+  }));
+
+  app.post('/api/slabs/sessions/:id/grade', guard(async (req) => {
+    const { s } = await mine(req);
+    const b = (req.body || {}) as any;
+    await commit(() => sessions.setGrade(s.id, String(b.slab || ''), String(b.grade || '')));
+    return { ok: true, tick: sessions.version, session: full(s) };
+  }));
+
+  app.post('/api/slabs/sessions/:id/remove', guard(async (req) => {
+    const { s } = await mine(req);
+    await commit(() => sessions.remove(s.id, String(((req.body || {}) as any).slab || '')));
+    return { ok: true, tick: sessions.version, session: full(s) };
+  }));
+
+  /** Add a slab without a scanner: picked from a list or typed by the supervisor. */
+  app.post('/api/slabs/sessions/:id/add', guard(async (req) => {
+    const { s } = await mine(req);
+    const b = (req.body || {}) as any;
+    if (s.kind === 'dispatch') throw new Refused(400, 'A dispatch load is scanned. For a load without labels, use the Dispatch form.');
+    const reply = await commit(() => sessions.addByHand(s.id, String(b.slab || ''), b.via === 'typed' ? 'typed' : 'list'));
+    return { ok: true, reply, tick: sessions.version, session: full(s) };
+  }));
+
+  app.post('/api/slabs/sessions/:id/stations', guard(async (req) => {
+    const { s } = await mine(req);
+    const b = (req.body || {}) as any;
+    await commit(() => sessions.setStations(s.id, Array.isArray(b.stations) ? b.stations.map(String) : []));
+    return { ok: true, tick: sessions.version, session: full(s) };
+  }));
+
+  /** Cancel: nothing is saved, the scanner goes back to waiting. The cancellation itself is on record. */
+  app.post('/api/slabs/sessions/:id/cancel', guard(async (req) => {
+    const { me, s } = await mine(req);
+    await commit(() => {
+      logSession(s, me, 'Cancelled', s.scans.length + ' scanned, none saved');
+      sessions.close(s.id);
+    });
+    return { ok: true, cancelled: true };
+  }));
+
+  /** Done: save what was scanned, then lock the scanner. */
+  app.post('/api/slabs/sessions/:id/done', guard(async (req) => {
+    const { me, s } = await mine(req);
+    const stop = sessions.blockers(s.id);
+    if (stop.length) throw new Refused(409, stop.join(' '));
+    if (s.kind === 'dispatch') return finishDispatch(s, me);
+    const done = FINISH[s.kind];
+    if (!done) throw new Refused(400, 'This kind of session cannot be saved yet.');
+    return done(s, me);
+  }));
+
+  /* -------------------------------------------------------- dispatch -- */
+  async function finishDispatch(s: Session, me: Me) {
+    const rows = s.scans.map((x) => ({ slab: x.slab, grade: x.grade }));
+    /* The Dispatch form's own writer (legacy/FormsScan.gs): the same rows, the
+       same grade-change record, the same refusal of a slab already gone. */
+    const res: any = await run('fScanDispatchSave_', [{ container: s.ref, slabs: rows }, me.username]);
+    if (!res || !res.ok) throw new Refused(409, 'Could not save: ' + ((res && res.error) || 'the Dispatch form refused the load') + ' Nothing was saved; the session is still open.');
+    await commit(() => {
+      markDispatchRows(s);
+      logSession(s, me, 'Saved', String(res.note || ''));
+      sessions.close(s.id);
+    });
+    rt.cache.clearData();
+    return { ok: true, saved: Number(res.rows) || rows.length, changed: Number(res.changed) || 0, note: String(res.note || ''), ref: s.ref, refType: s.refType };
+  }
+
+  /**
+   * What the manual form does not record, in columns added AFTER its own:
+   * container or domestic, the reference on its own, the session and the
+   * scanner. The form's columns are written by the form's code and not here.
+   */
+  function markDispatchRows(s: Session): void {
+    const t = wb.rawTab(TABS.dispatch);
+    if (!t) return;
+    const cSlab = findCol(t, HEADERS.slab);
+    if (cSlab === -1) return;
+    const col = (name: string) => {
+      let c = findCol(t, [name]);
+      if (c === -1) { c = Math.max(t.lastCol(), 0); t.set(1, c + 1, name); }
+      return c + 1;
+    };
+    const cType = col('Dispatch Type'), cRef = col('Reference'), cSess = col('Scan Session'), cScanner = col('Scanner');
+    const want = new Map(s.scans.map((x) => [x.slab, x] as const));
+    for (let r = t.lastRow(); r >= 2 && want.size; r--) {
+      const slab = slabKey(t.get(r, cSlab + 1));
+      const scan = want.get(slab);
+      if (!scan) continue;
+      want.delete(slab);
+      if (String(t.get(r, cSess) || '')) continue;                   // an older row for the same number: not ours
+      t.set(r, cType, s.refType === 'domestic' ? 'Domestic' : 'Container');
+      t.set(r, cRef, s.ref);
+      t.set(r, cSess, s.id);
+      t.set(r, cScanner, scan.station || s.stations.join(', '));
+    }
+  }
+
+  function logSession(s: Session, me: Me, result: string, note: string): void {
+    addRow(wb, TABS.sessions, {
+      Session: s.id, Type: KIND_WORDS[s.kind], 'Reference Type': s.refType === 'domestic' ? 'Domestic' : s.refType === 'container' ? 'Container' : '',
+      Reference: s.ref, Scanners: s.stations.join(', '), 'Started By': s.startedBy, 'Started At': new Date(s.startedAt),
+      'Ended By': me.username, 'Ended At': new Date(), Result: result, Slabs: s.scans.length, Note: note
+    });
+  }
+
+  /* Filled in by the repolish and stock-check steps. */
+  const FINISH: Partial<Record<Kind, (s: Session, me: Me) => Promise<unknown>>> = {};
+  const stockSetup = (_raw: unknown) => ({ mode: 'open' as const });
+  void shortList;
 }
+
