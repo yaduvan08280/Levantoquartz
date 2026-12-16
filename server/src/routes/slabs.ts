@@ -12,13 +12,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { config } from '../config.js';
 import { rt, wb, run, commit } from '../app.js';
+import { pool } from '../db.js';
 import { ssoSnippet } from './sso.js';
 import { SLAB_KEYS, usableKeys } from '../slabs/access.js';
 import { slabs, sessions, dispatchGrades, qcGrades, qcDefects } from '../slabs/core.js';
 import { Refusal, KIND_KEY, KIND_WORDS, shortList, type Kind, type Session, type Via } from '../slabs/sessions.js';
 import { statusOf, slabKey, findCol, STATUS_WORDS, TABS, HEADERS, type SlabInfo } from '../slabs/model.js';
 import { addRow } from '../slabs/tabs.js';
-import { stockReport, stockSets, setWords, groupKey, type StockReport, type StockRow, type SetKey } from '../slabs/stock.js';
+import { stockReport, stockSets, setWords, groupKey, current, type StockReport, type StockRow, type SetKey } from '../slabs/stock.js';
 
 export class Refused extends Error {
   constructor(public status: number, message: string, public extra: Record<string, unknown> = {}) { super(message); }
@@ -454,13 +455,50 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
   const LIST_MAX = 400;                 // rows of one list sent to a screen at a time
   const cut = (rows: StockRow[]) => ({ rows: rows.slice(0, LIST_MAX), total: rows.length });
 
-  function stockSetup(raw: any): { mode: 'set' | 'open'; set?: SetKey } {
-    if (!raw || raw.mode !== 'set') return { mode: 'open' };
+  /* The stock start date: one setting, kept with the app's other settings. */
+  const stockFrom = (): number => Number(wb.kvGet('slabsettings', 'stockFrom')) || 0;
+  const dayText = (ms: number) => { if (!ms) return ''; const d = new Date(ms), p = (n: number) => (n < 10 ? '0' : '') + n; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
+  function stockCounts() {
+    let now = 0, older = 0;
+    const from = stockFrom();
+    for (const x of slabs().all()) { if (statusOf(x) !== 'stock') continue; if (current(x, from)) now++; else older++; }
+    return { from, fromDay: dayText(from), expected: now, older };
+  }
+
+  app.get('/api/slabs/stock/settings', guard(async (req) => {
+    await whoIs(req, 'stockCheck');
+    return { ok: true, ...stockCounts() };
+  }));
+
+  /** Set or clear the start date. `day` is YYYY-MM-DD in plant time, or '' for none. */
+  app.post('/api/slabs/stock/settings', guard(async (req) => {
+    const me = await whoIs(req, 'stockCheck');
+    const day = String(((req.body || {}) as any).day || '').trim();
+    let ms = 0;
+    if (day) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+      const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+      if (!d || isNaN(d.getTime()) || d.getMonth() !== Number(m![2]) - 1) throw new Refused(400, 'That is not a date.');
+      if (d.getTime() > Date.now()) throw new Refused(400, 'The stock start date cannot be in the future.');
+      ms = d.getTime();
+    }
+    const before = stockFrom();
+    await commit(() => { if (ms) wb.kvSet('slabsettings', 'stockFrom', String(ms)); else wb.kvDelete('slabsettings', 'stockFrom'); });
+    await pool.query('INSERT INTO audit_log(actor, action, detail) VALUES ($1, $2, $3)',
+      [me.username, 'stock.startdate', JSON.stringify({ from: dayText(before) || 'none', to: day || 'none' })]).catch((e) => req.log.warn({ err: String(e) }, 'audit failed'));
+    sessions.poke();
+    return { ok: true, ...stockCounts() };
+  }));
+
+  function stockSetup(raw: any): { mode: 'set' | 'open'; set?: SetKey; from?: number } {
+    /* Fixed for the life of the check: moving the date later does not change a check already running. */
+    const from = stockFrom();
+    if (!raw || raw.mode !== 'set') return { mode: 'open', from };
     const set: SetKey = { design: String((raw.set || {}).design || ''), size: String((raw.set || {}).size || ''),
       thickness: String((raw.set || {}).thickness || ''), grade: String((raw.set || {}).grade || '') };
-    const known = stockSets(slabs()).some((x) => groupKey(x) === groupKey(set));
+    const known = stockSets(slabs(), from).some((x) => groupKey(x) === groupKey(set));
     if (!known) throw new Refused(400, 'There is no stock recorded for that design, size, thickness and grade.');
-    return { mode: 'set', set };
+    return { mode: 'set', set, from };
   }
 
   /** A stock check as its screen shows it: the totals, the table, and the lists that matter while scanning. */
@@ -470,7 +508,7 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
       ...summary(s), blockers: sessions.blockers(s.id), scans: [],
       setWords: setWords(rep.set),
       report: {
-        mode: rep.mode, totals: rep.totals, groups: rep.groups,
+        mode: rep.mode, totals: rep.totals, groups: rep.groups, fromDay: dayText(rep.from), older: cut(rep.older),
         /* One set: the whole should-be list. Everything: the table, and a group's slabs on request. */
         should: rep.mode === 'set' ? cut(rep.missing.concat(rep.matched)) : null,
         extra: cut(rep.extra), repolish: cut(rep.repolish), left: cut(rep.left),
@@ -481,7 +519,7 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/slabs/stock/sets', guard(async (req) => {
     await whoIs(req, 'stockCheck');
-    return { ok: true, sets: stockSets(slabs()) };
+    return { ok: true, sets: stockSets(slabs(), stockFrom()), ...stockCounts() };
   }));
 
   /** The slabs of one line of the table: which were scanned, which not. */
@@ -531,13 +569,14 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
       addRow(wb, TABS.stockChecks, {
         Check: s.id, Mode: rep.mode === 'set' ? 'By set' : 'Open', Set: setWords(rep.set), 'Started By': s.startedBy, 'Started At': new Date(s.startedAt),
         'Finished By': me.username, 'Finished At': now, 'Should Be': rep.totals.shouldBe, Matched: rep.totals.matched, Missing: rep.totals.missing,
-        Extra: rep.totals.extra, 'In Repolish': rep.totals.repolish, Scanners: s.stations.join(', ')
+        Extra: rep.totals.extra, 'In Repolish': rep.totals.repolish, Scanners: s.stations.join(', '),
+        'Stock From': rep.from ? new Date(rep.from) : '', 'Older Stock Found': rep.totals.older
       });
       const put = (result: string, rows: StockRow[]) => rows.forEach((r) => addRow(wb, TABS.stockResults, {
         Check: s.id, Result: result, 'Slab Number': r.slab, Design: r.design, Size: r.size, Thickness: r.thickness, Grade: r.grade,
         'Scanned At': r.at ? new Date(r.at) : '', Scanner: r.station, Note: r.why || (result === 'In repolish' ? (r.scanned ? 'scanned' : 'not scanned') : '')
       }));
-      put('Missing', rep.missing); put('Extra', rep.extra); put('In repolish', rep.repolish); put('Dispatched during check', rep.left); put('Matched', rep.matched);
+      put('Missing', rep.missing); put('Extra', rep.extra); put('In repolish', rep.repolish); put('Dispatched during check', rep.left); put('Older stock found', rep.older); put('Matched', rep.matched);
       logSession(s, me, 'Saved', rep.totals.matched + ' matched, ' + rep.totals.missing + ' missing, ' + rep.totals.extra + ' extra');
       sessions.close(s.id);
     });
@@ -557,7 +596,8 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
         if (!txt(r, 'Check')) continue;
         out.push({ id: txt(r, 'Check'), mode: txt(r, 'Mode'), set: txt(r, 'Set'), startedBy: txt(r, 'Started By'), startedAt: time(r, 'Started At'),
           finishedBy: txt(r, 'Finished By'), finishedAt: time(r, 'Finished At'), shouldBe: num(r, 'Should Be'), matched: num(r, 'Matched'),
-          missing: num(r, 'Missing'), extra: num(r, 'Extra'), repolish: num(r, 'In Repolish'), scanners: txt(r, 'Scanners') });
+          missing: num(r, 'Missing'), extra: num(r, 'Extra'), repolish: num(r, 'In Repolish'), scanners: txt(r, 'Scanners'),
+          fromDay: dayText(time(r, 'Stock From')), older: num(r, 'Older Stock Found') });
       }
     }
     return { ok: true, checks: out };
@@ -568,7 +608,7 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
     await whoIs(req, 'stockCheck');
     const id = String((req.params as any).id || '');
     const t = wb.rawTab(TABS.stockResults);
-    const lists: Record<string, any[]> = { Missing: [], Extra: [], 'In repolish': [], 'Dispatched during check': [], Matched: [] };
+    const lists: Record<string, any[]> = { Missing: [], Extra: [], 'In repolish': [], 'Dispatched during check': [], 'Older stock found': [], Matched: [] };
     const groups = new Map<string, { design: string; size: string; thickness: string; grade: string; shouldBe: number; scanned: number }>();
     if (t) {
       const c = (h: string) => findCol(t, [h]);
@@ -597,7 +637,7 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
       groups: Array.from(groups.values()).map((g) => ({ ...g, diff: g.scanned - g.shouldBe })),
       /* An open check can leave thousands missing: a screen gets the first few hundred, the tab has them all. */
       missing: cut(lists.Missing), extra: cut(lists.Extra), repolish: cut(lists['In repolish']), left: cut(lists['Dispatched during check']),
-      matched: cut(lists.Matched)
+      older: cut(lists['Older stock found']), matched: cut(lists.Matched)
     };
   }));
 }

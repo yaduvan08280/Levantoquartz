@@ -16,6 +16,7 @@
 
   function setLine(x) { return [x.design || '(no design)', x.size, x.thickness ? x.thickness + ' mm' : '', 'grade ' + (x.grade || '–')].filter(Boolean).join(' · '); }
   function diffCell(d) { return h('td.n.' + (d < 0 ? 'neg' : d > 0 ? 'pos' : 'zero'), d > 0 ? '+' + d : String(d)); }
+  function dayWords(day) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || ''); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; }
   function stat(cls, n, label) { return h('div.stat' + (cls ? '.' + cls : ''), [h('b', String(n)), h('span', label)]); }
 
   function groupTable(groups, onTap) {
@@ -58,7 +59,8 @@
     A.setTitle('Stock check', true);
     var open = h('div'), picker = h('div'), picked = [], mode = 'set', sets = [], sel = { design: '', size: '', thickness: '', grade: '' };
     var seg = h('div.seg'), setBox = h('div'), history = h('div'), go = h('button.btn.primary.big', { type: 'button', onclick: start }, 'Activate');
-    add(root, [open, h('div.card', [
+    var fromBox = h('div.card');
+    add(root, [open, fromBox, h('div.card', [
       h('h2', 'Start a stock check'),
       h('div.field', seg), setBox,
       h('div.field', [h('label.f', 'Scanners (one or more)'), picker]),
@@ -110,8 +112,31 @@
       api('/sessions', { json: body }).then(function (r) { location.hash = '#/stock/' + r.session.id; })
         .catch(function (e) { toast(e.message, 'bad'); go.disabled = false; });
     }
+    /* The stock start date: what counts as stock at all. */
+    function drawFrom(c) {
+      clear(fromBox);
+      var input = h('input.in', { type: 'date', value: c.fromDay || '', max: new Date().toISOString().slice(0, 10) });
+      var n = function (v) { return Number(v).toLocaleString('en-IN'); };
+      function save(day) {
+        api('/stock/settings', { json: { day: day } }).then(function (r) { toast(day ? 'Stock is now counted from ' + dayWords(day) + '.' : 'Start date removed.', 'good'); drawFrom(r); loadSets(); })
+          .catch(function (e) { toast(e.message, 'bad'); });
+      }
+      add(fromBox, [
+        h('h2', 'Stock counted from'),
+        h('p.muted.small', { style: 'margin-bottom:10px' }, 'A slab is expected in a stock check when it is graded, not dispatched, and its latest grading is on or after this date. Older slabs are never shown as missing; one that is scanned is listed as "older stock found".'),
+        c.from ? h('p.note.good', 'Counting from ' + dayWords(c.fromDay) + ': ' + n(c.expected) + ' slabs expected, ' + n(c.older) + ' older slabs left out.')
+          : h('p.note.warn', 'No start date: every slab ever graded and not dispatched is expected (' + n(c.expected) + ').'),
+        h('div.row', [h('div.grow', input),
+          h('button.btn.primary', { type: 'button', onclick: function () { if (!input.value) { toast('Choose a date.', 'bad'); return; } save(input.value); } }, 'Set date'),
+          c.from ? h('button.btn', { type: 'button', onclick: function () { save(''); } }, 'Remove') : null]),
+        h('p.muted.small', { style: 'margin-top:8px' }, 'A check already running keeps the date it started with.')
+      ]);
+    }
+    function loadSets() {
+      return api('/stock/sets').then(function (r) { sets = r.sets; drawSet(); drawFrom(r); }).catch(function (e) { clear(setBox); add(setBox, h('p.note.bad', e.message)); });
+    }
     drawSeg();
-    api('/stock/sets').then(function (r) { sets = r.sets; drawSet(); }).catch(function (e) { add(setBox, h('p.note.bad', e.message)); });
+    loadSets();
     api('/stock/history').then(function (r) {
       clear(history);
       if (!r.checks.length) { add(history, h('p.muted', 'No check has been finished yet.')); return; }
@@ -181,7 +206,8 @@
       clear(head);
       add(head, h('div.sess-head', [
         h('div', [h('div.ref', { style: 'font-family:inherit;font-size:18px' }, r.mode === 'set' ? s.setWords : 'Open check — everything in stock'),
-          h('div.muted.small', s.id + ' · ' + (s.stations.join(', ') || 'no scanner') + ' · started by ' + s.startedBy + ' at ' + A.when(s.startedAt))]),
+          h('div.muted.small', s.id + ' · ' + (s.stations.join(', ') || 'no scanner') + ' · started by ' + s.startedBy + ' at ' + A.when(s.startedAt) +
+            (r.fromDay ? ' · stock counted from ' + dayWords(r.fromDay) : ''))]),
         h('div.n', [String(s.count), h('small', 'SCANS')])
       ]));
       var off = s.stations.filter(function (n) { return !stations.some(function (x) { return x.name === n; }); });
@@ -205,6 +231,8 @@
       }
       clear(extra);
       if (r.extra.total) add(extra, h('div.card', [h('h2', 'Extra — scanned but not expected (' + r.extra.total + ')'), slabList(r.extra.rows, r.extra.total)]));
+      if (r.older && r.older.total) add(extra, h('div.card', [h('h2', 'Older stock found — graded before ' + dayWords(r.fromDay) + ' (' + r.older.total + ')'),
+        h('p.muted.small', { style: 'margin-bottom:6px' }, 'Really here, but from before the stock start date, so not part of "should be".'), slabList(r.older.rows, r.older.total)]));
       clear(repolish);
       if (r.repolish.total || r.left.total) {
         add(repolish, h('div.card', [h('h2', 'In repolish — not counted as missing (' + r.repolish.total + ')'), slabList(r.repolish.rows, r.repolish.total, { mark: true }),
@@ -275,7 +303,7 @@
       clear(root);
       add(root, [
         h('div.card', [h('div.sess-head', [h('div', [h('div.ref', { style: 'font-family:inherit;font-size:18px' }, meta.mode === 'Open' ? 'Open check — everything in stock' : (meta.set || id)),
-          h('div.muted.small', id + ' · finished ' + A.when(meta.finishedAt) + ' by ' + (meta.finishedBy || '') + ' · started ' + A.when(meta.startedAt) + ' by ' + (meta.startedBy || '') + (meta.scanners ? ' · ' + meta.scanners : ''))])])]),
+          h('div.muted.small', id + ' · finished ' + A.when(meta.finishedAt) + ' by ' + (meta.finishedBy || '') + ' · started ' + A.when(meta.startedAt) + ' by ' + (meta.startedBy || '') + (meta.scanners ? ' · ' + meta.scanners : '') + (meta.fromDay ? ' · stock counted from ' + dayWords(meta.fromDay) : ''))])])]),
         h('div.tiles', [stat('', meta.shouldBe || 0, 'SHOULD BE'), stat('ok', meta.matched || 0, 'MATCHED'), stat(r.missing.total ? 'miss' : 'ok', r.missing.total, 'MISSING'),
           stat(r.extra.total ? 'extra' : '', r.extra.total, 'EXTRA'), stat('', r.repolish.total, 'IN REPOLISH')]),
         h('div.card', [h('h2', 'By design, size, thickness and grade'), groupTable(r.groups)]),
@@ -283,6 +311,7 @@
         h('div.card', [h('h2', 'Extra (' + r.extra.total + ')'), slabList(r.extra.rows, r.extra.total, { none: 'No extras.' })]),
         h('div.card', [h('h2', 'In repolish (' + r.repolish.total + ')'), slabList(r.repolish.rows, r.repolish.total, { none: 'None.' }),
           r.left.total ? [h('h2', { style: 'margin-top:14px' }, 'Dispatched during the check (' + r.left.total + ')'), slabList(r.left.rows, r.left.total)] : null]),
+        r.older && r.older.total ? h('div.card', [h('h2', 'Older stock found (' + r.older.total + ')'), slabList(r.older.rows, r.older.total)]) : null,
         h('div.card', [h('h2', 'Matched (' + r.matched.total + ')'), slabList(r.matched.rows, r.matched.total, { none: 'None.' })]),
         h('p.muted.small', 'The full results are in the tabs "Stock Checks" and "Stock Check Results".')
       ]);

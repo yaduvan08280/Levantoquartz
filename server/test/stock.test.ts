@@ -28,7 +28,7 @@ test('open check: a table per design, size, thickness and grade - should be, sca
   const r = stockReport(ix, { mode: 'open' }, [scan('A26L16001'), scan('B26L16001'), scan('B26L16002')]);
   assert.deepEqual(r.groups.map((g) => [g.design, g.grade, g.shouldBe, g.scanned, g.diff]),
     [['LQ-214', 'A', 2, 1, -1], ['LQ-214', 'B', 1, 0, -1], ['LQ-265', 'A', 2, 2, 0]]);
-  assert.deepEqual(r.totals, { shouldBe: 5, matched: 3, missing: 2, extra: 0, repolish: 1, left: 0 });
+  assert.deepEqual(r.totals, { shouldBe: 5, matched: 3, missing: 2, extra: 0, repolish: 1, left: 0, older: 0 });
   assert.deepEqual(r.missing.map((x) => x.slab).sort(), ['A26L16002', 'A26L16005']);
 });
 
@@ -52,7 +52,7 @@ test('slabs in repolish are listed on their own - never missing, scanned or not'
 test('by set: only that set is expected; a slab from another set is an extra', () => {
   const ix = SlabIndex.build(tabs());
   const r = stockReport(ix, { mode: 'set', set: SET }, [scan('A26L16001'), scan('A26L16005'), scan('B26L16001')]);
-  assert.deepEqual(r.totals, { shouldBe: 2, matched: 1, missing: 1, extra: 2, repolish: 1, left: 0 });
+  assert.deepEqual(r.totals, { shouldBe: 2, matched: 1, missing: 1, extra: 2, repolish: 1, left: 0, older: 0 });
   assert.deepEqual(r.missing.map((x) => x.slab), ['A26L16002']);
   assert.match(r.extra.find((x) => x.slab === 'A26L16005')!.why, /Not in this set: LQ-214.*grade B/);
   assert.equal(r.groups.length, 1);
@@ -69,7 +69,7 @@ test('a slab dispatched during the check drops out of "should be"', () => {
   /* 001 was scanned first and then dispatched */
   t.dispatch!.rows.push([new Date(started + 900000), 'lucky', 'NEW1', 'A26L16001', 'A']);
   r = stockReport(SlabIndex.build(t), { mode: 'set', set: SET }, [scan('A26L16001', started)]);
-  assert.deepEqual(r.totals, { shouldBe: 0, matched: 0, missing: 0, extra: 0, repolish: 1, left: 1 });
+  assert.deepEqual(r.totals, { shouldBe: 0, matched: 0, missing: 0, extra: 0, repolish: 1, left: 1, older: 0 });
   assert.match(r.left[0].why, /Dispatched during the check \(NEW1\)/);
 });
 
@@ -111,8 +111,53 @@ test('a slab with no sticker: one of the set\'s leftover numbers is assigned, an
   const a = s.assign(id, 'a26l16002');
   assert.equal(a.via, 'assigned');
   const r = stockReport(SlabIndex.build(t), s.get(id)!.stock!, s.get(id)!.scans);
-  assert.deepEqual(r.totals, { shouldBe: 2, matched: 2, missing: 0, extra: 0, repolish: 1, left: 0 });
+  assert.deepEqual(r.totals, { shouldBe: 2, matched: 2, missing: 0, extra: 0, repolish: 1, left: 0, older: 0 });
   assert.equal(r.matched.find((x) => x.slab === 'A26L16002')!.why, 'Assigned in stock check');
   const open = s.start({ kind: 'stock', stations: ['Scanner 2'], by: 'sup', stock: { mode: 'open' } });
   assert.throws(() => s.assign(open.id, 'A26L16005'), Refusal, 'only in a check of one set');
+});
+
+/* ---- the stock start date ---- */
+/* gradings in helpers are on 2 Dec; one slab is graded again later, on 18 Dec */
+const laterTabs = () => {
+  const t = tabs();
+  t.qc!.rows.push(qcRow('A26L16009', 'A', 18));           // 009 was ungraded: now graded on the 18th
+  return t;
+};
+const FROM = at(10, 0).getTime();                          // stock counted from 10 Dec
+
+test('with a stock start date only slabs graded on or after it are expected', () => {
+  const ix = SlabIndex.build(laterTabs());
+  assert.equal(stockSets(ix).reduce((n, s) => n + s.count, 0), 6, 'no date: everything graded and not dispatched');
+  assert.deepEqual(stockSets(ix, FROM).map((s) => [s.design, s.grade, s.count]), [['LQ-214', 'A', 1]]);
+  const r = stockReport(ix, { mode: 'open', from: FROM }, []);
+  assert.deepEqual(r.totals, { shouldBe: 1, matched: 0, missing: 1, extra: 0, repolish: 1, left: 0, older: 0 });
+  assert.deepEqual(r.missing.map((x) => x.slab), ['A26L16009'], 'the old ones are not "missing"');
+});
+
+test('an older slab that is really there is listed as found - not extra, not expected', () => {
+  const ix = SlabIndex.build(laterTabs());
+  const r = stockReport(ix, { mode: 'open', from: FROM }, [scan('A26L16001'), scan('A26L16009'), scan('A26L16003')]);
+  assert.deepEqual(r.totals, { shouldBe: 1, matched: 1, missing: 0, extra: 1, repolish: 1, left: 0, older: 1 });
+  assert.deepEqual(r.older.map((x) => [x.slab, x.why]), [['A26L16001', 'Graded before the stock start date']]);
+  assert.equal(r.extra[0].slab, 'A26L16003', 'a dispatched slab is still an extra');
+});
+
+test('a slab graded again after repolish counts from that newer grading', () => {
+  const t = tabs();
+  t.repolishQc = plant({ repolishQc: [['A26L16004', at(15), 'qc1', 'Perfect', 'B', '', '', 1]] }).repolishQc;
+  const ix = SlabIndex.build(t);
+  assert.deepEqual(stockSets(ix, FROM).map((s) => [s.grade, s.count]), [['B', 1]]);
+});
+
+test('the date is fixed when a check starts; the station and assigning follow it', () => {
+  const t = laterTabs();
+  const s = new Sessions({ store: memory(), slabs: () => SlabIndex.build(t), now: () => at(20).getTime(), dispatchGrades: () => ['A', 'B', 'C'], epoch: () => 1 });
+  s.hello('Scanner 1', 'd1', 'op');
+  const { id } = s.start({ kind: 'stock', stations: ['Scanner 1'], by: 'sup', stock: { mode: 'set', set: SET, from: FROM } });
+  const old = s.scan('Scanner 1', 'd1', 'A26L16001');
+  assert.equal(old.colour, 'green'); assert.match(old.message, /Older stock/);
+  assert.equal(s.scan('Scanner 1', 'd1', 'A26L16009').message, 'OK');
+  assert.throws(() => s.assign(id, 'A26L16002'), /not one of this set/, 'an old number cannot be handed to an unlabelled slab');
+  assert.equal(s.get(id)!.stock!.from, FROM);
 });

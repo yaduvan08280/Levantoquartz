@@ -104,6 +104,22 @@ Find the test computer's address (`ipconfig`, e.g. 192.168.10.50), allow port
 - Telegram is on. No TEST COPY badge.
 - The dashboard reads grades from Q.C. Final only. A grade given at Repolish
   QC shows in stickers, scanning, dispatch and stock check, not in the dashboard.
-- "In stock" is every slab that was ever graded and never dispatched. If old
-  loads left before the Dispatch form existed, they count as stock and will
-  show as missing in the first stock check.
+
+## Stock start date
+
+Slabs were graded for months before dispatch was recorded in this app, so many
+that left long ago still read "graded, not dispatched". **Stock check → Stock
+counted from** sets a start date:
+
+- a slab is expected in a stock check only when its latest grading (Q.C. Final
+  or Repolish QC) is on or after that date;
+- older slabs are never shown as missing;
+- an older slab that is scanned is listed as "Older stock found" — on record,
+  but not part of "should be";
+- a check keeps the date it started with; the date and the number of older
+  slabs found are saved with each finished check (Stock Checks tab, last two
+  columns);
+- changing the date is recorded in the admin panel's change log.
+
+The date affects the stock check only. An older slab can still be labelled,
+dispatched and sent to repolish like any other.
