@@ -1979,14 +1979,14 @@ function custModal(id, opt) {
     '<label class="fld"><span>Address</span><input class="inp" name="address" value="' + esc(c.address || '') + '"></label>' +
     '<div class="fld wide" id="dupBox"></div>' +
     '<div class="fsec" id="cfT">Details</div><div class="fld wide" id="cfBox"></div>' +
-    '<div class="fsec">Location on map ' + (boss ? '<span style="text-transform:none;font-weight:500">(optional for you)</span>' : '<i>*</i>') + '</div><div class="fld wide">' +
+    '<div class="fsec" id="pinSec">Location on map ' + (boss ? '<span style="text-transform:none;font-weight:500">(optional for you)</span>' : '<i>*</i>') + '</div><div class="fld wide" id="pinFld">' +
     (pinLocked ? '<span class="hint">The pin is locked after the first visit. Ask a manager if it is wrong.</span>' :
       '<div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-amber btn-sm" data-act="pinGps">📍 I’m at the customer — use my location</button>' +
       '<input class="inp" id="pinPaste" placeholder="…or paste coordinates / a Google Maps link" style="flex:1;min-width:200px"></div>' +
       '<span class="hint">Or tap the map / drag the pin to the customer. Every visit is checked against this pin.</span>') +
     '<div class="map pinmap" id="pinMap"></div><div class="hint" id="pinTxt"></div></div>' +
     '<div class="fsec">Plan</div>' +
-    (isNew ? '<label class="fld"><span>First visit date <i>*</i></span><input class="inp" type="date" name="nextFollow" min="' + toInput(Date.now()) + '" value="' + (back ? toInput(Date.now()) : '') + '"><span class="hint">Fixed once saved — moving it later needs a reason.</span></label>' :
+    (isNew ? '<label class="fld"><span>First visit date <i id="nfReq">*</i></span><input class="inp" type="date" name="nextFollow" min="' + toInput(Date.now()) + '" value="' + (back ? toInput(Date.now()) : '') + '"><span class="hint">Fixed once saved — moving it later needs a reason.</span></label>' :
       '<div class="fld"><span>Next visit</span><div class="inp" style="background:var(--surface2)">' + (c.nextFollow ? fmtDay(c.nextFollow) + ' ' + new Date(c.nextFollow).getFullYear() : 'Not planned') + '</div><span class="hint">Change it with Reschedule on the customer page.</span></div>') +
     '<label class="fld"><span>Potential</span><select class="inp" name="potential">' + opts(DEF.potential, c.potential || '', '—') + '</select></label>' +
     '<label class="fld"><span>Interest</span><select class="inp" name="interest">' + opts(DEF.interest, c.interest || '', '—') + '</select></label>' +
@@ -1996,12 +1996,21 @@ function custModal(id, opt) {
     '</div><div class="modal-foot"><button type="button" class="btn btn-ghost" data-act="cCancel">' + (back ? '← Back to visit' : 'Cancel') + '</button><button class="btn btn-dark">' + (isNew ? 'Save customer' : 'Save') + '</button></div></form>', 'xl', true);
   paintCatFields(c.fields); paintPinTxt(); initPinMap();
 }
+/** Consumer: no map pin, and the first visit date is optional. */
+function paintConsumer() {
+  const F = S.form; if (!F || F.kind !== 'cust') return;
+  const on = F.cat === DEF.consumerCat, sec = $('#pinSec'), fld = $('#pinFld'), req = $('#nfReq');
+  if (sec && !F.id) sec.hidden = fld.hidden = on;
+  if (req) req.hidden = on;
+  if (!on && F.map) setTimeout(() => { if (F.map) F.map.invalidateSize(); }, 50);
+}
 function paintCatFields(vals) {
   const F = S.form, box = $('#cfBox'), t = $('#cfT'); if (!F || !box) return;
   const html = F.cat ? catFieldsHtml(F.cat, vals) : '';
   box.innerHTML = html ? '<div class="form-grid">' + html + '</div>' : F.cat ? '' : '<span class="hint">Pick the category above — its questions appear here.</span>';
   t.textContent = F.cat ? F.cat + ' details' : 'Details';
   box.hidden = t.hidden = !!F.cat && !html;
+  paintConsumer();
 }
 function guessCenter() {
   const pts = Array.from(S.C.values()).filter(c => !isEmpty(c.lat));
@@ -2528,14 +2537,15 @@ const FORMS = {
     d.fields = readCatFields(f, d.type);
     const miss = missingReq(d.type, d.fields);
     if (miss) return bad($('[name="cf_' + ((S.forms[d.type] || []).find(x => x.l === miss) || {}).k + '"]', f), 'Fill “' + miss + '”');
-    if (F.pin) { d.lat = F.pin.lat; d.lng = F.pin.lng; d.locSrc = F.pin.src; } else if (!d.id && !isBoss()) return bad($('#pinMap'), 'Mark the customer on the map');
-    if (!d.id) { if (!E.nextFollow.value) return bad(E.nextFollow, 'Pick the first visit date'); d.nextFollow = dayStart(E.nextFollow.value); }
+    const consumer = d.type === DEF.consumerCat;
+    if (F.pin && !(consumer && !d.id)) { d.lat = F.pin.lat; d.lng = F.pin.lng; d.locSrc = F.pin.src; } else if (!d.id && !isBoss() && !consumer) return bad($('#pinMap'), 'Mark the customer on the map');
+    if (!d.id) { if (E.nextFollow.value) d.nextFollow = dayStart(E.nextFollow.value); else if (!consumer) return bad(E.nextFollow, 'Pick the first visit date'); }
     if (E.priorityManual) { d.priorityManual = E.priorityManual.value; d.ownerId = E.ownerId.value; }
     d.force = !!F.force;
     const r = await run(f.querySelector('.btn-dark'), () => api('saveCustomer', S.token, d));
     if (!r || S.form !== F) return;
     if (r.confirm) { F.force = true; $('#dupBox').innerHTML = '<div class="dupwarn">' + esc(r.confirm) + ' <b>Tap Save again to confirm.</b></div>'; $('#dupBox').scrollIntoView({ block: 'center' }); return; }
-    putC(r.cust); persist(); toast(d.id ? 'Customer saved ✓' : 'Customer added ✓ First visit ' + fmtDay(r.cust.nextFollow), 'ok');
+    putC(r.cust); persist(); toast(d.id ? 'Customer saved ✓' : 'Customer added ✓' + (r.cust.nextFollow ? ' First visit ' + fmtDay(r.cust.nextFollow) : ''), 'ok');
     const back = F.back; dropFormMap();
     if (back) visitModal(r.cust.id, back);
     else { closeModal(true); if (!d.id) openDrawer('cust', r.cust.id); }

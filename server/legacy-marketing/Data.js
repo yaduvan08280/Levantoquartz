@@ -283,6 +283,10 @@ function getLists_() {
   var l = loadCfg_().lists || {}, out = {};
   Object.keys(DEF.defaults.lists).forEach(function (k) { out[k] = Array.isArray(l[k]) ? l[k] : DEF.defaults.lists[k]; });
   if (out.thickness.join() === '12 mm,15 mm,16 mm,18 mm,20 mm,30 mm') out.thickness = DEF.defaults.lists.thickness; // the first default list, saved before it was cut to 20 / 30 mm
+  if (out.categories.indexOf(DEF.consumerCat) < 0) { // built-in: kept even when admin saved a list without it
+    var cats = out.categories.slice(), oi = cats.indexOf('Other');
+    cats.splice(oi < 0 ? cats.length : oi, 0, DEF.consumerCat); out.categories = cats;
+  }
   return out;
 }
 /** Extra questions per category (Admin ▸ Customer forms). */
