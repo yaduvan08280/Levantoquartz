@@ -6,8 +6,9 @@
  * has signed in to one of them is the same person in the others, so a page
  * that finds itself signed out asks here to be signed in from a sign-in the
  * browser already holds. Every rule still applies: the dashboard stays
- * admins-and-supervisors only, the admin panel admins only, and the forms app
- * shows each person their own forms.
+ * admins-and-supervisors only, the admin panel admins only (a supervisor is
+ * let in to its Masters page and nothing else), and the forms app shows each
+ * person their own forms.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -135,7 +136,8 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', chip: 'DB', ic: '▦' },
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Field sales: visits, customers, orders', chip: 'MK', ic: '◈' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', chip: 'CT', ic: '▤' },
-    admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', chip: 'AD', ic: '⚙' }
+    admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', chip: 'AD', ic: '⚙' },
+    masters: { url: '/admin/#/masters', label: 'Masters', hint: 'The dropdown lists of the forms', chip: 'MS', ic: '☰' }
   };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   function creds() {
@@ -310,6 +312,8 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       if (m && m.active && m.linked) apps.push(side.key);
     }
     if (u.role === 'admin') apps.push('admin');
+    /* A supervisor gets the admin panel's Masters page, under its own name. */
+    else if (u.role === 'supervisor') apps.push('masters');
     return { ok: true, role: u.role, apps };
   });
 
@@ -356,7 +360,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
         if (t) { store[TOKEN_KEY[side.key]] = t; apps.push(side.key); }
       }
       await commit(() => undefined);                  // a secret drawn just now is kept
-      if (u.role === 'admin' && token) { store['levanto.admin.token'] = token; apps.push('admin'); }
+      if ((u.role === 'admin' || u.role === 'supervisor') && token) { store['levanto.admin.token'] = token; apps.push(u.role === 'admin' ? 'admin' : 'masters'); }
     }
 
     /* An account of its own in one of the other apps, with its own password. */
@@ -375,7 +379,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(401).send({ ok: false, error: known ? 'Your account has no app assigned yet. Ask your administrator.' : 'Wrong username or password.' });
     }
     attempt.succeeded();
-    const order = ['forms', 'dash', 'mkt', 'trk', 'admin'];
+    const order = ['forms', 'dash', 'mkt', 'trk', 'admin', 'masters'];
     return { ok: true, name, apps: order.filter((a) => apps.indexOf(a) !== -1), store };
   });
 
@@ -403,7 +407,8 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       return value ? { ok: true, value } : { ok: false };
     }
 
-    if (b.want === 'admin' && u.role !== 'admin') return { ok: false };
+    /* The admin panel's sign-in: admins, and supervisors for its Masters page (admin.ts decides what each may do). */
+    if (b.want === 'admin' && u.role !== 'admin' && u.role !== 'supervisor') return { ok: false };
     if (token) return { ok: true, value: token };
 
     /* Came in on a dashboard key: open a forms session for the same person. */

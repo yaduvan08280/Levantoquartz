@@ -9,7 +9,7 @@ panel for users and data.
 | `/` | The forms app operators use. The same page as before. |
 | `/dashboard` | The production dashboard (Overview, Live, Quality, Costing, Reports…). The same page as before; admins and supervisors sign in. |
 | `/marketing` | Domestic Marketing: field sales (visits, customers, orders). The same app as before, with its own user accounts. |
-| `/admin/` | Admin panel: users, raw data, change log, import and backup. Admin accounts only. |
+| `/admin/` | Admin panel: users, masters (the forms' dropdown lists), raw data, change log, import and backup. Admin accounts only — except Masters, which supervisors can open too. |
 | `/sheets/` | Mono Sheets on the live data (also shown inside the admin panel under Raw data). Super admins only. |
 
 ## How it is put together
@@ -27,6 +27,7 @@ server/
                  computed.ts reproduces the columns the spreadsheet filled with formulas.
   src/gas/       The platform the logic expects (sheet, cache, settings, files, HTTP, jobs).
   src/routes/    forms.ts and dashboard.ts serve the two pages and their calls; admin.ts is the admin panel's API.
+  src/masters.ts The forms' dropdown lists as changed from the admin panel (see "Masters" below).
   src/importer/  Reads a Google Sheets .xlsx export.
   migrations/    Database schema.
   monosheets/    Mono Sheets, copied unchanged from the monosheets project (its public/ folder).
@@ -63,11 +64,38 @@ password. Users can no longer be created from inside the Marketing app.
 
 ## Admins and super admins
 
-An **admin** manages users and reads the change log. A **super admin** is an admin
+An **admin** manages users and the masters, and reads the change log. A **super admin** is an admin
 who can also open Raw data (Mono Sheets), import a workbook, download a backup and
 reload from the database. The username in `SUPER_ADMINS` (default `admin`) is always
 one; a super admin can tick "Super admin" on other admins under Users. An admin
 cannot change, reset the password of, or delete a super admin.
+
+## Masters: the forms' dropdown lists
+
+The admin panel's Masters page lists every dropdown the forms offer, grouped by
+the form it shows in; a list several forms share (grit and filler supplier
+codes, design names, slab sizes…) is listed once, with every form and field it
+reaches. **Admins add and remove options. Supervisors can open this one page
+and only add** — they cannot remove an option, not even one they added.
+
+The lists themselves are written into the logic (`server/legacy/FormsSchema.gs`)
+and that file is not changed. What is added or removed is kept in two tabs of
+New Base and laid over the lists each time the logic runs (`server/src/masters.ts`),
+so the dropdown, the check on submit and a list that follows another answer all
+agree:
+
+- **App Lists** — additions (`List | Value | Added By | Added At`). The same tab
+  the "+ Design name" / "+ Size" buttons on the Container form have always written.
+- **App Lists Removed** — the forms' own entries that were taken out. Deleting a
+  row there (or "Put back" on the page) restores the entry in its old place.
+
+A few lists are shown as *Fixed* because the form's own logic works by their
+choices (Batching's Line A/B, Bag material, the shift names…), and an option
+another question opens on ("Other" for the container client) cannot be removed.
+Batching's design codes live in column E of the "unique codes" tab and are
+edited there by the page. Slab, bundle and bag pick-lists fill themselves from
+the entries and are only listed for reference. Removing an option never changes
+entries already saved with it. Every change is in the change log.
 
 ## Raw data: Mono Sheets and the database
 

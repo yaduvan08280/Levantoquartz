@@ -17,7 +17,7 @@ interface Draft {
 
 const ROLE_HELP: Record<string, string> = {
   admin: 'Every form, the Feedback page, the dashboard and this admin panel',
-  supervisor: 'Their forms, the dashboard, and grade alerts in the app and on Telegram',
+  supervisor: 'Their forms, the dashboard, grade alerts in the app and on Telegram, and adding options to the dropdown lists (Masters)',
   operator: 'Their own forms only'
 };
 const MKT_HELP: Record<string, string> = {
