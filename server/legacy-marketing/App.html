@@ -123,7 +123,7 @@ function persist() {
   _pt = setTimeout(() => {
     const cut = sod(Date.now()) - DEF.visitDays * DAY;
     LS.set('dm_snap', {
-      me: S.me, users: S.users, lists: S.lists, settings: S.settings, forms: S.forms, callForms: S.callForms, url: S.url, since: S.since, vFrom: Math.max(S.vFrom, cut),
+      build: BUILD, me: S.me, users: S.users, lists: S.lists, settings: S.settings, forms: S.forms, callForms: S.callForms, url: S.url, since: S.since, vFrom: Math.max(S.vFrom, cut),
       cust: both('C').map(strip), visits: both('V').filter(v => v.at >= cut).map(strip),
       orders: Array.from(S.O.values()).map(strip), prod: both('P').map(strip), calls: both('L').filter(l => l.at >= cut).map(strip)
     });
@@ -326,7 +326,9 @@ function start() {
     S.since = snap.since || 0;
     showApp(); render();
   }
-  api('boot', S.token, snap && snap.me ? S.since : 0).then(p => {
+  // A copy saved by an older version of the app may lack new lists / defaults the server now sends
+  // (they do not count as a data change), so after an update ask for everything once.
+  api('boot', S.token, snap && snap.me && snap.build === BUILD ? S.since : 0).then(p => {
     ingest(p); showApp(); render(); postBoot();
   }).catch(e => { if (S.token) { toast(e.message, 'err'); if (!S.me) showLogin(); } });
 }
