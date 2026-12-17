@@ -14,7 +14,9 @@
   'use strict';
   var A = window.SlabApp, h = A.h, add = A.add, clear = A.clear, api = A.api, toast = A.toast;
 
-  function setLine(x) { return [x.design || '(no design)', x.size, x.thickness ? x.thickness + ' mm' : '', 'grade ' + (x.grade || '–')].filter(Boolean).join(' · '); }
+  /** "CALACATTA LAZA GOLD" for LQ-265; '' when the code has no agreed name. */
+  function designName(code) { return (A.S.me && A.S.me.designNames && A.S.me.designNames[code]) || ''; }
+  function setLine(x) { return [(x.design || '(no design)') + (designName(x.design) ? ' ' + designName(x.design) : ''), x.size, x.thickness ? x.thickness + ' mm' : '', 'grade ' + (x.grade || '–')].filter(Boolean).join(' · '); }
   function diffCell(d) { return h('td.n.' + (d < 0 ? 'neg' : d > 0 ? 'pos' : 'zero'), d > 0 ? '+' + d : String(d)); }
   function dayWords(day) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || ''); return m ? m[3] + '/' + m[2] + '/' + m[1] : ''; }
   function stat(cls, n, label) { return h('div.stat' + (cls ? '.' + cls : ''), [h('b', String(n)), h('span', label)]); }
@@ -23,14 +25,14 @@
     if (!groups.length) return h('div.empty', 'No stock recorded.');
     var sum = groups.reduce(function (a, g) { a.s += g.shouldBe; a.c += g.scanned; return a; }, { s: 0, c: 0 });
     return h('div.scrollx', h('table.t', [
-      h('thead', h('tr', [h('th', 'Design'), h('th', 'Size'), h('th.n', 'Thick.'), h('th', 'Grade'), h('th.n', 'Should be'), h('th.n', 'Scanned'), h('th.n', 'Difference')])),
+      h('thead', h('tr', [h('th', 'Design'), h('th', 'Design name'), h('th', 'Size'), h('th.n', 'Thick.'), h('th', 'Grade'), h('th.n', 'Should be'), h('th.n', 'Scanned'), h('th.n', 'Difference')])),
       h('tbody', groups.map(function (g) {
         return h('tr' + (onTap ? '.tap' : ''), { onclick: onTap ? function () { onTap(g); } : null }, [
-          h('td', h('b', g.design || '(none)')), h('td', g.size), h('td.n', g.thickness), h('td', h('b', g.grade)),
+          h('td', h('b', g.design || '(none)')), h('td', designName(g.design) || '—'), h('td', g.size), h('td.n', g.thickness), h('td', h('b', g.grade)),
           h('td.n', String(g.shouldBe)), h('td.n', String(g.scanned)), diffCell(g.diff)
         ]);
       })),
-      h('tfoot', h('tr', [h('td', { colspan: '4' }, h('b', 'Total')), h('td.n', h('b', String(sum.s))), h('td.n', h('b', String(sum.c))), diffCell(sum.c - sum.s)]))
+      h('tfoot', h('tr', [h('td', { colspan: '5' }, h('b', 'Total')), h('td.n', h('b', String(sum.s))), h('td.n', h('b', String(sum.c))), diffCell(sum.c - sum.s)]))
     ]));
   }
 
@@ -89,7 +91,9 @@
         var options = uniq(pool.map(function (s) { return s[st[0]]; }));
         if (options.indexOf(sel[st[0]]) === -1) sel[st[0]] = options.length === 1 ? options[0] : '';
         var el = h('select.in', { onchange: function () { sel[st[0]] = el.value; drawSet(); } },
-          [h('option', { value: '' }, 'Choose…')].concat(options.map(function (o) { return h('option', { value: o, selected: o === sel[st[0]] }, o || '(none)'); })));
+          [h('option', { value: '' }, 'Choose…')].concat(options.map(function (o) {
+            return h('option', { value: o, selected: o === sel[st[0]] }, (o || '(none)') + (st[0] === 'design' && designName(o) ? ' — ' + designName(o) : ''));
+          })));
         el.value = sel[st[0]];
         add(row, h('div.field', [h('label.f', st[1]), el]));
         if (sel[st[0]] !== '' || options.length === 1) pool = pool.filter(function (s) { return s[st[0]] === sel[st[0]]; });

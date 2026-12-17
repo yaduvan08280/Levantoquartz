@@ -106,6 +106,8 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
       ok: true, user: { username: me.username, display: me.display, role: me.role }, keys: me.keys,
       screens: SLAB_KEYS.filter((k) => me.keys.indexOf(k.key) !== -1).map((k) => ({ key: k.key, title: k.title, hint: k.hint })),
       grades: { qc: qcGrades(), dispatch: dispatchGrades() }, defects: qcDefects(),
+      /* Design code -> design name, from the forms' own pairing (a code with no agreed name has none). */
+      designNames: (rt.global('FOPT') || {}).DESIGN_CODE_TO_NAME || {},
       /* Shown on the page so a test copy is never mistaken for the real one. */
       testCopy: !config.telegram
     };
