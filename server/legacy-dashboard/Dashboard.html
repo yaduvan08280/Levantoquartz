@@ -983,10 +983,10 @@ th.sortable:hover{color:var(--ink);background:var(--amber-wash)}
         <div><span id="sideUserName"></span><small id="sideUserRole"></small></div>
         <button id="logoutBtn" title="Sign out of the dashboard">Log out</button>
       </div>
-      <!-- Data source settings stay wired up (the sheet URL is stored and reused
-           automatically) but the button is kept out of the sidebar. -->
+      <!-- Data source settings and the live/sample status stay wired up (the sheet
+           URL is stored and reused automatically) but are kept out of the sidebar. -->
       <button class="nav-item" id="openSettings" hidden style="display:none"><span class="ic">⚙</span> Data source</button>
-      <div class="src-pill"><span class="src-dot" id="srcDot"></span> <span id="srcLabel">Sample data</span></div>
+      <div class="src-pill" hidden style="display:none"><span class="src-dot" id="srcDot"></span> <span id="srcLabel">Sample data</span></div>
     </div>
   </aside>
   <div class="side-scrim" id="sideScrim"></div>
