@@ -17,6 +17,7 @@ Nobody sees any of it until an administrator ticks it for them:
 | --- | --- | --- |
 | Print Stickers | Print Stickers screen, the print offer after a Q.C. entry, the label test page, assigning a number in a stock check | |
 | Scanner station | Scanner mode on a phone or handheld | |
+| Reservations | Reserve slab numbers or quantities for a container or an order | |
 | Dispatch by scanning | Start, watch and finish dispatch sessions | role supervisor or admin |
 | Repolish In | Send slabs to repolish | role supervisor or admin |
 | Repolish QC | Grade slabs again after repolish (prints their new labels) | |
@@ -32,6 +33,7 @@ New tabs, made the first time they are needed:
 | Scan Sessions | session, saved or cancelled |
 | Repolish In | slab sent to repolish |
 | Repolish QC Form | grading after repolish (Q.C. Final's fields + Round) |
+| Reservations | reservation that was loaded or cancelled |
 | Stock Checks | finished check, with its date and totals |
 | Stock Check Results | slab in a finished check: Matched, Missing, Extra, In repolish, Dispatched during check |
 
@@ -123,3 +125,29 @@ counted from** sets a start date:
 
 The date affects the stock check only. An older slab can still be labelled,
 dispatched and sent to repolish like any other.
+
+## Reservations
+
+**Reservations** (its own tick) lets the office decide, before loading, what a
+container number or a domestic order ID takes:
+
+- **exact slab numbers**, and/or
+- **quantities by type**: so many slabs of a design, size, thickness and grade.
+
+When a dispatch session is started for that container or order, the
+reservation is the rule:
+
+- a slab that is not reserved is refused (red), and the scanner shows what to
+  scan instead: the slab numbers still wanted and what is left of each type;
+- one more than a reserved quantity is refused ("Enough already");
+- the supervisor cannot add anything else or change a grade. They can still
+  remove a wrong scan, cancel the session, or press Done;
+- a slab reserved by number is refused in every other load and cannot be sent
+  to repolish;
+- a load saved short closes the reservation as "Loaded 3 of 20". To load the
+  rest later, make a new reservation.
+
+A container or order with no reservation loads freely, as before. A
+reservation cannot be changed once made (cancel it and make a new one) and
+cannot be cancelled while its load is being scanned. The manual Dispatch form
+does not know about reservations.

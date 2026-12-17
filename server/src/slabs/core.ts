@@ -22,6 +22,17 @@ export function qcDefects(): string[] { return ((rt.global('FOPT') || {}).QC_DEF
 
 /* ------------------------------------------------------------ sessions -- */
 import { Sessions } from './sessions.js';
+import type { Reservation } from './reserve.js';
+
+const R_SCOPE = 'slabreserve';
+/** Open reservations, oldest first (settings store, so they are in the full backup). */
+export function reservations(): Reservation[] {
+  const all = wb.kvAll(R_SCOPE), out: Reservation[] = [];
+  for (const k of Object.keys(all)) { try { const r = JSON.parse(all[k]) as Reservation; if (r && r.id) out.push(r); } catch { /* unreadable: ignored */ } }
+  return out.sort((a, b) => a.at - b.at);
+}
+export function saveReservation(r: Reservation): void { wb.kvSet(R_SCOPE, r.id, JSON.stringify(r)); }
+export function dropReservation(id: string): void { wb.kvDelete(R_SCOPE, id); }
 
 /** The one set of scanner stations and open sessions, kept in the settings store. */
 export const sessions = new Sessions({
@@ -35,7 +46,8 @@ export const sessions = new Sessions({
   now: () => Date.now(),
   dispatchGrades,
   /* A restore or a reload replaces the store: what is held in memory is read again. */
-  epoch: () => wb.loadedAt
+  epoch: () => wb.loadedAt,
+  reservations
 });
 
 /* ------------------------------------------------- what the forms see -- */

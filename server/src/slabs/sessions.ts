@@ -17,6 +17,7 @@
 import { SlabIndex, statusOf, slabKey, type SlabInfo } from './model.js';
 import { inSet, current, type StockSetup } from './stock.js';
 export type { StockSetup } from './stock.js';
+import { check as reserveCheck, holder, sameRef, type Reservation } from './reserve.js';
 
 export type Kind = 'dispatch' | 'repolish' | 'stock';
 export type Via = 'scanner' | 'camera' | 'list' | 'typed' | 'assigned';
@@ -47,8 +48,10 @@ export interface Session {
 /** What a station is told about a scan. `colour` drives the screen and the beep. */
 export interface ScanReply {
   colour: 'green' | 'red' | 'idle';
-  code: 'ok' | 'waiting' | 'empty' | 'twice' | 'elsewhere' | 'unknown' | 'dispatched' | 'repolish' | 'ungraded' | 'extra';
+  code: 'ok' | 'waiting' | 'empty' | 'twice' | 'elsewhere' | 'unknown' | 'dispatched' | 'repolish' | 'ungraded' | 'extra' | 'reserved' | 'notreserved' | 'full';
   message: string;
+  /** What to scan instead, when a reservation refused this one. */
+  hint?: string;
   slab: string;
   grade?: string; design?: string; size?: string; thickness?: string;
   count?: number;
@@ -68,6 +71,8 @@ export interface Deps {
   dispatchGrades: () => string[];
   /** Changes whenever the store was replaced underneath (a restore, a reload). */
   epoch: () => number;
+  /** Open reservations (reserve.ts). Absent = none. */
+  reservations?: () => Reservation[];
 }
 
 interface Station { name: string; device: string; user: string; seen: number }
@@ -270,7 +275,13 @@ export class Sessions {
    * Why this slab cannot go into this session, or null if it can.
    * The same check serves a scan and a pick from a list.
    */
-  private refuse(s: Session, slab: string, info: SlabInfo | null): { code: ScanReply['code']; message: string } | null {
+  /** The reservation that governs this dispatch session, if its container or order has one. */
+  reservationOf(s: Session): Reservation | null {
+    if (s.kind !== 'dispatch' || !this.d.reservations) return null;
+    return this.d.reservations().find((r) => sameRef(r, s)) || null;
+  }
+
+  private refuse(s: Session, slab: string, info: SlabInfo | null): { code: ScanReply['code']; message: string; hint?: string } | null {
     if (s.scans.some((x) => x.slab === slab)) return { code: 'twice', message: 'Already scanned in this session' };
     if (s.kind === 'stock') return null;             // a stock check takes anything and says what it is
     const other = this.elsewhere(s, slab);
@@ -280,6 +291,15 @@ export class Sessions {
     if (st === 'dispatched') return { code: 'dispatched', message: 'Already dispatched' + (info!.dispatched!.ref ? ' in ' + info!.dispatched!.ref : '') };
     if (st === 'repolish') return { code: 'repolish', message: 'In repolish' };
     if (st === 'ungraded') return { code: 'ungraded', message: 'Not graded' };
+    /* Reservations. A slab reserved by number belongs to that load alone. */
+    const all = this.d.reservations ? this.d.reservations() : [];
+    const held = holder(all, slab);
+    const mine = this.reservationOf(s);
+    if (held && (!mine || held.id !== mine.id)) return { code: 'reserved', message: 'Reserved for ' + held.ref };
+    if (mine) {
+      const no = reserveCheck(mine, info!, s.scans);
+      if (no) return no;
+    }
     return null;
   }
 
@@ -308,7 +328,7 @@ export class Sessions {
     const info = this.d.slabs().get(slab);
     const no = this.refuse(s, slab, info);
     const facts = this.facts(info);
-    if (no) return { colour: 'red', code: no.code, message: no.message, slab, grade: info ? info.grade : '', ...facts };
+    if (no) return { colour: 'red', code: no.code, message: no.message, hint: no.hint, slab, grade: info ? info.grade : '', ...facts };
     const was = info ? info.grade : '';
     const scan: Scan = { slab, at: this.d.now(), station, via, grade: was, wasGrade: was, ...facts };
     let message = 'OK';
@@ -384,6 +404,7 @@ export class Sessions {
     const scan = s.scans.find((x) => x.slab === slab);
     if (!scan) throw new Refusal(slab + ' is not in this session.');
     if (this.d.dispatchGrades().indexOf(grade) === -1) throw new Refusal('"' + grade + '" is not a grade a slab can be dispatched with.');
+    if (this.reservationOf(s)) throw new Refusal('This load is reserved. Its grades are fixed by the reservation and cannot be changed here.');
     scan.grade = grade;
     this.saveScan(s, scan);
     this.changed();

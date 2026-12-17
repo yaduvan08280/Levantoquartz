@@ -260,6 +260,7 @@
         clear(job);
         if (session) {
           add(job, [h('b', session.kindWord), session.ref ? ' · ' + session.ref : '', ' · started by ' + session.startedBy]);
+          if (session.reserved) add(job, h('div', { style: 'margin-top:6px;color:#F2C14E' }, 'Reserved load: ' + session.reserved.done + ' of ' + session.reserved.total + '. ' + session.reserved.hint + '.'));
           if (!was) { beep(true); toast(session.kindWord + ' session started' + (session.ref ? ' for ' + session.ref : '') + '.', 'good'); }
         } else if (was) { toast('The session was closed. Waiting for supervisor.'); }
         clear(lastList);
@@ -278,7 +279,7 @@
           clearTimeout(resetT);
           if (r.code === 'waiting') { show('', 'Waiting for supervisor', r.slab, 'That scan was not counted.'); beep(false); }
           else if (r.colour === 'green') { show('green', r.slab, (r.grade ? 'Grade ' + r.grade : ''), [r.design, r.size].filter(Boolean).join(' · ') + (r.message !== 'OK' ? ' — ' + r.message.replace(/^OK — /, '') : '')); beep(true); }
-          else { show('red', r.message, r.slab, 'Not added.'); beep(false); }
+          else { show('red', r.message, r.slab, r.hint ? r.hint + '.' : 'Not added.'); beep(false); }
           state({ session: d.session });
           resetT = setTimeout(function () { resetT = 0; idle(); }, r.colour === 'green' ? 2200 : 4500);
           return r;
@@ -411,12 +412,13 @@
     }
     drawSeg();
     var go = h('button.btn.primary.big', { type: 'button', onclick: start }, 'Activate');
+    var resBox = h('div');
     var extra = A.sessionStartExtra && A.sessionStartExtra[kind] ? A.sessionStartExtra[kind]() : null;
     add(root, [
       open,
       h('div.card', [
         h('h2', kind === 'dispatch' ? 'Start a dispatch session' : 'Start a ' + K.one + ' session'),
-        kind === 'dispatch' ? [h('div.field', seg), h('div.field', [refLabel, ref])] : null,
+        kind === 'dispatch' ? [resBox, h('div.field', seg), h('div.field', [refLabel, ref])] : null,
         extra ? extra.el : null,
         h('div.field', [h('label.f', kind === 'repolish' ? 'Scanner (leave empty to pick slabs from a list only)' : 'Scanner'), picker]),
         go
@@ -431,7 +433,20 @@
         .catch(function (e) { toast(e.message, 'bad'); go.disabled = false; });
     }
 
+    function loadReservations() {
+      if (kind !== 'dispatch') return;
+      api('/reservations').then(function (r) {
+        clear(resBox);
+        var free = r.reservations.filter(function (x) { return !x.loading; });
+        if (!free.length) return;
+        add(resBox, h('div.field', [h('label.f', 'Reserved loads — tap one to load it'), h('div.chips', free.map(function (x) {
+          return h('button.chip', { type: 'button', onclick: function () { refType = x.refType; ref.value = x.ref; drawSeg(); } }, x.ref + ' (' + x.total + ')');
+        }))]));
+      }).catch(function () {});
+    }
+    loadReservations();
     var w = watch('/sessions?kind=' + kind, function (d) {
+      loadReservations();
       clear(open);
       if (d.sessions.length) {
         add(open, h('div.card', [h('h2', 'Open sessions'), h('ul.list', d.sessions.map(function (s) {
@@ -492,6 +507,18 @@
       ]));
       var off = s.stations.filter(function (n) { return !lastStations.some(function (x) { return x.name === n; }); });
       clear(blockers);
+      if (s.reserved) {
+        var rv = s.reserved, left = rv.exact.filter(function (e) { return !e.done; });
+        add(blockers, h('div.card', [
+          h('h2', 'Reserved load: ' + rv.done + ' of ' + rv.total),
+          h('p.muted.small', { style: 'margin-bottom:8px' }, 'Reserved by ' + rv.by + '. Only what is reserved can be scanned in, and grades cannot be changed.'),
+          rv.lines.length ? h('ul.list', rv.lines.map(function (l) {
+            return h('li', [h('span.mark.' + (l.done >= l.qty ? 'yes' : 'no'), l.done >= l.qty ? '✓' : '—'), h('span.grow', l.words), h('b', Math.min(l.done, l.qty) + ' / ' + l.qty)]);
+          })) : null,
+          rv.exact.length ? h('p', { style: 'margin-top:8px' }, [h('b', left.length ? 'Still to scan (' + left.length + '): ' : 'Every reserved slab number is scanned.'),
+            left.map(function (e) { return e.slab; }).join(', ')]) : null
+        ]));
+      }
       if (off.length) add(blockers, h('div.note.warn', off.join(', ') + (off.length === 1 ? ' is' : ' are') + ' not connected right now. The session stays open; scanning continues when the device is back in scanner mode.'));
       s.blockers.forEach(function (b) { if (s.count) add(blockers, h('div.note.bad', b)); });
 
@@ -502,7 +529,9 @@
       if (!s.scans.length) add(body, h('div.empty', s.stations.length ? 'Waiting for the first scan on ' + s.stations.join(', ') + '…' : 'Nothing added yet.'));
       s.scans.forEach(function (x) {
         var g = null;
-        if (kind === 'dispatch') {
+        if (kind === 'dispatch' && s.reserved) {
+          g = h('span.g', { title: 'Fixed by the reservation' }, x.grade || '–');
+        } else if (kind === 'dispatch') {
           g = h('button.gbtn' + (!x.grade ? '.none' : x.grade !== x.wasGrade ? '.changed' : ''), { type: 'button', title: 'Change the dispatch grade', onclick: function () { gradeSheet(x); } },
             x.grade || 'Set grade');
         } else g = h('span.g', x.grade || '–');
@@ -540,7 +569,8 @@
     function done() {
       var changed = session.scans.filter(function (x) { return kind === 'dispatch' && x.wasGrade && x.grade !== x.wasGrade; }).length;
       var text = kind === 'dispatch'
-        ? session.count + ' slab' + (session.count === 1 ? '' : 's') + ' will be saved to the Dispatch Form for ' + session.ref + '.' + (changed ? ' ' + changed + ' with a changed grade.' : '')
+        ? session.count + ' slab' + (session.count === 1 ? '' : 's') + ' will be saved to the Dispatch Form for ' + session.ref + '.' + (changed ? ' ' + changed + ' with a changed grade.' : '') +
+          (session.reserved && session.reserved.done < session.reserved.total ? ' This load is NOT complete: ' + session.reserved.done + ' of ' + session.reserved.total + ' reserved. Saving closes the reservation as it is.' : '')
         : session.count + ' slab' + (session.count === 1 ? '' : 's') + ' will be marked as in repolish.';
       A.confirmBox(K.doneWord + '?', text, K.doneWord, 'good').then(function (yes) {
         if (!yes) return;

@@ -13,6 +13,7 @@ export const TAB_HEADERS: Record<string, string[]> = {
   [TABS.repolishIn]: ['Timestamp', 'Username', 'Slab Number', 'Session', 'How', 'Scanner', 'Grade Before'],
   [TABS.repolishQc]: ['Slab Number', 'Timestamp', 'Email address', 'Quality', 'Material Final Grade', 'Defects', 'Remark', 'Round', 'Grade Before'],
   [TABS.sessions]: ['Session', 'Type', 'Reference Type', 'Reference', 'Scanners', 'Started By', 'Started At', 'Ended By', 'Ended At', 'Result', 'Slabs', 'Note'],
+  Reservations: ['Reservation', 'Reference Type', 'Reference', 'Reserved By', 'Reserved At', 'Slab Numbers', 'Quantities', 'Result', 'Loaded', 'Ended By', 'Ended At', 'Scan Session'],
   [TABS.stockChecks]: ['Check', 'Mode', 'Set', 'Started By', 'Started At', 'Finished By', 'Finished At', 'Should Be', 'Matched', 'Missing', 'Extra', 'In Repolish', 'Scanners', 'Stock From', 'Older Stock Found'],
   [TABS.stockResults]: ['Check', 'Result', 'Slab Number', 'Design', 'Size', 'Thickness', 'Grade', 'Scanned At', 'Scanner', 'Note']
 };

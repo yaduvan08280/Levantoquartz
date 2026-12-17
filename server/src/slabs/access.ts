@@ -16,6 +16,7 @@ export interface SlabKey { key: string; title: string; hint: string; lead?: bool
 export const SLAB_KEYS: SlabKey[] = [
   { key: 'stickers', title: 'Print Stickers', hint: 'Print slab labels, and be offered them after each Q.C. entry' },
   { key: 'scanner', title: 'Scanner station', hint: 'Use this sign-in on a scanning phone or handheld' },
+  { key: 'reserve', title: 'Reservations', hint: 'Reserve slabs or quantities for a container or an order' },
   { key: 'dispatchScan', title: 'Dispatch by scanning', hint: 'Start, watch and finish dispatch sessions', lead: true },
   { key: 'repolishIn', title: 'Repolish In', hint: 'Send slabs to repolish by scanning or from a list', lead: true },
   { key: 'repolishQc', title: 'Repolish QC', hint: 'Grade slabs again after repolish' },

@@ -15,7 +15,8 @@ import { rt, wb, run, commit } from '../app.js';
 import { pool } from '../db.js';
 import { ssoSnippet } from './sso.js';
 import { SLAB_KEYS, usableKeys } from '../slabs/access.js';
-import { slabs, sessions, dispatchGrades, qcGrades, qcDefects } from '../slabs/core.js';
+import { slabs, sessions, dispatchGrades, qcGrades, qcDefects, reservations, saveReservation, dropReservation } from '../slabs/core.js';
+import { progress, holder, sameRef, lineWords, type Reservation, type ReserveLine } from '../slabs/reserve.js';
 import { Refusal, KIND_KEY, KIND_WORDS, shortList, type Kind, type Session, type Via } from '../slabs/sessions.js';
 import { statusOf, slabKey, findCol, STATUS_WORDS, TABS, HEADERS, type SlabInfo } from '../slabs/model.js';
 import { addRow } from '../slabs/tabs.js';
@@ -54,7 +55,8 @@ export function view(s: SlabInfo | null, asked = '') {
     design: s ? s.design : '', size: s ? s.size : '', thickness: s ? s.thickness : '',
     grade: s ? s.grade : '', gradeFrom: s ? s.gradeFrom : '', rounds: s ? s.rounds : 0,
     dispatched: s && s.dispatched ? { ref: s.dispatched.ref, at: s.dispatched.at, grade: s.dispatched.grade } : null,
-    repolish: s && s.repolish ? { since: s.repolish.since, round: s.repolish.round } : null
+    repolish: s && s.repolish ? { since: s.repolish.since, round: s.repolish.round } : null,
+    reservedFor: s ? ((holder(reservations(), s.slab) || { ref: '' }).ref) : ''
   };
 }
 
@@ -186,13 +188,21 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
   const HOLD_MS = 22000;
   const since = (req: FastifyRequest) => Number((req.query as any).since) || 0;
 
+  /** A dispatch session's reservation and how far the load has got; null when it has none. */
+  function reservedView(s: Session) {
+    const r = sessions.reservationOf(s);
+    if (!r) return null;
+    const p = progress(r, s.scans);
+    return { id: r.id, by: r.by, total: p.total, done: p.done, hint: p.hint, exact: p.exact, lines: p.lines.map((l) => ({ ...l, words: lineWords(l) })) };
+  }
+
   function stationState(name: string) {
     const s = sessions.forStation(name);
     return {
       tick: sessions.version, station: name,
       session: s ? {
         id: s.id, kind: s.kind, kindWord: KIND_WORDS[s.kind], ref: s.ref, refType: s.refType, startedBy: s.startedBy, count: s.scans.length,
-        stock: s.stock || null,
+        stock: s.stock || null, reserved: reservedView(s),
         last: s.scans.slice(-6).reverse().map((x) => ({ slab: x.slab, grade: x.grade || x.wasGrade, design: x.design, result: x.result || '' }))
       } : null
     };
@@ -245,6 +255,7 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
     return {
       ...summary(s),
       blockers: sessions.blockers(s.id),
+      reserved: reservedView(s),
       scans: s.scans.slice().reverse().map((x) => {
         const now = statusOf(ix.get(x.slab));
         return { slab: x.slab, at: x.at, station: x.station, via: x.via, grade: x.grade, wasGrade: x.wasGrade, design: x.design, size: x.size,
@@ -343,9 +354,11 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
        same grade-change record, the same refusal of a slab already gone. */
     const res: any = await run('fScanDispatchSave_', [{ container: s.ref, slabs: rows }, me.username]);
     if (!res || !res.ok) throw new Refused(409, 'Could not save: ' + ((res && res.error) || 'the Dispatch form refused the load') + ' Nothing was saved; the session is still open.');
+    const booked = sessions.reservationOf(s);
     await commit(() => {
       markDispatchRows(s);
       logSession(s, me, 'Saved', String(res.note || ''));
+      if (booked) endReservation(booked, me, progress(booked, s.scans).done, s.id);
       sessions.close(s.id);
     });
     rt.cache.clearData();
@@ -389,6 +402,95 @@ export async function slabRoutes(app: FastifyInstance): Promise<void> {
       'Ended By': me.username, 'Ended At': new Date(), Result: result, Slabs: s.scans.length, Note: note
     });
   }
+
+  /* ------------------------------------------------------ reservations -- */
+  function resView(r: Reservation) {
+    const s = sessions.list('dispatch').find((x) => sameRef(r, x)) || null;
+    const p = progress(r, s ? s.scans : []);
+    return { id: r.id, refType: r.refType, ref: r.ref, by: r.by, at: r.at, total: p.total, done: p.done, loading: s ? { id: s.id, stations: s.stations } : null,
+      exact: p.exact, lines: p.lines.map((l) => ({ ...l, words: lineWords(l) })) };
+  }
+
+  /** Keeps a closed reservation on record. Call inside commit(). */
+  function endReservation(r: Reservation, me: Me, loaded: number, session: string): void {
+    const total = r.slabs.length + r.lines.reduce((n, l) => n + l.qty, 0);
+    addRow(wb, 'Reservations', {
+      Reservation: r.id, 'Reference Type': r.refType === 'domestic' ? 'Domestic' : 'Container', Reference: r.ref, 'Reserved By': r.by, 'Reserved At': new Date(r.at),
+      'Slab Numbers': r.slabs.join(', '), Quantities: r.lines.map((l) => l.qty + ' x ' + lineWords(l)).join('; '),
+      Result: session ? (loaded >= total ? 'Loaded in full' : 'Loaded ' + loaded + ' of ' + total) : 'Cancelled', Loaded: loaded,
+      'Ended By': me.username, 'Ended At': new Date(), 'Scan Session': session
+    });
+    dropReservation(r.id);
+  }
+
+  app.get('/api/slabs/reservations', guard(async (req) => {
+    const me = await whoIs(req, ['reserve', 'dispatchScan']);
+    const out: any = { ok: true, reservations: reservations().map(resView), canEdit: me.keys.indexOf('reserve') !== -1 };
+    if (out.canEdit) {
+      /* What can be reserved by type: stock with a grade a slab is dispatched with. */
+      const ok = dispatchGrades();
+      out.sets = stockSets(slabs()).filter((x) => ok.indexOf(x.grade) !== -1);
+    }
+    return out;
+  }));
+
+  app.post('/api/slabs/reservations', guard(async (req) => {
+    const me = await whoIs(req, 'reserve');
+    const b = (req.body || {}) as any;
+    const refType: 'container' | 'domestic' = b.refType === 'domestic' ? 'domestic' : 'container';
+    let ref = String(b.ref || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!ref) throw new Refused(400, refType === 'container' ? 'Type the container number.' : 'Type the order ID.');
+    if (refType === 'container') ref = ref.toUpperCase();
+    const all = reservations();
+    if (all.some((r) => sameRef(r, { refType, ref }))) throw new Refused(409, 'There is already a reservation for ' + ref + '. Cancel it first to make a new one.');
+    if (sessions.list('dispatch').some((s) => sameRef(s, { refType, ref }))) throw new Refused(409, ref + ' is being loaded right now. A reservation has to be made before loading starts.');
+
+    const ix = slabs(), okGrades = dispatchGrades();
+    const wanted: string[] = Array.from(new Set((Array.isArray(b.slabs) ? b.slabs : String(b.slabs || '').split(/[\s,;]+/)).map(slabKey).filter(Boolean)));
+    const bad: string[] = [];
+    for (const slab of wanted) {
+      const s = ix.get(slab), st = statusOf(s);
+      if (st !== 'stock') { bad.push(slab + ' (' + STATUS_WORDS[st].toLowerCase() + ')'); continue; }
+      if (okGrades.indexOf(s!.grade) === -1) { bad.push(slab + ' (grade ' + s!.grade + ' is not dispatched)'); continue; }
+      const h = holder(all, slab);
+      if (h) { bad.push(slab + ' (reserved for ' + h.ref + ')'); continue; }
+      if (sessions.list('dispatch').some((x) => x.scans.some((y) => y.slab === slab))) bad.push(slab + ' (being loaded now)');
+    }
+    if (bad.length) throw new Refused(400, 'These cannot be reserved: ' + bad.join(', ') + '. Nothing was saved.');
+
+    const lines: ReserveLine[] = [];
+    for (const raw of Array.isArray(b.lines) ? b.lines : []) {
+      const l: ReserveLine = { design: String(raw.design || ''), size: String(raw.size || ''), thickness: String(raw.thickness || ''), grade: String(raw.grade || ''), qty: Math.floor(Number(raw.qty)) };
+      if (!(l.qty >= 1 && l.qty <= 999)) throw new Refused(400, 'A quantity is a whole number from 1 to 999.');
+      if (okGrades.indexOf(l.grade) === -1) throw new Refused(400, 'Grade "' + l.grade + '" is not one a slab is dispatched with.');
+      if (!l.size || !l.thickness) throw new Refused(400, 'Choose the design, size, thickness and grade for each quantity.');
+      const same = lines.find((x) => groupKey(x) === groupKey(l));
+      if (same) same.qty += l.qty; else lines.push(l);
+    }
+    if (!wanted.length && !lines.length) throw new Refused(400, 'Reserve at least one slab number or one quantity.');
+    const now = Date.now();
+    const d = new Date(now), p2 = (n: number) => (n < 10 ? '0' : '') + n;
+    let id = 'RV' + String(d.getFullYear()).slice(2) + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()), n = 1;
+    const base = id;
+    while (all.some((r) => r.id === id)) id = base + '-' + (++n);
+    const r: Reservation = { id, refType, ref, slabs: wanted, lines, by: me.username, at: now };
+    await commit(() => saveReservation(r));
+    sessions.poke();
+    /* Not a refusal, but worth saying: more reserved by type than there is stock. */
+    const have = new Map(stockSets(ix).map((x) => [groupKey(x), x.count] as const));
+    const short = lines.filter((l) => (have.get(groupKey(l)) || 0) < l.qty).map((l) => lineWords(l) + ': ' + l.qty + ' reserved, ' + (have.get(groupKey(l)) || 0) + ' in stock');
+    return { ok: true, reservation: resView(r), note: short.length ? 'Saved. Short of stock right now — ' + short.join('; ') + '.' : '' };
+  }));
+
+  app.post('/api/slabs/reservations/:id/cancel', guard(async (req) => {
+    const me = await whoIs(req, 'reserve');
+    const r = reservations().find((x) => x.id === String((req.params as any).id || ''));
+    if (!r) throw new Refused(404, 'That reservation is no longer open.');
+    if (sessions.list('dispatch').some((s) => sameRef(r, s))) throw new Refused(409, r.ref + ' is being loaded right now. Finish or cancel that session first.');
+    await commit(() => endReservation(r, me, 0, ''));
+    sessions.poke();
+    return { ok: true };
+  }));
 
   /* ---------------------------------------------------------- repolish -- */
   const HOW: Record<string, string> = { scanner: 'Scanned', camera: 'Scanned (camera)', list: 'Picked from list', typed: 'Typed' };

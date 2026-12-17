@@ -127,6 +127,7 @@
   var ROUTES = {
     stickers: { hash: '#/stickers', ic: 'PS' },
     scanner: { hash: '#/station', ic: 'SC' },
+    reserve: { hash: '#/reserve', ic: 'RV' },
     dispatchScan: { hash: '#/session/dispatch', ic: 'DS' },
     repolishIn: { hash: '#/session/repolish', ic: 'RI' },
     repolishQc: { hash: '#/repolish-qc', ic: 'RQ' },
@@ -201,6 +202,7 @@
           (s.dispatched.at ? ' on ' + when(s.dispatched.at) : '') + '. Print only if you are sure this slab is still here.']));
       }
       if (s.status === 'ungraded') notes.push(h('div.note.warn', 'Not graded yet: the label will carry the slab number and no grade.'));
+      if (s.reservedFor) notes.push(h('div.note', 'Reserved for ' + s.reservedFor + '.'));
       if (s.status === 'repolish') notes.push(h('div.note.warn', 'This slab is in repolish. It gets new labels after Repolish QC; a label printed now may carry a grade that is about to change.'));
       var btn = h('button.btn.primary.big', { type: 'button', onclick: go }, 'Print 3 labels');
       add(detail, h('div.card', [
