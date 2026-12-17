@@ -84,11 +84,14 @@ var DEF = {
   callStatus: ['Not received', 'Received'],
   callDir: ['Outgoing', 'Incoming'],
   entryType: { GPS: 'Field visit (GPS)', OFFICE: 'Office entry (no location)' },
+  // End consumers (home owners): added without a map pin, and the first visit date is optional.
+  // Always offered in the category list, even after admin has edited it.
+  consumerCat: 'Consumer',
 
   // Defaults — admin can change all of these in Admin ▸ Lists & rules
   defaults: {
     lists: {
-      categories: ['Retail showroom', 'Modular kitchen studio', 'Architect', 'Interior designer', 'Distributor', 'Wholesaler', 'Fabricator', 'Builder / contractor', 'Other'],
+      categories: ['Retail showroom', 'Modular kitchen studio', 'Architect', 'Interior designer', 'Distributor', 'Wholesaler', 'Fabricator', 'Builder / contractor', 'Consumer', 'Other'],
       brands: ['Quantra', 'Kalinga Stone', 'Caesarstone', 'Silestone', 'AGL', 'Local / unbranded'],
       cities: [],
       areas: [],

@@ -485,7 +485,7 @@ function deleteVisit(token, id, reason) {
 
 /**
  * Add / edit a customer (= a lead).
- * New: category, name, mobile, city, map pin and the first visit date are required. The visit date is locked once saved
+ * New: category, name, mobile, city, map pin and the first visit date are required (a Consumer needs neither pin nor date). The visit date is locked once saved
  * (change it only with rescheduleVisit + a reason). The pin can be moved by the executive only until the first visit.
  * Same mobile / same name in the same area is caught; a red-flagged one blocks executives from adding it again.
  */
@@ -514,8 +514,9 @@ function saveCustomer(token, d) {
       }
     }
     if (isNew) {
-      need_(boss || (c.lat !== undefined && c.lat !== ''), 'Mark the customer on the map.');
-      c.nextFollow = planDate_(d.nextFollow, 'first visit date');
+      var consumer = c.type === DEF.consumerCat;
+      need_(boss || consumer || (c.lat !== undefined && c.lat !== ''), 'Mark the customer on the map.');
+      c.nextFollow = consumer && !Number(d.nextFollow) ? '' : planDate_(d.nextFollow, 'first visit date');
     }
 
     if (boss) {
@@ -543,7 +544,7 @@ function saveCustomer(token, d) {
 
     if (isNew) c.id = nextId_('C', 'C', 5);
     save_('cust', [c]);
-    log_(isNew ? 'NEW CUSTOMER' : 'CUSTOMER', c.id, u, c.shop + ' · ' + c.type + (isNew ? ' · first visit ' + fmtDay_(c.nextFollow) : ''));
+    log_(isNew ? 'NEW CUSTOMER' : 'CUSTOMER', c.id, u, c.shop + ' · ' + c.type + (isNew && c.nextFollow ? ' · first visit ' + fmtDay_(c.nextFollow) : ''));
     return { cust: c };
   });
 }
