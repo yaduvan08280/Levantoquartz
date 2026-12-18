@@ -118,9 +118,9 @@ Only lists that can be changed are shown. The ones the forms' own logic works
 by (Batching's Line A/B, Bag material, Quality, Repressed, the shift names) and
 the pick-lists that fill themselves from the entries (slabs, bundles, bags) are
 left out and cannot be changed from here. An option another question opens on
-("Other" for the container client) cannot be removed. Batching's design codes
-live in column E of the "unique codes" tab and are edited there by the page.
-Removing an option never changes entries already saved with it. Every change is
+("Other" for the container client) cannot be removed. There is one design-code
+list for Batching, both Production Summary forms and the Formula Form: a code
+added or removed there changes all four. Removing an option never changes entries already saved with it. Every change is
 in the change log.
 
 ## Raw data: Mono Sheets and the database

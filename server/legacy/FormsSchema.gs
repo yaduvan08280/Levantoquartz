@@ -46,6 +46,16 @@ var FOPT = {
     return a;
   })(),
 
+  /* THE design-code list: one list for every form that asks for a design
+     code — Batching, both Production Summary forms and the Formula Form. There
+     used to be a separate copy for the Production Summary forms and a third,
+     merged one for Formula; they were always meant to hold the same codes and
+     had already drifted by one (LQ-225), so they are one array now and a code
+     added or removed (admin panel, Masters) is the same in all four forms.
+
+     The last entry, "SET", is not a code in itself: it is a sample slab.
+     Choosing it opens a number box, and what is saved is "SET-" and that
+     number (FormsSets.gs). It must be the same word as SET_WORD below. */
   DESIGN_CODE: ['LQ-006','LQ-007','LQ-008','LQ-009','LQ-015','LQ-039','LQ-040',
     'LQ-053','LQ-060','LQ-061','LQ-072','LQ-074','LQ-076','LQ-206','LQ-207',
     'LQ-208','LQ-214','LQ-216','LQ-225','LQ-227','LQ-236','LQ-239','LQ-240','LQ-241',
@@ -54,9 +64,10 @@ var FOPT = {
     'LQ-273','LQ-277','LQ-414','LQ-438','LQ-442','LQ-807','LQ-808','LQ-814','LQ-820',
     'LQ-822','LQ-825','LQ-836','LQ-838','LQ-839','LQ-840','LQ-841','LQ-842',
     'LQ-843','LQ-854','LQ-858','LQ-861','LQ-862','LQ-863','LQ-864','LQ-865',
-    'LQ-866','Sample'],
+    'LQ-866','Sample','SET'],
 
-  /* Design names and codes offered by the two Production Summary forms.
+  /* Design names offered by the two Production Summary forms and the Formula
+     Form (the codes are DESIGN_CODE above).
      Both lists arrived with repeats — 63 lines giving 50 distinct names and
      56 distinct codes — so they are deduplicated here, first occurrence kept,
      order otherwise untouched. A dropdown listing the same option twice is
@@ -92,22 +103,6 @@ var FOPT = {
     'FLORENCE GOLD', 'BIANCO CARRARA',
     'CALACATTA CALYPSO', 'DYNA GOLD',
     'DYNA BLUE', 'SHIMMER WHITE'
-  ],
-
-  SUMMARY_DESIGN_CODE: [
-   'LQ-006','LQ-007','LQ-008','LQ-009','LQ-015','LQ-039','LQ-040',
-    'LQ-053','LQ-060','LQ-061','LQ-072','LQ-074','LQ-076','LQ-206','LQ-207',
-    'LQ-208','LQ-214','LQ-216','LQ-227','LQ-236','LQ-239','LQ-240','LQ-241',
-    'LQ-242','LQ-243','LQ-244','LQ-254','LQ-258','LQ-259','LQ-260','LQ-261',
-    'LQ-262','LQ-263','LQ-264','LQ-265','LQ-266','LQ-268','LQ-269','LQ-271',
-    'LQ-273','LQ-277','LQ-414','LQ-438','LQ-442','LQ-807','LQ-808','LQ-814','LQ-820',
-    'LQ-822','LQ-825','LQ-836','LQ-838','LQ-839','LQ-840','LQ-841','LQ-842',
-    'LQ-843','LQ-854','LQ-858','LQ-861','LQ-862','LQ-863','LQ-864','LQ-865',
-    'LQ-866','Sample',
-    /* Sample slabs. Not a code in itself: choosing it opens a number box, and
-       what is saved is "SET-" and that number (FormsSets.gs). Must be the same
-       word as SET_WORD below. */
-    'SET'
   ],
 
   /* Design name <-> design code, from the corrected pairing. Picking either
@@ -239,23 +234,6 @@ FOPT.DESIGN_CODE_TO_NAME = (function () {
   return out;
 })();
 
-/* The Formula Form's design-code dropdown.
-
-   Deliberately a static union of the Batching list and the Production Summary
-   list rather than the live "unique codes" tab, and the reason is the name <->
-   code link. Picking a design name fills the code in, and a filled-in value
-   that is not in the field's own list is rejected on submit — so the code list
-   has to contain every code DESIGN_NAME_TO_CODE can produce, SET- codes
-   included. The live list carries only the LQ- codes, so it cannot be used
-   here without the link breaking for a dozen designs. */
-FOPT.FORMULA_DESIGN_CODE = (function () {
-  var seen = {}, out = [];
-  FOPT.DESIGN_CODE.concat(FOPT.SUMMARY_DESIGN_CODE).forEach(function (c) {
-    if (!seen[c]) { seen[c] = 1; out.push(c); }
-  });
-  return out;
-})();
-
 function formsUrl_(id) {
   return 'https://docs.google.com/forms/d/e/' + id + '/formResponse';
 }
@@ -335,14 +313,12 @@ var FORM_DEFS = {
       ]},
       { title: 'Design Code and Size', fields: [
         /* "SET" is a sample slab: it opens the number box below and the two
-           are saved in this column as "SET-122" (FormsSets.gs). The choice is
-           added to whatever list the "unique codes" tab gives. A set is
+           are saved in this column as "SET-122" (FormsSets.gs). A set is
            several slabs, so here — unlike the other forms — the number rides
            along with Fill previous values, and a number already on the tab
            is pointed out without stopping Submit (setMany). */
         { id: 'design', label: 'Design code', type: 'select', entry: 395276618,
-          required: true, source: 'designCodes', fallback: FOPT.DESIGN_CODE,
-          setNumber: 'dset' },
+          required: true, options: FOPT.DESIGN_CODE, setNumber: 'dset' },
         { id: 'dset', label: 'SET Number', type: 'number', required: true,
           integer: true, min: 1, setOf: 'design', setMany: true,
           showWhen: { field: 'design', eq: FOPT.SET_WORD },
@@ -726,14 +702,14 @@ var FORM_DEFS = {
         /* "SET" in either code opens its SET NUMBER box; the two are saved
            together in the code's own column as "SET-122" (FormsSets.gs). */
         { id: 'code1', label: 'DESIGN CODE -A LINE(1)', type: 'select', entry: 2111643544,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' },
+          options: FOPT.DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' },
           setNumber: 'set1' },
         { id: 'set1', label: 'SET NUMBER -A LINE(1)', type: 'number', required: true,
           integer: true, min: 1, noPrefill: true, setOf: 'code1',
           showWhen: { field: 'code1', eq: FOPT.SET_WORD },
           help: 'The number only — 122 for SET-122.' },
         { id: 'code2', label: 'DESIGN  CODE-A LINE(2)', type: 'select', entry: 450398325,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' },
+          options: FOPT.DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' },
           setNumber: 'set2' },
         { id: 'set2', label: 'SET NUMBER -A LINE(2)', type: 'number', required: true,
           integer: true, min: 1, noPrefill: true, setOf: 'code2',
@@ -801,14 +777,14 @@ var FORM_DEFS = {
       ]},
       { title: 'Design', fields: [
         { id: 'code1', label: 'DESIGN CODE-B LINE(1)', type: 'select', entry: 397353131,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' },
+          options: FOPT.DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' },
           setNumber: 'set1' },
         { id: 'set1', label: 'SET NUMBER -B LINE(1)', type: 'number', required: true,
           integer: true, min: 1, noPrefill: true, setOf: 'code1',
           showWhen: { field: 'code1', eq: FOPT.SET_WORD },
           help: 'The number only — 122 for SET-122.' },
         { id: 'code2', label: 'DESIGN CODE-B LINE(2)', type: 'select', entry: 1191437302,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' },
+          options: FOPT.DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' },
           setNumber: 'set2' },
         { id: 'set2', label: 'SET NUMBER -B LINE(2)', type: 'number', required: true,
           integer: true, min: 1, noPrefill: true, setOf: 'code2',
@@ -990,7 +966,7 @@ var FORM_DEFS = {
           options: FOPT.SUMMARY_DESIGN_NAME, noPrefill: true,
           fills: { field: 'dcode', map: 'nameToCode' } },
         { id: 'dcode', label: 'Design Code', type: 'select', required: true,
-          options: FOPT.FORMULA_DESIGN_CODE, noPrefill: true,
+          options: FOPT.DESIGN_CODE, noPrefill: true,
           fills: { field: 'dname', map: 'codeToName' }, setNumber: 'dset',
           help: 'Picking either one fills the other in. For a sample slab choose SET.' },
         { id: 'dset', label: 'SET Number', type: 'number', required: true,

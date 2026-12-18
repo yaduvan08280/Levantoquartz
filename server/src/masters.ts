@@ -20,9 +20,6 @@
  *       which code a design name fills in (and the other way round) where it
  *       differs from the logic's own table. An empty code means "not paired".
  *
- * One list is not in the logic at all: Batching's design codes are a column
- * of the "unique codes" tab. That one is edited where it lives.
- *
  * Lists the logic itself works by (Batching's Line A/B, Bag material, the
  * shift names…) are found and left exactly as written: they are neither
  * shown on the page nor changed by anything in these tabs.
@@ -49,7 +46,6 @@ const TITLES: Record<string, string> = {
   IBC: 'IBC numbers',
   DESIGN_CODE: 'Design codes',
   SUMMARY_DESIGN_NAME: 'Design names',
-  SUMMARY_DESIGN_CODE: 'Design codes (Production Summary)',
   QC_DEFECTS: 'Q.C. defects',
   CAL_DEFECTS: 'Calibration defects',
   QC_GRADE: 'Q.C. grades',
@@ -67,15 +63,6 @@ const TITLES: Record<string, string> = {
 
 /** Lists the logic builds out of other lists: rebuilt after those change, never edited themselves. */
 const DERIVED: Record<string, { from: string[]; build: (F: any) => string[] }> = {
-  /* Formula's design codes: everything on either design-code list. */
-  FORMULA_DESIGN_CODE: {
-    from: ['DESIGN_CODE', 'SUMMARY_DESIGN_CODE'],
-    build: (F) => {
-      const seen = new Set<string>(), out: string[] = [];
-      for (const c of [...F.DESIGN_CODE, ...F.SUMMARY_DESIGN_CODE]) if (!seen.has(c)) { seen.add(c); out.push(c); }
-      return out;
-    }
-  },
   /* Grade Reporting's areas, with the "Other" escape hatch after them. */
   AREAS_ALL: { from: ['AREAS'], build: (F) => [...F.AREAS, F.AREA_OTHER] }
 };
@@ -97,10 +84,18 @@ const FIXED: Record<string, string> = {
 };
 
 /** The one linked pair of dropdowns: picking a design name fills its code in, and the other way round. */
-const PAIR = { map: 'DESIGN_NAME_TO_CODE', inverse: 'DESIGN_CODE_TO_NAME', names: 'SUMMARY_DESIGN_NAME', codes: 'SUMMARY_DESIGN_CODE' };
+const PAIR = { map: 'DESIGN_NAME_TO_CODE', inverse: 'DESIGN_CODE_TO_NAME', names: 'SUMMARY_DESIGN_NAME', codes: 'DESIGN_CODE' };
 
-/** Lists kept as a column of a data tab (a key of the logic's FORMS_LISTS). */
-const SHEET_LISTS: Record<string, string> = { designCodes: 'Design codes (Batching)' };
+/** Lists kept as a column of a data tab (a key of the logic's FORMS_LISTS). None at present: every form takes its design codes from the one list. */
+const SHEET_LISTS: Record<string, string> = {};
+
+/**
+ * Lists that were merged into another. Rows the two tabs already hold under
+ * the old name count for the list that took it over. (The Production Summary
+ * forms had a design-code list of their own until 18/12/2026.)
+ */
+const MERGED: Record<string, string> = { SUMMARY_DESIGN_CODE: 'DESIGN_CODE' };
+const listId = (v: unknown) => { const k = String(v === undefined || v === null ? '' : v).trim(); return MERGED[k] || k; };
 
 export class MasterError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -186,7 +181,7 @@ export class Masters {
       const out = new Map<string, Row[]>();
       if (!t) return out;
       for (let i = 2; i <= t.lastRow(); i++) {
-        const list = String(t.display(i, 1) || '').trim(), value = clean(t.display(i, 2));
+        const list = listId(t.display(i, 1)), value = clean(t.display(i, 2));
         if (!list || !value) continue;
         const rows = out.get(list) || [];
         if (!rows.length) out.set(list, rows);
@@ -522,7 +517,7 @@ export class Masters {
     if (back) {
       const t = this.wb.rawTab(REMOVED_TAB);
       if (t) for (let i = t.lastRow(); i >= 2; i--) {
-        if (String(t.display(i, 1) || '').trim() === d.id && norm(t.display(i, 2)) === norm(value)) t.deleteRows(i, 1);
+        if (listId(t.display(i, 1)) === d.id && norm(t.display(i, 2)) === norm(value)) t.deleteRows(i, 1);
       }
       this.settle(d);
       return { list: d.title, value: back.value, restored: true };
@@ -553,7 +548,7 @@ export class Masters {
     const n = norm(hit.value);
     const a = this.wb.rawTab(ADD_TAB);
     if (a) for (let i = a.lastRow(); i >= 2; i--) {
-      if (String(a.display(i, 1) || '').trim() === d.id && norm(a.display(i, 2)) === n) a.deleteRows(i, 1);
+      if (listId(a.display(i, 1)) === d.id && norm(a.display(i, 2)) === n) a.deleteRows(i, 1);
     }
     const own = d.base.find((v) => norm(v) === n);
     const gone = ov.removed.get(d.id);
