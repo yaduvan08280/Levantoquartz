@@ -143,6 +143,8 @@ interface Def {
   uses: MasterUse[];
   locked: string;
   keep: Map<string, string>;
+  /** Used by a tick-several field: its answers are saved in one cell, joined by commas. */
+  multi?: boolean;
   sheet?: { tab: string; col: number; row: number; source: string; fallback: string };
 }
 
@@ -270,6 +272,7 @@ export class Masters {
             }
             const d = byArray.get(arr) || register(arr as string[], k, label);
             d.uses.push({ form: fk, label, note });
+            if (f.type === 'checkbox') d.multi = true;
             return d;
           };
           if (f.optionsWhen && f.optionsWhen.map) {
@@ -303,6 +306,7 @@ export class Masters {
     for (const name of Object.keys(EXTRA_USES)) {
       const d = byArray.get(F[name]);
       if (d) for (const u of EXTRA_USES[name]) if (defsOfForms[u.form]) d.uses.push({ form: u.form, label: u.label, note: '' });
+      if (d && name === 'DEFECTS') d.multi = true;        // Grade Reporting ticks several
     }
     for (const [k, d] of fieldList) {
       const why = FIXED[k] || fixed.get(k);
@@ -502,6 +506,8 @@ export class Masters {
     const value = clean(raw);
     if (!value) throw new MasterError(400, 'Type the option to add.');
     if (value.length > MAX_LEN) throw new MasterError(400, 'That is longer than ' + MAX_LEN + ' characters.');
+    /* Several of these can be ticked at once and are saved in one cell with commas between them. */
+    if (d.multi && value.indexOf(',') !== -1) throw new MasterError(400, 'An option of this list cannot contain a comma: the ticked options are saved with commas between them.');
     const ov = this.overrides();
     const now = this.describe(d, ov);
     if (now.noAdd) throw new MasterError(400, now.noAdd);

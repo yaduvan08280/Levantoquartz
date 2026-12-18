@@ -68,7 +68,23 @@ An **admin** manages users and reads the change log. A **super admin** is an adm
 who can also open Masters and Raw data (Mono Sheets), import a workbook, download a backup and
 reload from the database. The username in `SUPER_ADMINS` (default `admin`) is always
 one; a super admin can tick "Super admin" on other admins under Users. An admin
-cannot change, reset the password of, or delete a super admin.
+cannot change, reset the password of, or delete a super admin. Super admins are not
+shown to the other admins at all: not in the list of users, not in the counts
+on Overview, and not in the change log (neither what a super admin did nor what
+was done to one). A super admin sees everyone.
+
+## Q.C. Final: Defect 1 … Defect 6
+
+The Q.C. form saves every ticked defect in one cell, "Defects". The tab's
+"Defect 1" … "Defect 6" columns, one defect each, used to be filled by a script
+that ran when Google Forms delivered a row. They are now filled by the store
+itself just before every commit (`server/src/store/defects.ts`), so a row is
+saved already split however it arrived: the form, rows added from a file, an
+import, a restore, or a cell typed in Raw data. Rows that were there before are
+filled when the server next starts. Only rows whose "Defect N" cells are all
+empty are touched; anything already in those columns is left as it is. A
+dropdown option of a tick-several list cannot contain a comma, since the ticks
+are saved with commas between them.
 
 ## Masters: the forms' dropdown lists
 
