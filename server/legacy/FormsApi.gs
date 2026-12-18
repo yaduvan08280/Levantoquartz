@@ -74,6 +74,7 @@ function api_getForm(token, key) {
             uniqueLive: !!fl.uniqueLive,
             dependsOn: fl.dependsOn || null,
             weightOf: fl.weightOf || '',
+            setNumber: fl.setNumber || '', setOf: fl.setOf || '',
             dynamic: !!(fl.source && fl.source.charAt(0) === '@'),
             grades: fl.type === 'slabgrade' ? FOPT.DISPATCH_GRADE : null
           };
@@ -180,6 +181,9 @@ function api_previousValues(token, key, line) {
       if (fl.isSlab || fl.noPrefill || fl.type === 'time') return;
       var v = prev[fl.id];
       if (v === undefined || v === null || v === '') return;
+      /* A SET number is typed afresh for every entry: the choice carries
+         over, the number does not. */
+      if (fl.setNumber && fSetParse_(v) !== null) v = FOPT.SET_WORD;
       out[fl.id] = v;
       kept++;
     });
@@ -285,6 +289,8 @@ function api_submit(token, key, values, submitId) {
 
   var errors = fValidate_(f, values);
   if (errors.length) return { ok: false, error: errors.join(' ') };
+  /* "SET" and its number become the one value the column holds: SET-122. */
+  fSetMerge_(f, values);
 
   var idKey = submitId ? 'submit_' + submitId : '';
 

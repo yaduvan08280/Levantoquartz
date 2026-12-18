@@ -35,6 +35,7 @@ function fExpectedHeaders_(form) {
       /* The Trolley slab list has no column of its own — each bundle owns one
          (BN01…BN60) — so it is not a header. */
       if (form.dynamicBundle && fl.source === '@bundle') return;
+      if (fl.setOf) return;                 // saved inside its code's column (FormsSets.gs)
       if (out.indexOf(fl.label) === -1) out.push(fl.label);
     });
   });
@@ -334,6 +335,7 @@ function verifyFormColumns() {
       f.sections.forEach(function (sec) {
         sec.fields.forEach(function (fl) {
           if (f.dynamicBundle && fl.source === '@bundle') return;
+          if (fl.setOf) return;             // saved inside its code's column (FormsSets.gs)
           names.push(fl.label);
         });
       });

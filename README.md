@@ -101,6 +101,16 @@ name that has none; changing or removing a pair is an admin's. A pair whose code
 is not on the code dropdown is flagged, with a button that puts the code there —
 the Formula Form refuses a code that is not on its list.
 
+**SET numbers (sample slabs).** A SET is a sample slab, not a design: any design
+can be run under any SET number, so no SET number is paired with a design name.
+The design-code dropdown of the Production Summary forms and the Formula Form
+offers one choice, "SET", which opens a number box; the two are saved together
+in the code's own column as `SET-122`. Under the box the form shows the highest
+SET number used so far (across those forms and Batching's design codes), and
+warns as soon as a number already on that form is typed — a warning, repeated
+once on Submit, not a refusal. "SET" cannot be removed from the code list or
+paired on the Masters page (`server/legacy/FormsSets.gs`).
+
 Only lists that can be changed are shown. The ones the forms' own logic works
 by (Batching's Line A/B, Bag material, Quality, Repressed, the shift names) and
 the pick-lists that fill themselves from the entries (slabs, bundles, bags) are

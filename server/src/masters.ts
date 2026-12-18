@@ -454,13 +454,22 @@ export class Masters {
     if (!names || !codes || !g.FOPT || typeof g.FOPT[PAIR.map] !== 'object' || !this.pairUses.length) return null;
     const now = new Map<string, string>();
     for (const [name, code] of this.pairsNow(ov)) now.set(norm(name), code);
-    const codeList = this.describe(codes, ov).options.map((o) => o.value);
+    /* "SET" (a sample slab, numbered on the form each time) is a choice on the code list, never a code to pair. */
+    const codeList = this.describe(codes, ov).options.map((o) => o.value).filter((c) => !this.isSet(c));
     const onList = new Map(codeList.map((c) => [norm(c), c]));
     const rows = this.describe(names, ov).options.map((o) => {
       const n = norm(o.value), code = now.get(n) || '', set = ov.pairs.get(n);
       return { name: o.value, code: onList.get(norm(code)) || code, by: set ? set.by : '', at: set ? set.at : '', offList: !!code && !onList.has(norm(code)) };
     });
     return { uses: this.pairUses, namesList: { id: names.id, title: names.title }, codesList: { id: codes.id, title: codes.title }, rows, codes: codeList };
+  }
+
+  /** "SET" or "SET-122": a sample slab. Any design goes with any SET number, so none is ever paired. */
+  private isSet(code: string): boolean {
+    const word = norm((globalThis as any).FOPT && (globalThis as any).FOPT.SET_WORD);
+    if (!word) return false;
+    const c = norm(code);
+    return c === word || (c.startsWith(word) && /^[\s\-\u2013]*\d+$/.test(c.slice(word.length)));
   }
 
   /** Everything the Masters page shows: the lists that can be changed, and the name-code pairs. */
@@ -574,6 +583,9 @@ export class Masters {
     if (norm(code) === norm(row.code)) throw new MasterError(409, code ? '"' + row.name + '" is already paired with ' + row.code + '.' : '"' + row.name + '" has no pair.');
     if (row.code && !mayChange) throw new MasterError(403, 'Only an admin can change or remove a pair. A supervisor can pair a name that has none.');
     let addedCode = false;
+    if (code && this.isSet(code)) {
+      throw new MasterError(400, 'A SET is a sample slab: its number is typed on the form each time, and any design can go with any SET. It is not paired with one design.');
+    }
     if (code) {
       /* One name, one code: the code fills its name in too, and it can only name one. */
       const taken = page.rows.find((r) => r.code && norm(r.code) === norm(code));

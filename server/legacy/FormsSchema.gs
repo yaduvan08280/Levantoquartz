@@ -103,11 +103,20 @@ var FOPT = {
     'LQ-273','LQ-277','LQ-414','LQ-438','LQ-442','LQ-807','LQ-808','LQ-814','LQ-820',
     'LQ-822','LQ-825','LQ-836','LQ-838','LQ-839','LQ-840','LQ-841','LQ-842',
     'LQ-843','LQ-854','LQ-858','LQ-861','LQ-862','LQ-863','LQ-864','LQ-865',
-    'LQ-866','Sample'
+    'LQ-866','Sample',
+    /* Sample slabs. Not a code in itself: choosing it opens a number box, and
+       what is saved is "SET-" and that number (FormsSets.gs). Must be the same
+       word as SET_WORD below. */
+    'SET'
   ],
 
-  /* Design name <-> design code, from the corrected pairing.
-     48 of the 50 names are matched; picking either side fills the other in.
+  /* Design name <-> design code, from the corrected pairing. Picking either
+     side fills the other in.
+
+     NO SET NUMBER IS PAIRED WITH A DESIGN (settled 18/12/2026). A SET is a
+     sample slab; any design can be run under any SET number, so the twelve
+     SET- pairs this table used to carry are gone and those designs fill
+     nothing in. The code side offers "SET" and asks for the number instead.
 
      TWO NAMES ARE DELIBERATELY ABSENT — "CALACATTA SHADOW (NATURAL)" and
      "CALACATTA SPONDA GOLD (NATURAL)". The correction gave LQ-007 to
@@ -123,18 +132,12 @@ var FOPT = {
      future entry, and a name and code that disagree are worse than a field
      somebody has to fill.
 
-     Eight codes are on the dropdown and fill in no name, and stay there for
-     the same reason: LQ-207, LQ-442, SET-81, SET-107, SET-108, SET-109,
-     SET-112, SET-119. */
+     LQ-207 and LQ-442 are on the dropdown and fill in no name, and stay there
+     for the same reason. */
   DESIGN_NAME_TO_CODE: {
-    '(LOW SILICA) MOONLIGHT': 'SET-105',
-    '(LOW SILICA) PURE WHITE': 'SET-82',
     'BIANCO CARRARA': 'LQ-273',
-    'BIANCO CARRARA GOLD': 'SET-117',
-    'BIANCO CARRARA GREY': 'SET-118',
     'BIANCO LYRA': 'LQ-838',
     'BIANCO WHITE': 'LQ-009',
-    'CALACATTA AZURE': 'SET-114',
     'CALACATTA BELLA': 'LQ-241',
     'CALACATTA BLACK TREE': 'LQ-825',
     'CALACATTA CALYPSO': 'LQ-216',
@@ -143,11 +146,8 @@ var FOPT = {
     'CALACATTA LAZA GOLD': 'LQ-265',
     'CALACATTA LAZA GREY': 'LQ-266',
     'CALACATTA LUNA': 'LQ-820',
-    'CALACATTA LUXOR': 'SET-116',
-    'CALACATTA MISTERIO': 'SET-89',
     'CALACATTA MOONLIGHT': 'LQ-254',
     'CALACATTA RIO': 'LQ-015',
-    'CALACATTA RUSTA': 'SET-111',
     'CALACATTA SHADOW': 'LQ-007',
     'CALACATTA SNOW': 'LQ-258',
     'CALACATTA SPONDA GOLD': 'LQ-242',
@@ -159,16 +159,12 @@ var FOPT = {
     'CALACATTA TUSCANY GREY': 'LQ-244',
     'CALACATTA VENETINO GREY': 'LQ-259',
     'CALACATTA WOW': 'LQ-208',
-    'CARRARA GOLD': 'SET-102',
-    'DYNA BLUE': 'SET-120',
-    'DYNA GOLD': 'SET-121',
     'ESTADOS GOLD': 'LQ-240',
     'ESTADOS GREY': 'LQ-239',
     'FLORENCE GOLD': 'LQ-074',
     'FLORENCE GREY': 'LQ-072',
     'LINCOIN GOLD': 'LQ-061',
     'LINCOIN GREY': 'LQ-060',
-    'SAMPLE': 'SET-99',
     'SHIMMER WHITE': 'LQ-076',
     'SPARKLE WHITE': 'LQ-053',
     'TAJ MAHAL': 'LQ-269',
@@ -212,6 +208,9 @@ var FOPT = {
   /* The escape hatch. Choosing it makes the free-text box required, so nobody
      files "Other" with nothing after it. */
   AREA_OTHER: 'Other — not in this list',
+
+  /* The design-code choice that means "a sample slab": see FormsSets.gs. */
+  SET_WORD: 'SET',
 
   /* built from DESIGN_NAME_TO_CODE so the two can never disagree */
   DESIGN_CODE_TO_NAME: null,
@@ -713,10 +712,22 @@ var FORM_DEFS = {
         { id: 'manpower', label: 'TOTAL MANPOWER  BOTH LINE', type: 'number', entry: 989918829 }
       ]},
       { title: 'Design', fields: [
+        /* "SET" in either code opens its SET NUMBER box; the two are saved
+           together in the code's own column as "SET-122" (FormsSets.gs). */
         { id: 'code1', label: 'DESIGN CODE -A LINE(1)', type: 'select', entry: 2111643544,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' } },
+          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' },
+          setNumber: 'set1' },
+        { id: 'set1', label: 'SET NUMBER -A LINE(1)', type: 'number', required: true,
+          integer: true, min: 1, noPrefill: true, setOf: 'code1',
+          showWhen: { field: 'code1', eq: FOPT.SET_WORD },
+          help: 'The number only — 122 for SET-122.' },
         { id: 'code2', label: 'DESIGN  CODE-A LINE(2)', type: 'select', entry: 450398325,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' } },
+          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' },
+          setNumber: 'set2' },
+        { id: 'set2', label: 'SET NUMBER -A LINE(2)', type: 'number', required: true,
+          integer: true, min: 1, noPrefill: true, setOf: 'code2',
+          showWhen: { field: 'code2', eq: FOPT.SET_WORD },
+          help: 'The number only — 122 for SET-122.' },
         { id: 'name1', label: 'DESIGN NAME-A LINE(1)', type: 'select', entry: 1178354381,
           options: FOPT.SUMMARY_DESIGN_NAME, fills: { field: 'code1', map: 'nameToCode' } },
         { id: 'name2', label: 'DESIGN NAME-A LINE(2)', type: 'select', entry: 1461118214,
@@ -779,9 +790,19 @@ var FORM_DEFS = {
       ]},
       { title: 'Design', fields: [
         { id: 'code1', label: 'DESIGN CODE-B LINE(1)', type: 'select', entry: 397353131,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' } },
+          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name1', map: 'codeToName' },
+          setNumber: 'set1' },
+        { id: 'set1', label: 'SET NUMBER -B LINE(1)', type: 'number', required: true,
+          integer: true, min: 1, noPrefill: true, setOf: 'code1',
+          showWhen: { field: 'code1', eq: FOPT.SET_WORD },
+          help: 'The number only — 122 for SET-122.' },
         { id: 'code2', label: 'DESIGN CODE-B LINE(2)', type: 'select', entry: 1191437302,
-          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' } },
+          options: FOPT.SUMMARY_DESIGN_CODE, fills: { field: 'name2', map: 'codeToName' },
+          setNumber: 'set2' },
+        { id: 'set2', label: 'SET NUMBER -B LINE(2)', type: 'number', required: true,
+          integer: true, min: 1, noPrefill: true, setOf: 'code2',
+          showWhen: { field: 'code2', eq: FOPT.SET_WORD },
+          help: 'The number only — 122 for SET-122.' },
         { id: 'name1', label: 'DESIGN NAME-B LINE(1)', type: 'select', entry: 748340049,
           options: FOPT.SUMMARY_DESIGN_NAME, fills: { field: 'code1', map: 'nameToCode' } },
         { id: 'name2', label: 'DESIGN NAME-B LINE(2)', type: 'select', entry: 1018775226,
@@ -959,8 +980,12 @@ var FORM_DEFS = {
           fills: { field: 'dcode', map: 'nameToCode' } },
         { id: 'dcode', label: 'Design Code', type: 'select', required: true,
           options: FOPT.FORMULA_DESIGN_CODE, noPrefill: true,
-          fills: { field: 'dname', map: 'codeToName' },
-          help: 'Picking either one fills the other in.' },
+          fills: { field: 'dname', map: 'codeToName' }, setNumber: 'dset',
+          help: 'Picking either one fills the other in. For a sample slab choose SET.' },
+        { id: 'dset', label: 'SET Number', type: 'number', required: true,
+          integer: true, min: 1, noPrefill: true, setOf: 'dcode',
+          showWhen: { field: 'dcode', eq: FOPT.SET_WORD },
+          help: 'The number only — 122 for SET-122.' },
         /* The same list Batching uses, and it has to stay the same list: the
            Costing tab matches a slab to its recipe on design code AND size,
            because a 26 mm slab of one design does not consume what a 36 mm one
