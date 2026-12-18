@@ -40,7 +40,6 @@
     <a class="app" data-app="mkt" href="/marketing" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span><span><b>Marketing</b><i>Visits, customers and orders</i></span></a>
     <a class="app" data-app="trk" href="/tracker" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="11" rx="1.5"/><path d="M7 7v11M11 7v11M15 7v11M19 7v11"/></svg></span><span><b>Containers</b><i>Export containers, booking to gate-in</i></span></a>
     <a class="app" data-app="admin" href="/admin/" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg></span><span><b>Admin panel</b><i>Users, raw data and backups</i></span></a>
-    <a class="app" data-app="masters" href="/admin/#/masters" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg></span><span><b>Masters</b><i>The dropdown lists of the forms</i></span></a>
     <button id="install">Install this app on this device</button>
     <button id="out" style="width:100%;margin-top:12px;padding:13px;border-radius:14px;border:1px solid #37332D;background:none;color:#C9C5B7;font:600 15px inherit;cursor:pointer">Sign out</button>
     <p class="hint" id="hint"></p>
@@ -49,7 +48,7 @@
 <script>
 (function () {
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
-  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/', masters: '/admin/#/masters' };
+  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/' };
   var d = get('slabworksKey');
   var c = { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '' };
   var last = ''; try { last = localStorage.getItem('lev.last') || ''; } catch (e) {}
@@ -84,8 +83,7 @@
     var tiles = document.querySelectorAll('a.app');
     for (var i = 0; i < tiles.length; i++) tiles[i].style.display = apps.indexOf(tiles[i].getAttribute('data-app')) !== -1 ? '' : 'none';
     var denied = (/[?&]denied=(\w+)/.exec(location.search) || [])[1];
-    /* A supervisor sent away from the admin panel still has its Masters page: nothing was refused. */
-    if (denied && NAMES[denied] && apps.indexOf(denied) === -1 && !(denied === 'admin' && apps.indexOf('masters') !== -1)) {
+    if (denied && NAMES[denied] && apps.indexOf(denied) === -1) {
       var box = document.getElementById('denied');
       box.textContent = 'Your account does not have access to ' + NAMES[denied] + '. Ask your administrator if you need it.';
       box.style.display = 'block';

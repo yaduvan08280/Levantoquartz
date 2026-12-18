@@ -3,8 +3,8 @@
  *
  * The forms' lists are written into the logic (legacy/FormsSchema.gs): one
  * array per list, and a list several forms share is one array they all point
- * at. Nothing in those files changes. What an admin or a supervisor adds, and
- * what an admin takes out, is kept in two tabs of New Base and laid over the
+ * at. Nothing in those files changes. What a super admin adds or takes out on
+ * the Masters page is kept in three tabs of New Base and laid over the
  * arrays each time the logic's globals are reset (see Runtime.afterFresh) —
  * so the dropdown a phone is sent, the check on submit, and a list that
  * follows another answer (Bag Form's supplier) all see the same thing.
@@ -565,12 +565,8 @@ export class Masters {
     return { list: d.title, value: hit.value };
   }
 
-  /**
-   * Pair a design name with a code, or (empty code) take its pair away. Call
-   * inside commit(). `mayChange`: whoever asks may replace or remove a pair
-   * that exists; without it only a name that has none can be given one.
-   */
-  pair(rawName: unknown, rawCode: unknown, actor: string, mayChange: boolean): { name: string; code: string; was: string; addedCode: boolean } {
+  /** Pair a design name with a code, or (empty code) take its pair away. Call inside commit(). */
+  pair(rawName: unknown, rawCode: unknown, actor: string): { name: string; code: string; was: string; addedCode: boolean } {
     const defs = this.fresh();
     let ov = this.overrides();
     const page = this.pairs(defs, ov);
@@ -580,7 +576,6 @@ export class Masters {
     let code = clean(rawCode);
     if (code.length > MAX_LEN) throw new MasterError(400, 'That is longer than ' + MAX_LEN + ' characters.');
     if (norm(code) === norm(row.code)) throw new MasterError(409, code ? '"' + row.name + '" is already paired with ' + row.code + '.' : '"' + row.name + '" has no pair.');
-    if (row.code && !mayChange) throw new MasterError(403, 'Only an admin can change or remove a pair. A supervisor can pair a name that has none.');
     let addedCode = false;
     if (code && this.isSet(code)) {
       throw new MasterError(400, 'A SET is a sample slab: its number is typed on the form each time, and any design can go with any SET. It is not paired with one design.');

@@ -9,7 +9,7 @@ panel for users and data.
 | `/` | The forms app operators use. The same page as before. |
 | `/dashboard` | The production dashboard (Overview, Live, Quality, Costing, Reports…). The same page as before; admins and supervisors sign in. |
 | `/marketing` | Domestic Marketing: field sales (visits, customers, orders). The same app as before, with its own user accounts. |
-| `/admin/` | Admin panel: users, masters (the forms' dropdown lists), raw data, change log, import and backup. Admin accounts only — except Masters, which supervisors can open too. |
+| `/admin/` | Admin panel: users, masters (the forms' dropdown lists), raw data, change log, import and backup. Admin accounts only; Masters, like raw data, is for super admins. |
 | `/sheets/` | Mono Sheets on the live data (also shown inside the admin panel under Raw data). Super admins only. |
 
 ## How it is put together
@@ -64,8 +64,8 @@ password. Users can no longer be created from inside the Marketing app.
 
 ## Admins and super admins
 
-An **admin** manages users and the masters, and reads the change log. A **super admin** is an admin
-who can also open Raw data (Mono Sheets), import a workbook, download a backup and
+An **admin** manages users and reads the change log. A **super admin** is an admin
+who can also open Masters and Raw data (Mono Sheets), import a workbook, download a backup and
 reload from the database. The username in `SUPER_ADMINS` (default `admin`) is always
 one; a super admin can tick "Super admin" on other admins under Users. An admin
 cannot change, reset the password of, or delete a super admin.
@@ -75,8 +75,8 @@ cannot change, reset the password of, or delete a super admin.
 The admin panel's Masters page lists every dropdown the forms offer, grouped by
 the form it shows in; a list several forms share (grit and filler supplier
 codes, design names, slab sizes…) is listed once, with every form and field it
-reaches. **Admins add and remove options. Supervisors can open this one page
-and only add** — they cannot remove an option, not even one they added.
+reaches. **Only a super admin sees this page**: other admins do not have the
+tab, and its calls refuse them.
 
 The lists themselves are written into the logic (`server/legacy/FormsSchema.gs`)
 and that file is not changed. What is added or removed is kept in two tabs of
@@ -96,8 +96,7 @@ agree:
 Form, picking a design name fills in its code and picking the code fills in the
 name. The page lists every design name with its code: a new name is added under
 "Design names" and paired here, with a code from the list or a new one (which is
-then added to the code list too). One name has one code. A supervisor can pair a
-name that has none; changing or removing a pair is an admin's. A pair whose code
+then added to the code list too). One name has one code. A pair whose code
 is not on the code dropdown is flagged, with a button that puts the code there —
 the Formula Form refuses a code that is not on its list.
 

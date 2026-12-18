@@ -88,13 +88,9 @@
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', icon: '<path d="M5 20V10M11 20V4M17 20v-7M21 20H3"/>' },
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Visits, customers and orders', icon: '<path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', icon: '<rect x="3" y="7" width="18" height="11" rx="1.5"/><path d="M7 7v11M11 7v11M15 7v11M19 7v11"/>' },
-    admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', icon: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/>' },
-    /* The admin panel as a supervisor sees it: its Masters page only. */
-    masters: { url: '/admin/#/masters', label: 'Masters', hint: 'The dropdown lists of the forms', icon: '<path d="M8 6h12M8 12h12M8 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>' }
+    admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', icon: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/>' }
   };
-  var ORDER = ['forms', 'dash', 'mkt', 'trk', 'admin', 'masters'];
-  /* What this screen is called in the list: the admin panel is "Masters" to a supervisor. */
-  var hereAs = here;
+  var ORDER = ['forms', 'dash', 'mkt', 'trk', 'admin'];
   var GRID = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>';
 
   /* Where the button goes in each app's own header: always its right-hand end. */
@@ -163,7 +159,7 @@
     var sheet = document.createElement('div'); sheet.id = 'levSheet'; sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-label', 'Switch app');
     var h = '<div class="grip"></div><h2>Switch app</h2>';
     list.forEach(function (a) {
-      var x = APPS[a], on = a === hereAs;
+      var x = APPS[a], on = a === here;
       h += '<a href="' + x.url + '"' + (on ? ' class="on" aria-current="page"' : '') + '><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true">' + x.icon + '</svg></span>' +
         '<span><b>' + x.label + '</b><i>' + x.hint + '</i></span>' + (on ? '<span class="now">You are here</span>' : '') + '</a>';
     });
@@ -208,15 +204,14 @@
   }
   function setApps(apps) {
     list = ORDER.filter(function (a) { return apps && apps.indexOf(a) !== -1; });
-    hereAs = here === 'admin' && list.indexOf('admin') === -1 && list.indexOf('masters') !== -1 ? 'masters' : here;
-    if (list.indexOf(hereAs) === -1) list = [];               // this screen is showing its sign-in
+    if (list.indexOf(here) === -1) list = [];                 // this screen is showing its sign-in
     ensure();
   }
 
   var last = null;
   function check() {
     if (!mine()) { last = null; setApps([]); return; }
-    try { if (localStorage.getItem('lev.last') !== hereAs) localStorage.setItem('lev.last', hereAs); } catch (e) {}   // where the installed app opens next time
+    try { if (localStorage.getItem('lev.last') !== here) localStorage.setItem('lev.last', here); } catch (e) {}   // where the installed app opens next time
     ensure();                                                // the app may have redrawn its header
     var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk;
     if (sig === last) return;
