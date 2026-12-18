@@ -8,7 +8,8 @@ import { promisify } from 'node:util';
 import ExcelJS from 'exceljs';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
-import { rt, wb, run, commit, bridge, apps, runApp, ensureBundleColumns } from '../app.js';
+import { rt, wb, run, commit, bridge, apps, runApp, masters, ensureBundleColumns } from '../app.js';
+import { MasterError } from '../masters.js';
 import { refreshAll, installComputed } from '../store/computed.js';
 
 const gzip = promisify(zlib.gzip) as (b: Buffer) => Promise<Buffer>;
@@ -24,13 +25,14 @@ import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
 import { strongHash, forgetPassword, prepare, settle } from '../passwords.js';
 
-interface Admin { username: string; display: string; super: boolean }
+interface Admin { username: string; display: string; super: boolean; role: string }
 
 class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-async function requireAdmin(req: FastifyRequest): Promise<Admin> {
+/** Whoever holds this sign-in, if their role is one of `roles`. */
+async function requireRole(req: FastifyRequest, roles: string[], refusal: string): Promise<Admin> {
   const h = String(req.headers.authorization || '');
   const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
   if (!token) throw new HttpError(401, 'Sign in first.');
@@ -40,9 +42,19 @@ async function requireAdmin(req: FastifyRequest): Promise<Admin> {
   /* The role is read from the user's row now, not from the session: taking
      admin away from someone takes effect on their very next click. */
   const u: any = rt.call('fFindUser_', [s.username]);
-  if (!u || !u.active || u.role !== 'admin') throw new HttpError(403, 'This area is for administrators.');
-  return { username: u.username, display: u.display, super: isSuper(u.username) };
+  if (!u || !u.active || roles.indexOf(u.role) === -1) throw new HttpError(403, refusal);
+  return { username: u.username, display: u.display, super: u.role === 'admin' && isSuper(u.username), role: u.role };
 }
+
+function requireAdmin(req: FastifyRequest): Promise<Admin> {
+  return requireRole(req, ['admin'], 'This area is for administrators.');
+}
+
+/** The Masters page, and nothing else here: supervisors as well as admins. */
+function requireStaff(req: FastifyRequest): Promise<Admin> {
+  return requireRole(req, STAFF, 'This area is for administrators and supervisors.');
+}
+const STAFF = ['admin', 'supervisor'];
 
 /** Raw data, import and backup: super admins only. */
 async function requireSuper(req: FastifyRequest): Promise<Admin> {
@@ -276,9 +288,9 @@ async function audit(actor: string, action: string, f: {
 
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.setErrorHandler((err: any, _req, reply) => {
-    const status = err instanceof HttpError ? err.status : (err.statusCode || 500);
+    const status = err instanceof HttpError || err instanceof MasterError ? err.status : (err.statusCode || 500);
     if (status >= 500) app.log.error(err);
-    reply.status(status).send({ ok: false, error: status >= 500 && !(err instanceof HttpError) ? 'Something went wrong on the server.' : err.message });
+    reply.status(status).send({ ok: false, error: status >= 500 && !(err instanceof HttpError || err instanceof MasterError) ? 'Something went wrong on the server.' : err.message });
   });
 
   app.post('/api/admin/login', async (req) => {
@@ -291,14 +303,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (!res || !res.ok) throw new HttpError(401, (res && res.error) || 'Could not sign in.');
     attempt.succeeded();
     await settle(b.username, b.password, pass);
-    if (res.user.role !== 'admin') {
+    if (STAFF.indexOf(res.user.role) === -1) {
       await run('api_logout', [res.token]);
-      throw new HttpError(403, 'This area is for administrators.');
+      throw new HttpError(403, 'This area is for administrators and supervisors.');
     }
     return { ok: true, token: res.token, user: res.user };
   });
 
-  app.get('/api/admin/me', async (req) => ({ ok: true, user: await requireAdmin(req) }));
+  /* A supervisor is let in for the Masters page only; every other call below asks for an admin. */
+  app.get('/api/admin/me', async (req) => ({ ok: true, user: await requireStaff(req) }));
 
   app.post('/api/admin/logout', async (req) => {
     const h = String(req.headers.authorization || '');
@@ -579,6 +592,38 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     for (const a of accts) if (a.user.active && a.user.linked) await a.side.save({ username: a.user.username, active: false });
     await audit(me.username, 'user.delete', { detail: { username: target } });
     return { ok: true, users: listPeople() };
+  });
+
+  /* ----------------------------------------------------------- masters */
+  /* The forms' dropdown lists. Admins add and remove; supervisors only add. */
+  const mastersPage = (me: Admin) => ({ ok: true, canRemove: me.role === 'admin', ...masters.catalog() });
+
+  app.get('/api/admin/masters', async (req) => mastersPage(await requireStaff(req)));
+
+  app.post('/api/admin/masters/add', async (req) => {
+    const me = await requireStaff(req);
+    const b = (req.body || {}) as any;
+    const done = await commit(() => masters.add(b.list, b.value, me.username));
+    await audit(me.username, 'masters.add', { detail: { list: done.list, id: String(b.list), value: done.value, ...(done.restored ? { restored: true } : {}) } });
+    return { ...mastersPage(me), value: done.value, restored: done.restored };
+  });
+
+  app.post('/api/admin/masters/remove', async (req) => {
+    const me = await requireStaff(req);
+    if (me.role !== 'admin') throw new HttpError(403, 'Only an admin can remove an option. Supervisors can add.');
+    const b = (req.body || {}) as any;
+    const done = await commit(() => masters.remove(b.list, b.value, me.username));
+    await audit(me.username, 'masters.remove', { detail: { list: done.list, id: String(b.list), value: done.value } });
+    return { ...mastersPage(me), value: done.value };
+  });
+
+  /* Which code a design name fills in. A supervisor may pair a name that has none; changing or removing is an admin's. */
+  app.post('/api/admin/masters/pair', async (req) => {
+    const me = await requireStaff(req);
+    const b = (req.body || {}) as any;
+    const done = await commit(() => masters.pair(b.name, b.code, me.username, me.role === 'admin'));
+    await audit(me.username, 'masters.pair', { detail: { name: done.name, code: done.code, was: done.was, ...(done.addedCode ? { addedCode: true } : {}) } });
+    return { ...mastersPage(me), name: done.name, code: done.code, addedCode: done.addedCode };
   });
 
   app.get('/api/admin/audit', async (req) => {

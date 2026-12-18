@@ -184,6 +184,9 @@ function fResolveOptions_(form) {
       if (f.source.charAt(0) === '@') { out[f.id] = []; return; }  // filled on demand
       var list = fGetList_(f.source);
       if (!list.length && f.fallback) list = f.fallback;
+      /* A code field that takes SET numbers always offers "SET", whatever
+         the sheet's own list holds (FormsSets.gs). */
+      if (f.setNumber && list.indexOf(FOPT.SET_WORD) === -1) list = list.concat([FOPT.SET_WORD]);
       out[f.id] = list;
     });
   });

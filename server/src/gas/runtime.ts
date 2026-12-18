@@ -32,6 +32,8 @@ export class Runtime {
   cache = new MemoryCache();
   private scripts: vm.Script[] = [];
   private g = globalThis as any;
+  /** Run after every reset: what is kept on top of the scripts' own definitions (masters.ts). */
+  afterFresh: (() => void) | null = null;
 
   constructor(public wb: Workbook) {}
 
@@ -96,7 +98,11 @@ export class Runtime {
   /** Reset the logic's globals to what a new Apps Script execution would see. */
   private fresh(): void {
     for (const s of this.scripts) s.runInThisContext();
+    if (this.afterFresh) this.afterFresh();
   }
+
+  /** Reset now, for code that reads the logic's globals without calling into it. */
+  refresh(): void { this.fresh(); }
 
   has(fn: string): boolean { return typeof this.g[fn] === 'function'; }
 

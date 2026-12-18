@@ -11,9 +11,13 @@ import { Bridge } from './mono/bridge.js';
 import { AppRuntime } from './gas/appRuntime.js';
 import { config } from './config.js';
 import { listTriggers } from './gas/services.js';
+import { Masters } from './masters.js';
 
 export const wb = new Workbook(pool);
 export const rt = new Runtime(wb);
+/** The dropdown lists, as changed from the admin panel: laid over the logic's own on every reset. */
+export const masters = new Masters(wb, rt);
+rt.afterFresh = () => masters.apply();
 export const bridge = new Bridge(wb, () => String((rt.global('FORMS_CFG') || {}).LOG_TAB || ''));
 
 /** Further apps, each with its own workbook and settings. */

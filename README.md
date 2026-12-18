@@ -9,7 +9,7 @@ panel for users and data.
 | `/` | The forms app operators use. The same page as before. |
 | `/dashboard` | The production dashboard (Overview, Live, Quality, Costing, Reports…). The same page as before; admins and supervisors sign in. |
 | `/marketing` | Domestic Marketing: field sales (visits, customers, orders). The same app as before, with its own user accounts. |
-| `/admin/` | Admin panel: users, raw data, change log, import and backup. Admin accounts only. |
+| `/admin/` | Admin panel: users, masters (the forms' dropdown lists), raw data, change log, import and backup. Admin accounts only — except Masters, which supervisors can open too. |
 | `/sheets/` | Mono Sheets on the live data (also shown inside the admin panel under Raw data). Super admins only. |
 
 ## How it is put together
@@ -27,6 +27,7 @@ server/
                  computed.ts reproduces the columns the spreadsheet filled with formulas.
   src/gas/       The platform the logic expects (sheet, cache, settings, files, HTTP, jobs).
   src/routes/    forms.ts and dashboard.ts serve the two pages and their calls; admin.ts is the admin panel's API.
+  src/masters.ts The forms' dropdown lists as changed from the admin panel (see "Masters" below).
   src/importer/  Reads a Google Sheets .xlsx export.
   migrations/    Database schema.
   monosheets/    Mono Sheets, copied unchanged from the monosheets project (its public/ folder).
@@ -63,11 +64,64 @@ password. Users can no longer be created from inside the Marketing app.
 
 ## Admins and super admins
 
-An **admin** manages users and reads the change log. A **super admin** is an admin
+An **admin** manages users and the masters, and reads the change log. A **super admin** is an admin
 who can also open Raw data (Mono Sheets), import a workbook, download a backup and
 reload from the database. The username in `SUPER_ADMINS` (default `admin`) is always
 one; a super admin can tick "Super admin" on other admins under Users. An admin
 cannot change, reset the password of, or delete a super admin.
+
+## Masters: the forms' dropdown lists
+
+The admin panel's Masters page lists every dropdown the forms offer, grouped by
+the form it shows in; a list several forms share (grit and filler supplier
+codes, design names, slab sizes…) is listed once, with every form and field it
+reaches. **Admins add and remove options. Supervisors can open this one page
+and only add** — they cannot remove an option, not even one they added.
+
+The lists themselves are written into the logic (`server/legacy/FormsSchema.gs`)
+and that file is not changed. What is added or removed is kept in two tabs of
+New Base and laid over the lists each time the logic runs (`server/src/masters.ts`),
+so the dropdown, the check on submit and a list that follows another answer all
+agree:
+
+- **App Lists** — additions (`List | Value | Added By | Added At`). The same tab
+  the "+ Design name" / "+ Size" buttons on the Container form have always written.
+- **App Lists Removed** — the forms' own entries that were taken out. Deleting a
+  row there (or "Put back" on the page) restores the entry in its old place.
+
+- **App Design Pairs** — which code a design name fills in where that differs
+  from the logic's own table (an empty code means "not paired").
+
+**Design name and code pairs.** In the Production Summary forms and the Formula
+Form, picking a design name fills in its code and picking the code fills in the
+name. The page lists every design name with its code: a new name is added under
+"Design names" and paired here, with a code from the list or a new one (which is
+then added to the code list too). One name has one code. A supervisor can pair a
+name that has none; changing or removing a pair is an admin's. A pair whose code
+is not on the code dropdown is flagged, with a button that puts the code there —
+the Formula Form refuses a code that is not on its list.
+
+**SET numbers (sample slabs).** A SET is a sample slab, not a design: any design
+can be run under any SET number, so no SET number is paired with a design name.
+The design-code dropdown of the Batching Form, the Production Summary forms and
+the Formula Form offers one choice, "SET", which opens a number box; the two are
+saved together in the code's own column as `SET-122`. Under the box the form
+shows the highest SET number used so far (across all four forms), and warns as
+soon as a number already on that form is typed — a warning, not a refusal.
+Production Summary and Formula ask once more on Submit and do not carry the
+number over with "Fill previous values". Batching, where one set is many slabs,
+shows the note with the number of entries so far, does not interrupt Submit, and
+carries the number over. "SET" cannot be removed from the code list or paired
+on the Masters page (`server/legacy/FormsSets.gs`).
+
+Only lists that can be changed are shown. The ones the forms' own logic works
+by (Batching's Line A/B, Bag material, Quality, Repressed, the shift names) and
+the pick-lists that fill themselves from the entries (slabs, bundles, bags) are
+left out and cannot be changed from here. An option another question opens on
+("Other" for the container client) cannot be removed. There is one design-code
+list for Batching, both Production Summary forms and the Formula Form: a code
+added or removed there changes all four. Removing an option never changes entries already saved with it. Every change is
+in the change log.
 
 ## Raw data: Mono Sheets and the database
 

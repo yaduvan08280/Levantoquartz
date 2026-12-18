@@ -492,11 +492,13 @@ function showForm(f, key, keep, done) {
     $('#prefillNote').style.display = (pf && f.prefillLines) ? '' : 'none';
     BI.sig = ''; BI.bags = []; BI.w = {}; BI.loading = false;
     BU.used = null; BU.hit = '';
+    SN.data = null;
     renderForm();
     /* Dispatch's slab list is thousands long and comes from a set difference,
        so it is fetched after the form paints rather than riding along with it. */
     if (f.multiRow) loadDispatchSlabs(false);
     if (usedField()) loadUsedBags();
+    if (setFields().length) loadSetNumbers();
 
     if (keep) {
       restoreValues(keep, false);
@@ -860,6 +862,7 @@ function buildField(f) {
   else                             ctl = buildText(f, f.type === 'textarea');
   box.appendChild(ctl);
   if (f.uniqueLive) box.appendChild(el('div', 'dupnote'));
+  if (f.setOf) { box.appendChild(el('div', 'setwarn')); box.appendChild(el('div', 'sethint')); }
   if (f.type === 'bagpick') box.appendChild(el('div', 'bagwarn'));
   if (f.help) box.appendChild(el('div', 'help', f.help));
   if (f.calcNote) box.appendChild(el('div', 'calcnote'));
@@ -1008,6 +1011,9 @@ function applyLink(f, v) {
   if (!partner) return;
   var other = f.fills.field;
   if (!S.nodes[other] || S.values[other] === partner) return;
+  /* A sample slab: any design can be run under any SET number, so choosing a
+     design name never replaces the SET that was picked. */
+  if (isSetChoice(other)) return;
 
   applyToControl(other, partner);
   var node = S.nodes[other];
@@ -2781,6 +2787,95 @@ function checkUsedBag() {
   if (was !== BU.hit) updateSummary();
 }
 
+/* ================================================ SET numbers ========== */
+/*
+ * Sample slabs. Choosing "SET" in a design-code dropdown opens a number box
+ * (the code field names it in `setNumber`; the box points back in `setOf`).
+ * The server saves the two as one value, "SET-122".
+ *
+ * Under the box: the highest SET number in use, so the next one is in plain
+ * sight, and a warning the moment a number already on this form is typed.
+ * The warning does not block — the same set is honestly filed twice when it
+ * runs over two shifts — but Submit asks once more before it goes. Batching
+ * is the exception (setMany): one set is many slabs, so the note is shown
+ * and Submit is not interrupted.
+ *
+ * Fetched once per form load. If it cannot be fetched there is simply no
+ * hint and no warning; nothing here stops an entry.
+ */
+var SN = { data: null };
+
+function setFields() {
+  var out = [];
+  if (S.form) S.form.sections.forEach(function (s) {
+    s.fields.forEach(function (f) { if (f.setOf) out.push(f); });
+  });
+  return out;
+}
+
+/** Is this field a design code currently set to "SET"? */
+function isSetChoice(id) {
+  var f = fieldById(id);
+  return !!(f && f.setNumber && SN.word() && S.values[id] === SN.word());
+}
+SN.word = function () { return (SN.data && SN.data.word) || 'SET'; };
+
+function loadSetNumbers() {
+  var key = S.form.key;
+  gs('api_setNumbers', S.token, key).then(function (r) {
+    if (!r || !r.ok) return;
+    /* They moved to another form meanwhile: these are not its numbers. */
+    if (!S.form || S.form.key !== key) return;
+    SN.data = r;
+    checkSetNumbers();
+  }, function () { /* offline: no hint, no warning, and nothing blocked */ });
+}
+
+/** The number typed in one SET box, as the server will read it; '' if none. */
+function setTyped(f) {
+  var raw = String(S.values[f.id] == null ? '' : S.values[f.id]).trim();
+  return /^\d+$/.test(raw) ? String(Number(raw)) : '';
+}
+
+/** [{ f, n, where }] for every SET box holding a number this form already has. */
+function setRepeats() {
+  var out = [];
+  if (!SN.data) return out;
+  setFields().forEach(function (f) {
+    if (S.values[f.setOf] !== SN.word()) return;
+    var n = setTyped(f);
+    if (n && SN.data.used && SN.data.used[n] !== undefined) out.push({ f: f, n: n, where: SN.data.used[n] });
+  });
+  return out;
+}
+
+function checkSetNumbers() {
+  var fields = setFields();
+  if (!fields.length) return;
+  var word = SN.word();
+  var hits = {};
+  setRepeats().forEach(function (h) { hits[h.f.id] = h; });
+  fields.forEach(function (f) {
+    var box = S.nodes[f.id];
+    if (!box) return;
+    var warn = box.querySelector('.setwarn'), hint = box.querySelector('.sethint');
+    var h = hits[f.id];
+    if (warn) {
+      warn.textContent = h
+        ? word + '-' + h.n + ' is already filled on this form' + (h.where ? ' (' + h.where + ')' : '') +
+          (f.setMany ? '. Use it only if this slab belongs to that set.' : '. Check the number before you submit.')
+        : '';
+      warn.classList.toggle('on', !!h);
+    }
+    if (hint) {
+      hint.textContent = !SN.data ? ''
+        : SN.data.highest ? 'Highest ' + word + ' number used so far: ' + word + '-' + SN.data.highest + '.'
+        : 'No ' + word + ' number has been used yet.';
+      hint.classList.toggle('on', !!SN.data);
+    }
+  });
+}
+
 /* ============================ prefill confirmation (one per section) ==== */
 /* Carried-over values are the easy way to record the previous slab's numbers
    against this one. Every section that received them must be ticked before
@@ -2865,6 +2960,7 @@ function applyVisibility() {
     }
   });
   if (Object.keys(S.prefilled).length) renderConfirms();
+  checkSetNumbers();
 }
 function activeFields() {
   var out = [];
@@ -3085,6 +3181,7 @@ function refreshLists(btn) {
     if (S.form.multiRow) loadDispatchSlabs(true);   // force: skip the cached copy
     if (bagField()) loadInvoiceBags(true);
     if (usedField()) loadUsedBags();
+    if (setFields().length) loadSetNumbers();
     toast('Lists refreshed from the sheet.', 'good');
   }).catch(function (e) { busy(btn, false); fail(e); });
 }
@@ -3557,6 +3654,18 @@ function doSubmit() {
                        ' more than the invoice weight of ' + kg(over.inv) + '.\n\nSubmit anyway?')) {
     var bn = S.nodes[bagField().id];
     bn && bn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  /* A SET number this form already holds: allowed, but only on purpose.
+     Not asked where a repeat is the normal case (setMany: every slab of a
+     set carries its number) — the note under the box has already said so. */
+  var again = setRepeats().filter(function (h) { return !h.f.setMany; });
+  if (again.length && !confirm(again.map(function (h) {
+        return SN.word() + '-' + h.n + ' is already filled on this form' + (h.where ? ' (' + h.where + ')' : '') + '.';
+      }).join('\n') + (SN.data.highest ? '\n\nHighest ' + SN.word() + ' number used so far: ' + SN.word() + '-' + SN.data.highest + '.' : '') +
+      '\n\nSubmit anyway?')) {
+    var sn = S.nodes[again[0].f.id];
+    sn && sn.scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
   }
   var payload = JSON.parse(JSON.stringify(S.values));
