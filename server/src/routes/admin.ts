@@ -9,7 +9,7 @@ import ExcelJS from 'exceljs';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
 import { config } from '../config.js';
-import { rt, wb, run, commit, bridge, apps, runApp } from '../app.js';
+import { rt, wb, run, commit, bridge, apps, runApp, ensureBundleColumns } from '../app.js';
 import { refreshAll, installComputed } from '../store/computed.js';
 
 const gzip = promisify(zlib.gzip) as (b: Buffer) => Promise<Buffer>;
@@ -626,6 +626,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (!incoming) throw new HttpError(400, 'The workbook has no "' + usersName + '" tab, so nobody could sign in afterwards. Is this the right file? Nothing was imported.');
     await commit(() => {
       wb.replaceAll(parsed.tabs, book);
+      ensureBundleColumns();
       refreshAll(wb);
     });
     rt.cache.clearData();
@@ -747,6 +748,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     let done: { tabs: number; rows: number };
     try { done = await wb.restoreDump(dump); }
     catch (e: any) { throw new HttpError(400, String((e && e.message) || e)); }
+    await commit(() => ensureBundleColumns());
     installComputed(wb);
     refreshAll(wb);
     rt.cache.clearData();
