@@ -31,10 +31,29 @@ export async function boot(): Promise<void> {
   installComputed(wb);
   refreshAll(wb);
   rt.load();
+  ensureBundleColumns();
   for (const a of apps) { a.load(); bridge.titles[a.id] = a.opts.title; }
   await firstRun();
   await ensureJobs();
   bridge.settle();
+}
+
+/**
+ * Every bundle on the Bundles tab needs a column of its own on the Trolley
+ * Form tab, or a Trolley entry for it has nowhere to record its slabs and
+ * the bundle can never be emptied. A missing one is added at the end.
+ */
+export function ensureBundleColumns(): void {
+  const bundles = wb.rawTab('Bundles'), trolley = wb.rawTab('Trolley Form');
+  if (!bundles || !trolley || !(trolley.rows[0] || []).length) return;
+  const name = (v: unknown) => { const m = /^(BN\s*\d+)\s*$/i.exec(String(v === null || v === undefined ? '' : v).trim()); return m ? m[1].replace(/\s+/g, '').toUpperCase() : ''; };
+  const have = new Set((trolley.rows[0] || []).map(name).filter(Boolean));
+  for (const h of (bundles.rows[0] || []).slice(3)) {
+    const n = name(h);
+    if (!n || have.has(n)) continue;
+    trolley.set(1, (trolley.rows[0] || []).length + 1, n);
+    have.add(n);
+  }
 }
 
 /**

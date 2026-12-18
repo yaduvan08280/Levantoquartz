@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { rt, run } from '../app.js';
+import { rt, run, wb } from '../app.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
 import { PHONE_CSS } from './phone.js';
 
@@ -45,6 +45,20 @@ const BRIDGE = `<script>
   window.google = { script: { run: runner(null, null) } };
 })();
 </script>`;
+
+function lateBundleSlabs(bundle: string): string[] {
+  const t = wb.tab('Bundles');
+  const want = bundle.trim().toUpperCase();
+  if (!t || !want) return [];
+  const head = t.rows[0] || [];
+  for (let c = 4; c <= head.length; c++) {
+    if (String(head[c - 1] === null || head[c - 1] === undefined ? '' : head[c - 1]).trim().toUpperCase() !== want) continue;
+    const out: string[] = [];
+    for (let r = 2; r <= t.lastRow(); r++) { const v = String(t.get(r, c) || '').trim(); if (v && out.indexOf(v) === -1) out.push(v); }
+    return out;
+  }
+  return [];
+}
 
 let template: { head: string; tail: string } | null = null;
 
@@ -104,7 +118,11 @@ export async function formsRoutes(app: FastifyInstance): Promise<void> {
       return { ok: false, error: 'Give it a few seconds, then try again.' };
     }
     try {
-      const result = await run(fn, args);
+      let result = await run(fn, args);
+      /* The Trolley form reads the first sixty bundle columns. A bundle past
+         them that was filled by mistake (BN61) must still be emptiable: its
+         slabs are read here from its own column. */
+      if (fn === 'api_bundleSlabs' && Array.isArray(result) && !result.length) result = lateBundleSlabs(String(args[1] || ''));
       if (attempt && result && (result as any).ok) { attempt.succeeded(); await settle(args[0], typed, String(args[1])); }
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {

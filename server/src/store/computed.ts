@@ -57,6 +57,7 @@ function slabPrefix(line: string, d: Date): string {
   return line + yy + String.fromCharCode(65 + d.getMonth()) + dd;
 }
 
+const BUNDLES_IN_USE = 60;       // BN01..BN60, columns D..BK of Bundles
 const SLAB_SEQUENCE = 110;       // SEQUENCE(110,1): slab numbers issued per line per day
 const AVAILABLE_SCAN = 199;      // C2:C200
 
@@ -199,17 +200,25 @@ const providers: Provider[] = [
            REDUCE({"Email","Bundle Number","Slab Number"},
              FILTER(ROW('Trolley Form'!A2:A), 'Trolley Form'!C2:C<>""), LAMBDA(acc, r,
                … TEXTJOIN(",", TRUE, INDEX('Trolley Form'!D:AV, r)) …))
-         D:AV is BN01–BN45. The later bundle columns are not in the formula's
-         range, so slabs unloaded from BN46–BN60 are never counted here. */
+         The sheet's formula read D:AV, which is BN01–BN45 only: the tab goes
+         on with fifteen empty "BN46 *" … "BN60 *" columns and then the real
+         BN46–BN60, so a Trolley entry for one of those was saved but never
+         counted, and the bundle stayed "filled" for good. Every bundle column
+         is read here instead, found by its heading rather than its position. */
       const tEmail: Cell[] = ['Email'], tBundle: Cell[] = ['Bundle Number'], tSlab: Cell[] = ['Slab Number'];
       const trolley = wb.rawTab('Trolley Form');
+      const bundleCols: number[] = [];
+      if (trolley) {
+        const width = (trolley.rows[0] || []).length;
+        for (let c = 4; c <= width; c++) if (/^BN\s*\d+/i.test(text(trolley, 1, c))) bundleCols.push(c);
+      }
       if (trolley) {
         for (let r = 2; r <= trolley.rows.length; r++) {
           const bundle = text(trolley, r, 3);
           if (bundle === '') continue;
           const email = text(trolley, r, 2);
           const joined: string[] = [];
-          for (let c = 4; c <= 48; c++) {
+          for (const c of bundleCols) {
             const v = text(trolley, r, c);
             if (v !== '') joined.push(v);
           }
@@ -270,6 +279,10 @@ const providers: Provider[] = [
           pairs.push([text(sn, r, 38).toUpperCase(), text(sn, r, 39)]);
         }
       }
+      /* The plant has sixty bundles (FORMS_BUNDLE_N); the tab has a sixty-first
+         heading, BN61, which was once picked by mistake. A heading past the
+         sixtieth is never offered as available, so nothing more goes into it.
+         If it holds slabs it still shows as filled, so that it can be emptied. */
       const empty: Cell[] = [], filled: Cell[] = [];
       for (let c = 4; c <= 64; c++) {
         const name = text(tab, 1, c);
@@ -277,7 +290,7 @@ const providers: Provider[] = [
           : pairs.filter((p) => p[0] === name.toUpperCase() && p[0] !== '').map((p) => p[1]);
         tab.setComputedColumn(c, 2, slabs);
         if (name === '') continue;
-        if (String(slabs[0] === undefined ? '' : slabs[0]).trim() === '') empty.push(name);
+        if (String(slabs[0] === undefined ? '' : slabs[0]).trim() === '') { if (c <= BUNDLES_IN_USE + 3) empty.push(name); }
         else filled.push(name);
       }
       /* FILTER with nothing to return is an error cell, and that is what the
