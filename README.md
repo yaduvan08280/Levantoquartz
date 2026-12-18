@@ -89,13 +89,26 @@ agree:
 - **App Lists Removed** — the forms' own entries that were taken out. Deleting a
   row there (or "Put back" on the page) restores the entry in its old place.
 
-A few lists are shown as *Fixed* because the form's own logic works by their
-choices (Batching's Line A/B, Bag material, the shift names…), and an option
-another question opens on ("Other" for the container client) cannot be removed.
-Batching's design codes live in column E of the "unique codes" tab and are
-edited there by the page. Slab, bundle and bag pick-lists fill themselves from
-the entries and are only listed for reference. Removing an option never changes
-entries already saved with it. Every change is in the change log.
+- **App Design Pairs** — which code a design name fills in where that differs
+  from the logic's own table (an empty code means "not paired").
+
+**Design name and code pairs.** In the Production Summary forms and the Formula
+Form, picking a design name fills in its code and picking the code fills in the
+name. The page lists every design name with its code: a new name is added under
+"Design names" and paired here, with a code from the list or a new one (which is
+then added to the code list too). One name has one code. A supervisor can pair a
+name that has none; changing or removing a pair is an admin's. A pair whose code
+is not on the code dropdown is flagged, with a button that puts the code there —
+the Formula Form refuses a code that is not on its list.
+
+Only lists that can be changed are shown. The ones the forms' own logic works
+by (Batching's Line A/B, Bag material, Quality, Repressed, the shift names) and
+the pick-lists that fill themselves from the entries (slabs, bundles, bags) are
+left out and cannot be changed from here. An option another question opens on
+("Other" for the container client) cannot be removed. Batching's design codes
+live in column E of the "unique codes" tab and are edited there by the page.
+Removing an option never changes entries already saved with it. Every change is
+in the change log.
 
 ## Raw data: Mono Sheets and the database
 

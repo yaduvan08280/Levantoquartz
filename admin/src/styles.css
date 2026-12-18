@@ -183,7 +183,12 @@ select.pick { font: inherit; padding: 8px 10px; border: 1px solid #d6d1c4; borde
 .opt.gone { gap: 8px; color: var(--ink3); border-style: dashed; }
 .legend { font-size: 12px; color: var(--ink2); margin-top: 8px !important; } .legend .opt { min-height: 0; padding: 1px 8px; font-size: 12px; margin-right: 4px; }
 .addrow { display: flex; gap: 8px; max-width: 480px; }
-details.live summary { cursor: pointer; font-weight: 600; } details.live[open] summary { margin-bottom: 8px; }
-details.live .tbl { margin: 0 -20px -18px; width: calc(100% + 40px); }
-@media (max-width: 820px) { details.live .tbl { margin: 0 -14px -14px; width: calc(100% + 28px); } }
+.pairs { margin: 0 -16px -16px; width: calc(100% + 32px); border-top: 1px solid var(--line); }
+.pairs td { vertical-align: middle; padding-top: 7px; padding-bottom: 7px; }
+.codecell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.codecell select.pick { min-width: 170px; padding: 6px 8px; } .codecell input { width: 170px; padding: 6px 9px; }
+.codecell .pill { margin: 0; text-transform: none; }
+/* A header with several pills: on a phone they go under the title, not beside it. */
+@media (max-width: 820px) { .ml-h.roomy { flex-wrap: wrap; row-gap: 6px; } .ml-h.roomy .ml-t { flex: 1 1 calc(100% - 30px); } .ml-h.roomy .ml-t + .pill { margin-left: 20px; } }
+@media (max-width: 820px) { .pairs { margin: 0 -14px -14px; width: calc(100% + 28px); } .codecell select.pick, .codecell input { flex: 1 1 150px; } }
 @media (pointer: coarse), (max-width: 760px) { .opt { min-height: 36px; } .opt .x { width: 32px; height: 32px; font-size: 20px; } }

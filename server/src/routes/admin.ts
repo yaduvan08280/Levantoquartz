@@ -617,6 +617,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return { ...mastersPage(me), value: done.value };
   });
 
+  /* Which code a design name fills in. A supervisor may pair a name that has none; changing or removing is an admin's. */
+  app.post('/api/admin/masters/pair', async (req) => {
+    const me = await requireStaff(req);
+    const b = (req.body || {}) as any;
+    const done = await commit(() => masters.pair(b.name, b.code, me.username, me.role === 'admin'));
+    await audit(me.username, 'masters.pair', { detail: { name: done.name, code: done.code, was: done.was, ...(done.addedCode ? { addedCode: true } : {}) } });
+    return { ...mastersPage(me), name: done.name, code: done.code, addedCode: done.addedCode };
+  });
+
   app.get('/api/admin/audit', async (req) => {
     await requireAdmin(req);
     const q = (req.query || {}) as any;

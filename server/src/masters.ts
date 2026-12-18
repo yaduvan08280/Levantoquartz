@@ -16,8 +16,16 @@
  *       the schema's own entries that were taken out. Deleting a row here
  *       puts the entry back.
  *
+ *   "App Design Pairs"    Design Name | Design Code | Set By | Set At
+ *       which code a design name fills in (and the other way round) where it
+ *       differs from the logic's own table. An empty code means "not paired".
+ *
  * One list is not in the logic at all: Batching's design codes are a column
  * of the "unique codes" tab. That one is edited where it lives.
+ *
+ * Lists the logic itself works by (Batching's Line A/B, Bag material, the
+ * shift names…) are found and left exactly as written: they are neither
+ * shown on the page nor changed by anything in these tabs.
  */
 import type { Tab, Workbook } from './store/workbook.js';
 import type { Runtime } from './gas/runtime.js';
@@ -26,6 +34,8 @@ export const ADD_TAB = 'App Lists';
 export const REMOVED_TAB = 'App Lists Removed';
 const ADD_HEAD = ['List', 'Value', 'Added By', 'Added At'];
 const REMOVED_HEAD = ['List', 'Value', 'Removed By', 'Removed At'];
+export const PAIR_TAB = 'App Design Pairs';
+const PAIR_HEAD = ['Design Name', 'Design Code', 'Set By', 'Set At'];
 const STAMP = 'dd/MM/yyyy HH:mm:ss';
 const MAX_LEN = 80;
 
@@ -86,6 +96,9 @@ const FIXED: Record<string, string> = {
   'prodSummaryB.shift': 'Fixed: the dashboard reads production by these two shift names.'
 };
 
+/** The one linked pair of dropdowns: picking a design name fills its code in, and the other way round. */
+const PAIR = { map: 'DESIGN_NAME_TO_CODE', inverse: 'DESIGN_CODE_TO_NAME', names: 'SUMMARY_DESIGN_NAME', codes: 'SUMMARY_DESIGN_CODE' };
+
 /** Lists kept as a column of a data tab (a key of the logic's FORMS_LISTS). */
 const SHEET_LISTS: Record<string, string> = { designCodes: 'Design codes (Batching)' };
 
@@ -108,12 +121,22 @@ export interface MasterList {
   /** The form's own entries that were taken out, and can be put back. */
   removed: { value: string; by: string; at: string }[];
   uses: MasterUse[];
-  /** Why the whole list cannot be changed, if it cannot. */
-  locked: string;
   /** Why nothing can be added right now, if nothing can. */
   noAdd: string;
   /** Where a sheet list lives. */
   where: string;
+}
+
+export interface MasterPairs {
+  /** The fields that fill each other in. */
+  uses: MasterUse[];
+  /** The two lists the pairs are made from. */
+  namesList: { id: string; title: string };
+  codesList: { id: string; title: string };
+  /** Every design name on the list, with the code it fills in ('' when it has none). */
+  rows: { name: string; code: string; by: string; at: string; offList: boolean }[];
+  /** Every code on the code list. */
+  codes: string[];
 }
 
 interface Def {
@@ -129,7 +152,8 @@ interface Def {
 }
 
 interface Row { value: string; by: string; at: string }
-interface Overrides { added: Map<string, Row[]>; removed: Map<string, Map<string, Row>> }
+interface PairRow { name: string; code: string; by: string; at: string }
+interface Overrides { added: Map<string, Row[]>; removed: Map<string, Map<string, Row>>; pairs: Map<string, PairRow> }
 
 const clean = (v: unknown) => String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim();
 /** Two spellings of one entry: case and spacing do not make a new option. */
@@ -143,8 +167,10 @@ function colLetter(n: number): string {
 
 export class Masters {
   private defs = new Map<string, Def>();
-  private live: { form: string; label: string; from: string }[] = [];
-  private cache: { key: string; a: Tab | null; r: Tab | null; value: Overrides } | null = null;
+  private pairUses: MasterUse[] = [];
+  /** The logic's own name -> code table, as written. */
+  private pairBase: Record<string, string> = {};
+  private cache: { key: string; a: Tab | null; r: Tab | null; p: Tab | null; value: Overrides } | null = null;
   private warned = false;
 
   constructor(private wb: Workbook, private rt: Runtime) {}
@@ -152,10 +178,10 @@ export class Masters {
   /* ----------------------------------------------------- the two tabs -- */
 
   private overrides(): Overrides {
-    const a = this.wb.rawTab(ADD_TAB), r = this.wb.rawTab(REMOVED_TAB);
+    const a = this.wb.rawTab(ADD_TAB), r = this.wb.rawTab(REMOVED_TAB), p = this.wb.rawTab(PAIR_TAB);
     const stamp = (t: Tab | null) => (t ? t.version + ':' + t.structVersion + ':' + t.lastRow() : '-');
-    const key = stamp(a) + '|' + stamp(r);
-    if (this.cache && this.cache.key === key && this.cache.a === a && this.cache.r === r) return this.cache.value;
+    const key = stamp(a) + '|' + stamp(r) + '|' + stamp(p);
+    if (this.cache && this.cache.key === key && this.cache.a === a && this.cache.r === r && this.cache.p === p) return this.cache.value;
     const read = (t: Tab | null): Map<string, Row[]> => {
       const out = new Map<string, Row[]>();
       if (!t) return out;
@@ -170,8 +196,14 @@ export class Masters {
     };
     const removed = new Map<string, Map<string, Row>>();
     for (const [list, rows] of read(r)) removed.set(list, new Map(rows.map((x) => [norm(x.value), x])));
-    const value: Overrides = { added: read(a), removed };
-    this.cache = { key, a, r, value };
+    /* One row per design name; a later row for the same name overrules an earlier one. */
+    const pairs = new Map<string, PairRow>();
+    if (p) for (let i = 2; i <= p.lastRow(); i++) {
+      const name = clean(p.display(i, 1));
+      if (name) pairs.set(norm(name), { name, code: clean(p.display(i, 2)), by: String(p.display(i, 3) || '').trim(), at: String(p.display(i, 4) || '').trim() });
+    }
+    const value: Overrides = { added: read(a), removed, pairs };
+    this.cache = { key, a, r, p, value };
     return value;
   }
 
@@ -211,7 +243,7 @@ export class Masters {
     const fieldLabel = new Map<string, string>();
     const fixed = new Map<string, string>();             // "form.field" -> why
     const keep = new Map<string, Map<string, string>>(); // "form.field" -> value -> why
-    const live: { form: string; label: string; from: string }[] = [];
+    const pairUses: MasterUse[] = [];
     const sheets: Def[] = [];
     const lists: Record<string, { tab: string; col: number; row: number }> = g.FORMS_LISTS || {};
 
@@ -233,6 +265,7 @@ export class Masters {
           const label = clean(f.label), k = fk + '.' + f.id;
           fieldLabel.set(k, label);
           opens(fk, f.showWhen, '"' + label + '"');
+          if (f.fills && f.fills.map) pairUses.push({ form: fk, label, note: '' });
           const use = (arr: unknown, note: string): Def | null => {
             if (!Array.isArray(arr)) return null;
             const parents = derivedOf.get(arr);
@@ -267,9 +300,6 @@ export class Masters {
               d.uses.push({ form: fk, label, note: '' });
               const fb = use(f.fallback, 'only while "' + SHEET_LISTS[f.source] + '" is empty');
               if (fb) d.sheet!.fallback = fb.title;
-            } else {
-              const stage = (g.FORMS_STAGE_LISTS || {})[f.source];
-              live.push({ form: fk, label, from: stage ? 'the slabs waiting at this stage' : f.source.charAt(0) === '@' || !src ? 'worked out from the entries' : 'the "' + src.tab + '" tab' });
             }
           }
         }
@@ -287,7 +317,7 @@ export class Masters {
     }
     const out = new Map<string, Def>();
     for (const d of all.concat(sheets)) if (d.uses.length && !out.has(d.id)) out.set(d.id, d);
-    this.live = live;
+    this.pairUses = pairUses;
     return out;
   }
 
@@ -304,6 +334,18 @@ export class Masters {
     return out;
   }
 
+  /** Design name -> code as it stands: the logic's own table with the changes laid over it. */
+  private pairsNow(ov: Overrides): Map<string, string> {
+    const out = new Map<string, string>(), keyOf = new Map<string, string>();
+    for (const k of Object.keys(this.pairBase)) { out.set(k, String(this.pairBase[k])); keyOf.set(norm(k), k); }
+    for (const [n, o] of ov.pairs) {
+      const old = keyOf.get(n);
+      if (old !== undefined) { out.delete(old); keyOf.delete(n); }
+      if (o.code) { out.set(o.name, o.code); keyOf.set(n, o.name); }
+    }
+    return out;
+  }
+
   /** Runs after every reset of the logic's globals. Must never be the reason a form fails. */
   apply(): void {
     try {
@@ -311,6 +353,8 @@ export class Masters {
       if (!g.FOPT || !g.FORM_DEFS) return;
       const defs = this.discover(g);
       const ov = this.overrides();
+      const table = g.FOPT[PAIR.map];
+      this.pairBase = table && typeof table === 'object' ? { ...table } : {};
       if (ov.added.size || ov.removed.size) {
         for (const d of defs.values()) {
           if (d.kind !== 'list' || d.locked) continue;
@@ -327,6 +371,19 @@ export class Masters {
           const now = DERIVED[name].build(g.FOPT);
           arr.length = 0;
           for (const v of now) arr.push(v);
+        }
+      }
+      if (ov.pairs.size && table && typeof table === 'object') {
+        /* Keys are spelled as the dropdowns spell them: the form looks a choice up by its exact text. */
+        const spell = (list: unknown, v: string) => (Array.isArray(list) && list.find((x) => norm(x) === norm(v))) || v;
+        const now = this.pairsNow(ov);
+        const inverse = g.FOPT[PAIR.inverse];
+        for (const k of Object.keys(table)) delete table[k];
+        if (inverse && typeof inverse === 'object') for (const k of Object.keys(inverse)) delete inverse[k];
+        for (const [name, code] of now) {
+          const n = spell(g.FOPT[PAIR.names], name), c = spell(g.FOPT[PAIR.codes], code);
+          table[n] = c;
+          if (inverse && typeof inverse === 'object') inverse[c] = n;
         }
       }
       this.defs = defs;
@@ -366,7 +423,7 @@ export class Masters {
       const noAdd = !tab ? 'There is no "' + s.tab + '" tab yet.'
         : !options.length && s.fallback ? 'This list is empty, so the form is using "' + s.fallback + '" instead. Change that list.'
         : '';
-      return { id: d.id, title: d.title, kind: 'sheet', options, removed: [], uses: d.uses, locked: '', noAdd, where };
+      return { id: d.id, title: d.title, kind: 'sheet', options, removed: [], uses: d.uses, noAdd, where };
     }
     const gone = d.locked ? undefined : ov.removed.get(d.id);
     const options: MasterOption[] = [];
@@ -387,17 +444,33 @@ export class Masters {
       }
     }
     /* Taken out and then added again: it is on the list, not waiting to be put back. */
-    return { id: d.id, title: d.title, kind: 'list', options, removed: removed.filter((r) => !seen.has(norm(r.value))), uses: d.uses, locked: d.locked, noAdd: '', where: '' };
+    return { id: d.id, title: d.title, kind: 'list', options, removed: removed.filter((r) => !seen.has(norm(r.value))), uses: d.uses, noAdd: '', where: '' };
   }
 
-  /** Everything the Masters page shows. */
-  catalog(): { lists: MasterList[]; forms: { key: string; no: number; title: string; abbr: string }[]; live: { form: string; label: string; from: string }[] } {
+  private pairs(defs: Map<string, Def>, ov: Overrides): MasterPairs | null {
+    const g = globalThis as any;
+    const byName = (name: string) => Array.from(defs.values()).find((d) => d.name === name && d.kind === 'list' && !d.locked);
+    const names = byName(PAIR.names), codes = byName(PAIR.codes);
+    if (!names || !codes || !g.FOPT || typeof g.FOPT[PAIR.map] !== 'object' || !this.pairUses.length) return null;
+    const now = new Map<string, string>();
+    for (const [name, code] of this.pairsNow(ov)) now.set(norm(name), code);
+    const codeList = this.describe(codes, ov).options.map((o) => o.value);
+    const onList = new Map(codeList.map((c) => [norm(c), c]));
+    const rows = this.describe(names, ov).options.map((o) => {
+      const n = norm(o.value), code = now.get(n) || '', set = ov.pairs.get(n);
+      return { name: o.value, code: onList.get(norm(code)) || code, by: set ? set.by : '', at: set ? set.at : '', offList: !!code && !onList.has(norm(code)) };
+    });
+    return { uses: this.pairUses, namesList: { id: names.id, title: names.title }, codesList: { id: codes.id, title: codes.title }, rows, codes: codeList };
+  }
+
+  /** Everything the Masters page shows: the lists that can be changed, and the name-code pairs. */
+  catalog(): { lists: MasterList[]; forms: { key: string; no: number; title: string; abbr: string }[]; pairs: MasterPairs | null } {
     const defs = this.fresh();
     const ov = this.overrides();
     const g = globalThis as any;
     const forms = ((g.FORM_KEYS || []) as string[]).filter((k) => g.FORM_DEFS[k])
       .map((k) => ({ key: k, no: g.FORM_DEFS[k].no, title: g.FORM_DEFS[k].title, abbr: g.FORM_DEFS[k].abbr }));
-    return { lists: Array.from(defs.values()).map((d) => this.describe(d, ov)), forms, live: this.live };
+    return { lists: Array.from(defs.values()).filter((d) => !d.locked).map((d) => this.describe(d, ov)), forms, pairs: this.pairs(defs, ov) };
   }
 
   /* --------------------------------------------------------- changing -- */
@@ -482,5 +555,49 @@ export class Masters {
     }
     this.settle(d);
     return { list: d.title, value: hit.value };
+  }
+
+  /**
+   * Pair a design name with a code, or (empty code) take its pair away. Call
+   * inside commit(). `mayChange`: whoever asks may replace or remove a pair
+   * that exists; without it only a name that has none can be given one.
+   */
+  pair(rawName: unknown, rawCode: unknown, actor: string, mayChange: boolean): { name: string; code: string; was: string; addedCode: boolean } {
+    const defs = this.fresh();
+    let ov = this.overrides();
+    const page = this.pairs(defs, ov);
+    if (!page) throw new MasterError(404, 'There are no design pairs to manage.');
+    const row = page.rows.find((r) => norm(r.name) === norm(rawName));
+    if (!row) throw new MasterError(404, '"' + clean(rawName) + '" is not on the ' + page.namesList.title + ' list. Add it there first.');
+    let code = clean(rawCode);
+    if (code.length > MAX_LEN) throw new MasterError(400, 'That is longer than ' + MAX_LEN + ' characters.');
+    if (norm(code) === norm(row.code)) throw new MasterError(409, code ? '"' + row.name + '" is already paired with ' + row.code + '.' : '"' + row.name + '" has no pair.');
+    if (row.code && !mayChange) throw new MasterError(403, 'Only an admin can change or remove a pair. A supervisor can pair a name that has none.');
+    let addedCode = false;
+    if (code) {
+      /* One name, one code: the code fills its name in too, and it can only name one. */
+      const taken = page.rows.find((r) => r.code && norm(r.code) === norm(code));
+      if (taken) throw new MasterError(409, code + ' is already paired with "' + taken.name + '". Take that pair away first.');
+      const known = page.codes.find((c) => norm(c) === norm(code));
+      if (known) code = known;
+      else {
+        /* A code the forms do not offer yet: it goes on the code list as well, or the form could not show it. */
+        code = this.add(page.codesList.id, code, actor).value;
+        addedCode = true;
+        ov = this.overrides();
+      }
+    }
+    const n = norm(row.name);
+    const t = this.tab(PAIR_TAB, PAIR_HEAD);
+    for (let i = t.lastRow(); i >= 2; i--) if (norm(t.display(i, 1)) === n) t.deleteRows(i, 1);
+    /* Back to what the logic's own table says: nothing needs keeping. */
+    const baseKey = Object.keys(this.pairBase).find((k) => norm(k) === n);
+    const base = baseKey === undefined ? '' : String(this.pairBase[baseKey]);
+    if (norm(base) !== norm(code)) {
+      const r = t.lastRow() + 1;
+      t.set(r, 1, row.name); if (code) t.set(r, 2, code); t.set(r, 3, actor); t.set(r, 4, new Date(), STAMP);
+    }
+    this.rt.refresh();
+    return { name: row.name, code, was: row.code, addedCode };
   }
 }

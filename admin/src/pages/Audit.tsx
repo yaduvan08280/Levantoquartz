@@ -4,7 +4,7 @@ import { api, type AuditEntry } from '../api';
 const LABEL: Record<string, string> = {
   'data.edit': 'Cell edited', 'data.rows': 'Rows changed', 'data.bulk': 'Bulk edit', 'user.create': 'User added',
   'user.update': 'User changed', 'user.delete': 'User deleted', 'tab.create': 'Tab added', 'tab.update': 'Tab changed',
-  'masters.add': 'Dropdown option added', 'masters.remove': 'Dropdown option removed',
+  'masters.add': 'Dropdown option added', 'masters.remove': 'Dropdown option removed', 'masters.pair': 'Design pair changed',
   import: 'Data imported', reload: 'Data reloaded', backup: 'Full backup downloaded', restore: 'Full backup restored'
 };
 
@@ -28,6 +28,7 @@ function describe(e: AuditEntry) {
     const bits = Object.keys(rest).map((k) => k + (rest[k] === true || rest[k] === 'changed' ? '' : ': ' + String(rest[k])));
     return <><b>{username}</b>{bits.length ? ' — ' + bits.join(', ') : ''}</>;
   }
+  if (e.action === 'masters.pair') return <><b>{e.detail?.name}</b>: <del>{e.detail?.was || '(not paired)'}</del> &rarr; <ins>{e.detail?.code || '(not paired)'}</ins>{e.detail?.addedCode ? ' — code added to the list' : ''}</>;
   if (e.action.startsWith('masters.')) return <><b>{e.detail?.list}</b> — {e.detail?.value}{e.detail?.restored ? ' (put back)' : ''}</>;
   if (e.action === 'addrows') return <>{e.detail?.file} — {(e.detail?.tabs || []).map((t: any) => t.rows + ' rows added to ' + t.tab).join(', ')}</>;
   if (e.action === 'import') return <>{e.detail?.file} — {(e.detail?.tabs || []).length} tabs</>;
