@@ -43,7 +43,7 @@
 <script>
 (function () {
   var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token'];
-  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/', masters: '/admin/#/masters' };
+  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/' };
   var PATH = { '/': 'forms', '/forms': 'forms', '/dashboard': 'dash', '/marketing': 'mkt', '/tracker': 'trk', '/admin': 'admin', '/admin/': 'admin' };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   var $ = function (id) { return document.getElementById(id); };
@@ -54,8 +54,7 @@
   if (!/^\/(?!\/)/.test(next) || /^\/(login|start|api)\b/.test(next)) next = '';
   function land(apps) {
     var app = PATH[next.split('?')[0].split('#')[0]];
-    /* The admin panel is open to a supervisor too, for its Masters page. */
-    if (next && (!app || apps.indexOf(app) !== -1 || (app === 'admin' && apps.indexOf('masters') !== -1))) return next;
+    if (next && (!app || apps.indexOf(app) !== -1)) return next;
     var last = ''; try { last = localStorage.getItem('lev.last') || ''; } catch (e) {}
     return URLS[apps.indexOf(last) !== -1 ? last : apps[0]] || '/start?choose';
   }

@@ -7,13 +7,12 @@ import { Data } from './pages/Data';
 import { Audit } from './pages/Audit';
 import { Backup } from './pages/Backup';
 
-interface Me { username: string; display: string; super: boolean; role: string }
+interface Me { username: string; display: string; super: boolean }
 type Page = 'overview' | 'users' | 'masters' | 'data' | 'audit' | 'backup';
-/* `staff`: open to supervisors as well. Everything else is for admins. */
-const PAGES: { id: Page; label: string; short: string; chip: string; superOnly?: boolean; staff?: boolean }[] = [
+const PAGES: { id: Page; label: string; short: string; chip: string; superOnly?: boolean }[] = [
   { id: 'overview', label: 'Overview', short: 'Overview', chip: 'OV' },
   { id: 'users', label: 'Users', short: 'Users', chip: 'US' },
-  { id: 'masters', label: 'Masters', short: 'Masters', chip: 'MS', staff: true },
+  { id: 'masters', label: 'Masters', short: 'Masters', chip: 'MS', superOnly: true },
   { id: 'data', label: 'Raw data', short: 'Data', chip: 'DT', superOnly: true },
   { id: 'audit', label: 'Change log', short: 'Log', chip: 'LG' },
   { id: 'backup', label: 'Import & backup', short: 'Backup', chip: 'BK', superOnly: true }
@@ -35,7 +34,7 @@ export function App() {
     addEventListener('hashchange', onHash);
     if (getToken()) {
       api('/me').then((r) => setMe(r.user)).catch((e) => {
-        /* Signed in, but neither an administrator nor a supervisor: their own apps, not a sign-in form. */
+        /* Signed in, but not an administrator: their own apps, not a sign-in form. */
         if (e && e.status === 403) { location.replace('/start?choose&denied=admin'); return; }
         setToken(null);
       }).finally(() => setChecking(false));
@@ -45,9 +44,8 @@ export function App() {
 
   if (checking) return <div className="center muted">Loading…</div>;
   if (!me) { toSignIn(); return <div className="center muted">Opening the sign-in page…</div>; }
-  const admin = me.role === 'admin';
-  const pages = PAGES.filter((p) => (admin ? !p.superOnly || me.super : !!p.staff));
-  const shown: Page = pages.some((p) => p.id === page) ? page : pages[0].id;
+  const pages = PAGES.filter((p) => !p.superOnly || me.super);
+  const shown: Page = pages.some((p) => p.id === page) ? page : 'overview';
 
   const go = (p: Page) => { location.hash = '#/' + p; };
 
@@ -60,7 +58,7 @@ export function App() {
   return (
     <div className="shell">
       <aside className="side">
-        <div className="brand"><img className="mark" src="/icons/icon-192.png" alt="" /><div><b>Levanto</b><span>{admin ? 'Admin' : 'Masters'}</span></div></div>
+        <div className="brand"><img className="mark" src="/icons/icon-192.png" alt="" /><div><b>Levanto</b><span>Admin</span></div></div>
         <nav>
           {pages.map((p) => (
             <button key={p.id} className={'nav' + (shown === p.id ? ' on' : '')} onClick={() => go(p.id)}>

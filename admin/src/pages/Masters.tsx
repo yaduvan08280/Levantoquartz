@@ -26,7 +26,7 @@ interface Pairs {
   rows: { name: string; code: string; by: string; at: string; offList: boolean }[];
   codes: string[];
 }
-interface Page { lists: MasterList[]; forms: FormInfo[]; pairs: Pairs | null; canRemove: boolean }
+interface Page { lists: MasterList[]; forms: FormInfo[]; pairs: Pairs | null }
 
 const SHARED = '~shared';
 const PAIRS = '~pairs';
@@ -43,7 +43,7 @@ function usesByForm(uses: Use[], forms: FormInfo[]): { form: FormInfo; fields: s
   })).filter((x) => x.fields.length > 0);
 }
 
-const toPage = (r: any): Page => ({ lists: r.lists, forms: r.forms, pairs: r.pairs, canRemove: r.canRemove });
+const toPage = (r: any): Page => ({ lists: r.lists, forms: r.forms, pairs: r.pairs });
 
 export function Masters() {
   const [page, setPage] = useState<Page | null>(null);
@@ -87,7 +87,6 @@ export function Masters() {
           <p className="muted">The dropdown lists of the forms. What is added or removed here is in the form the next time someone opens it.</p>
         </div>
       </header>
-      {!page.canRemove && <div className="alert warn">You can add options to any list, and pair a design name that has no code yet. Only an admin can remove an option or change a pair.</div>}
       <div className="toolbar">
         <input className="search" placeholder="Find a list or an option" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a list or an option" />
         <select className="pick" value={form} onChange={(e) => setForm(e.target.value)} aria-label="Show the lists of one form">
@@ -101,11 +100,11 @@ export function Masters() {
         <section className="grp" key={g.key}>
           <h2>{g.title}{g.hint && <small>{g.hint}</small>}</h2>
           {g.lists.map((l) => (
-            <ListCard key={l.id} list={l} forms={page.forms} canRemove={page.canRemove} needle={needle}
+            <ListCard key={l.id} list={l} forms={page.forms} needle={needle}
               open={open === g.key + '/' + l.id} onToggle={() => setOpen(open === g.key + '/' + l.id ? '' : g.key + '/' + l.id)} onChanged={setPage} />
           ))}
           {g.pairs && page.pairs && (
-            <PairCard pairs={page.pairs} forms={page.forms} canChange={page.canRemove} needle={needle}
+            <PairCard pairs={page.pairs} forms={page.forms} needle={needle}
               open={open === PAIRS} onToggle={() => setOpen(open === PAIRS ? '' : PAIRS)} onChanged={setPage} />
           )}
         </section>
@@ -126,8 +125,8 @@ function ShowsIn({ uses, forms }: { uses: Use[]; forms: FormInfo[] }) {
   );
 }
 
-function ListCard({ list, forms, canRemove, needle, open, onToggle, onChanged }: {
-  list: MasterList; forms: FormInfo[]; canRemove: boolean; needle: string; open: boolean; onToggle: () => void; onChanged: (p: Page) => void;
+function ListCard({ list, forms, needle, open, onToggle, onChanged }: {
+  list: MasterList; forms: FormInfo[]; needle: string; open: boolean; onToggle: () => void; onChanged: (p: Page) => void;
 }) {
   const [value, setValue] = useState('');
   const [asking, setAsking] = useState('');
@@ -173,7 +172,7 @@ function ListCard({ list, forms, canRemove, needle, open, onToggle, onChanged }:
             <div className="sublabel">Options ({list.options.length})</div>
             <div className="opts">
               {list.options.map((o) => {
-                const removable = canRemove && !o.keep;
+                const removable = !o.keep;
                 const hit = !!needle && o.value.toLowerCase().includes(needle);
                 if (asking === o.value) {
                   return (
@@ -188,7 +187,7 @@ function ListCard({ list, forms, canRemove, needle, open, onToggle, onChanged }:
                   <span className={'opt' + (o.state === 'added' ? ' added' : '') + (removable ? '' : ' ro') + (hit ? ' hit' : '')} key={o.value}
                     title={o.state === 'added' ? 'Added' + (o.by ? ' by ' + o.by : '') + (o.at ? ' on ' + o.at : '') : o.keep || undefined}>
                     {o.value}
-                    {o.keep && canRemove && <span className="lock" aria-label="Cannot be removed">&#128274;</span>}
+                    {o.keep && <span className="lock" aria-label="Cannot be removed">&#128274;</span>}
                     {removable && <button className="x" aria-label={'Remove ' + o.value} title="Remove" onClick={() => { setNote(null); setAsking(o.value); }}>&times;</button>}
                   </span>
                 );
@@ -229,11 +228,10 @@ function ListCard({ list, forms, canRemove, needle, open, onToggle, onChanged }:
 
 /**
  * Design name <-> design code. Picking either one in a form fills the other
- * in; a name with no pair fills nothing. Anyone here may pair a name that has
- * none; changing or removing a pair is an admin's.
+ * in; a name with no pair fills nothing.
  */
-function PairCard({ pairs, forms, canChange, needle, open, onToggle, onChanged }: {
-  pairs: Pairs; forms: FormInfo[]; canChange: boolean; needle: string; open: boolean; onToggle: () => void; onChanged: (p: Page) => void;
+function PairCard({ pairs, forms, needle, open, onToggle, onChanged }: {
+  pairs: Pairs; forms: FormInfo[]; needle: string; open: boolean; onToggle: () => void; onChanged: (p: Page) => void;
 }) {
   const [show, setShow] = useState<'all' | 'none' | 'off'>('all');
   const [typing, setTyping] = useState<{ name: string; code: string } | null>(null);
@@ -305,7 +303,7 @@ function PairCard({ pairs, forms, canChange, needle, open, onToggle, onChanged }
                             <button className="btn sm primary" disabled={!!busy || !mine.code.trim()}>{known ? 'Pair' : 'Add code & pair'}</button>
                             <button type="button" className="btn sm" disabled={!!busy} onClick={() => setTyping(null)}>Cancel</button>
                           </form>
-                        ) : !r.code || canChange ? (
+                        ) : (
                           <select className="pick" value={r.code} disabled={!!busy} aria-label={'Code for ' + r.name}
                             onChange={(e) => { const v = e.target.value; if (v === NEW_CODE) { setNote(null); setTyping({ name: r.name, code: '' }); } else if (v !== r.code) pair(r.name, v); }}>
                             <option value="">— not paired —</option>
@@ -313,7 +311,7 @@ function PairCard({ pairs, forms, canChange, needle, open, onToggle, onChanged }
                             {free.map((c) => <option key={c} value={c}>{c}</option>)}
                             <option value={NEW_CODE}>New code…</option>
                           </select>
-                        ) : <span>{r.code}</span>}
+                        )}
                         {r.offList && !mine && (
                           <>
                             <span className="pill warn" title={'The forms do not offer ' + r.code + ' in the code dropdown, so it cannot be picked there.'}>not on the code list</span>
