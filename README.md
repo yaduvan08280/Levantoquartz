@@ -68,7 +68,10 @@ An **admin** manages users and reads the change log. A **super admin** is an adm
 who can also open Masters and Raw data (Mono Sheets), import a workbook, download a backup and
 reload from the database. The username in `SUPER_ADMINS` (default `admin`) is always
 one; a super admin can tick "Super admin" on other admins under Users. An admin
-cannot change, reset the password of, or delete a super admin.
+cannot change, reset the password of, or delete a super admin. Super admins are not
+shown to the other admins at all: not in the list of users, not in the counts
+on Overview, and not in the change log (neither what a super admin did nor what
+was done to one). A super admin sees everyone.
 
 ## Masters: the forms' dropdown lists
 

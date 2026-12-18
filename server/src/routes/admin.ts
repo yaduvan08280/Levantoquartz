@@ -158,6 +158,16 @@ function listPeople() {
   return out;
 }
 
+/**
+ * Super admins are not shown to the other admins: not in the list of users,
+ * not in the counts, not in the change log, and a call that names one answers
+ * as if nobody had that name. A super admin sees everyone. Lower-case names.
+ */
+function hiddenFrom(me: Admin): Set<string> {
+  if (me.super) return new Set();
+  return new Set(listPeople().filter((u) => u.super || u.guarded).map((u) => String(u.username).toLowerCase()));
+}
+
 /** The accounts a username has in the apps that keep their own. */
 function sideAccounts(username: string): { side: Side; user: SideUser }[] {
   const out: { side: Side; user: SideUser }[] = [];
@@ -275,6 +285,12 @@ async function audit(actor: string, action: string, f: {
      f.detail === undefined ? null : JSON.stringify(f.detail)]);
 }
 
+/** The list of people as this admin may see it. */
+function visiblePeople(me: Admin): any[] {
+  const hidden = hiddenFrom(me);
+  return hidden.size ? listPeople().filter((u) => !hidden.has(String(u.username).toLowerCase())) : listPeople();
+}
+
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.setErrorHandler((err: any, _req, reply) => {
     const status = err instanceof HttpError || err instanceof MasterError ? err.status : (err.statusCode || 500);
@@ -309,8 +325,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   /* ---------------------------------------------------------- overview */
   app.get('/api/admin/overview', async (req) => {
-    await requireAdmin(req);
-    const users = listUsers();
+    const me = await requireAdmin(req);
+    const hidden = hiddenFrom(me);
+    const users = listUsers().filter((u) => !hidden.has(u.username.toLowerCase()));
     const log = wb.tab(String(rt.global('FORMS_CFG').LOG_TAB || ''));
     const today = new Date(); today.setHours(0, 0, 0, 0);
     let entriesToday = 0, lastEntry = '';
@@ -318,7 +335,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       for (let r = log.lastRow(); r >= 2; r--) {
         const ts = log.get(r, 1);
         if (!(ts instanceof Date)) continue;
-        if (!lastEntry) lastEntry = log.display(r, 1) + ' — ' + log.display(r, 3) + ' by ' + log.display(r, 2);
+        if (!lastEntry && !hidden.has(log.display(r, 2).trim().toLowerCase())) lastEntry = log.display(r, 1) + ' — ' + log.display(r, 3) + ' by ' + log.display(r, 2);
         if (ts.getTime() < today.getTime()) break;
         entriesToday++;
       }
@@ -338,9 +355,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   /* ------------------------------------------------------------- users */
   app.get('/api/admin/users', async (req) => {
-    await requireAdmin(req);
+    const me = await requireAdmin(req);
     return {
-      ok: true, users: listPeople(), forms: formCatalog(), roles: rt.global('FORMS_ROLES'),
+      ok: true, users: visiblePeople(me), forms: formCatalog(), roles: rt.global('FORMS_ROLES'),
       marketing: { ready: SIDES[0].ready(), roles: SIDES[0].roles() },
       tracker: { ready: SIDES[1].ready(), roles: SIDES[1].roles(), steps: SIDES[1].steps() }
     };
@@ -364,7 +381,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const made: Record<string, unknown> = {};
       await applySides(username, String(b.display || '').trim() || username.toUpperCase(), false, b, made, password);
       await audit(me.username, 'user.create', { detail: { username, ...made } });
-      return { ok: true, users: listPeople() };
+      return { ok: true, users: visiblePeople(me) };
     }
     const roles: string[] = rt.global('FORMS_ROLES');
     const role = roles.indexOf(String(b.role)) === -1 ? 'operator' : String(b.role);
@@ -388,12 +405,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const made: Record<string, unknown> = {};
     try { await applySides(username, String(b.display || '').trim() || username.toUpperCase(), true, b, made); }
     finally { await audit(me.username, 'user.create', { detail: { username, role, forms: assigned, ...made } }); }
-    return { ok: true, users: listPeople() };
+    return { ok: true, users: visiblePeople(me) };
   });
 
   app.patch('/api/admin/users/:username', async (req) => {
     const me = await requireAdmin(req);
     const target = String((req.params as any).username || '');
+    if (hiddenFrom(me).has(target.trim().toLowerCase())) throw new HttpError(404, 'No user called "' + target + '".');
     const b = (req.body || {}) as any;
     const changed: Record<string, unknown> = {};
     if (!findUserRow(usersTab(), target)) {
@@ -439,7 +457,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
       try { await applySides(uname, newName, !!b.grantProd, b, changed, password, force); }
       finally { if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } }); }
-      return { ok: true, users: listPeople() };
+      return { ok: true, users: visiblePeople(me) };
     }
     let signOut = false;
     /* "This is a different person": the other app's account of the same name
@@ -545,12 +563,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       /* What did change is on record even if another app's part was refused. */
       if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } });
     }
-    return { ok: true, users: listPeople() };
+    return { ok: true, users: visiblePeople(me) };
   });
 
   app.delete('/api/admin/users/:username', async (req) => {
     const me = await requireAdmin(req);
     const target = String((req.params as any).username || '');
+    if (hiddenFrom(me).has(target.trim().toLowerCase())) throw new HttpError(404, 'No user called "' + target + '".');
     const accts = sideAccounts(target);
     if (!findUserRow(usersTab(), target)) {
       if (!accts.length) throw new HttpError(404, 'No user called "' + target + '".');
@@ -559,7 +578,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const gone: Record<string, string> = {};
       for (const a of accts) { await a.side.save({ username: a.user.username, active: false }); gone[a.side.rt.id] = 'access removed'; }
       await audit(me.username, 'user.delete', { detail: { username: target, ...gone } });
-      return { ok: true, users: listPeople() };
+      return { ok: true, users: visiblePeople(me) };
     }
     await commit(() => {
       const t = usersTab();
@@ -579,7 +598,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     /* Their own access to the other apps goes with them; a separate account that only shares the name does not. */
     for (const a of accts) if (a.user.active && a.user.linked) await a.side.save({ username: a.user.username, active: false });
     await audit(me.username, 'user.delete', { detail: { username: target } });
-    return { ok: true, users: listPeople() };
+    return { ok: true, users: visiblePeople(me) };
   });
 
   /* ----------------------------------------------------------- masters */
@@ -615,14 +634,20 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get('/api/admin/audit', async (req) => {
-    await requireAdmin(req);
+    const me = await requireAdmin(req);
     const q = (req.query || {}) as any;
     const limit = Math.min(Math.max(parseInt(q.limit, 10) || 200, 1), 1000);
     const before = parseInt(q.before, 10);
+    /* What a super admin did, and what was done to one, is theirs to see. */
+    const hidden = Array.from(hiddenFrom(me));
     const r = await pool.query(
       `SELECT id, at, actor, action, tab, row_no, col_no, old_val, new_val, detail
-         FROM audit_log WHERE ($1::bigint IS NULL OR id < $1) ORDER BY id DESC LIMIT $2`,
-      [isFinite(before) ? before : null, limit]);
+         FROM audit_log
+        WHERE ($1::bigint IS NULL OR id < $1)
+          AND NOT (lower(actor) = ANY($3::text[]))
+          AND NOT (lower(coalesce(detail->>'username', '')) = ANY($3::text[]))
+        ORDER BY id DESC LIMIT $2`,
+      [isFinite(before) ? before : null, limit, hidden]);
     return { ok: true, entries: r.rows };
   });
 
