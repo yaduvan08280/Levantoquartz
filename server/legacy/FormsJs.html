@@ -2821,8 +2821,11 @@ function isSetChoice(id) {
 SN.word = function () { return (SN.data && SN.data.word) || 'SET'; };
 
 function loadSetNumbers() {
-  gs('api_setNumbers', S.token, S.form.key).then(function (r) {
+  var key = S.form.key;
+  gs('api_setNumbers', S.token, key).then(function (r) {
     if (!r || !r.ok) return;
+    /* They moved to another form meanwhile: these are not its numbers. */
+    if (!S.form || S.form.key !== key) return;
     SN.data = r;
     checkSetNumbers();
   }, function () { /* offline: no hint, no warning, and nothing blocked */ });

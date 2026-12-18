@@ -368,15 +368,19 @@ export class Masters {
           for (const v of now) arr.push(v);
         }
       }
-      if (ov.pairs.size && table && typeof table === 'object') {
-        /* Keys are spelled as the dropdowns spell them: the form looks a choice up by its exact text. */
-        const spell = (list: unknown, v: string) => (Array.isArray(list) && list.find((x) => norm(x) === norm(v))) || v;
+      if ((ov.pairs.size || ov.added.size || ov.removed.size) && table && typeof table === 'object') {
+        /* Keys are spelled as the dropdowns spell them: the form looks a choice up by its exact text.
+           A pair whose name or code is no longer on its list is left out: the form would fill in a
+           value its own dropdown does not offer, and the Formula Form refuses those. */
+        const onList = (list: unknown) => new Map<string, string>((Array.isArray(list) ? list : []).map((x) => [norm(x), String(x)]));
+        const names = onList(g.FOPT[PAIR.names]), codes = onList(g.FOPT[PAIR.codes]);
         const now = this.pairsNow(ov);
         const inverse = g.FOPT[PAIR.inverse];
         for (const k of Object.keys(table)) delete table[k];
         if (inverse && typeof inverse === 'object') for (const k of Object.keys(inverse)) delete inverse[k];
         for (const [name, code] of now) {
-          const n = spell(g.FOPT[PAIR.names], name), c = spell(g.FOPT[PAIR.codes], code);
+          const n = names.get(norm(name)), c = codes.get(norm(code));
+          if (n === undefined || c === undefined) continue;
           table[n] = c;
           if (inverse && typeof inverse === 'object') inverse[c] = n;
         }
