@@ -651,8 +651,11 @@ var FORM_DEFS = {
           required: true, options: ['Perfect', 'Defect'], noPrefill: true }
       ]},
       { title: 'Defects', showWhen: { field: 'quality', eq: 'Defect' }, fields: [
+        /* Required — but only asked when Quality is "Defect" (the section's
+           showWhen), so a Perfect slab is never held up by it. A slab marked
+           Defect with nothing ticked says a fault exists and not which. */
         { id: 'defects', label: 'Defects', type: 'checkbox', entry: 1459839980,
-          options: FOPT.QC_DEFECTS, noPrefill: true }
+          required: true, options: FOPT.QC_DEFECTS, noPrefill: true }
       ]},
       { title: 'Grade', fields: [
         { id: 'grade', label: 'Material Final Grade', type: 'select', entry: 732832889,
