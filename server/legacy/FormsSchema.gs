@@ -334,8 +334,19 @@ var FORM_DEFS = {
           showWhen: { field: 'line', eq: 'B' } }
       ]},
       { title: 'Design Code and Size', fields: [
+        /* "SET" is a sample slab: it opens the number box below and the two
+           are saved in this column as "SET-122" (FormsSets.gs). The choice is
+           added to whatever list the "unique codes" tab gives. A set is
+           several slabs, so here — unlike the other forms — the number rides
+           along with Fill previous values, and a number already on the tab
+           is pointed out without stopping Submit (setMany). */
         { id: 'design', label: 'Design code', type: 'select', entry: 395276618,
-          required: true, source: 'designCodes', fallback: FOPT.DESIGN_CODE },
+          required: true, source: 'designCodes', fallback: FOPT.DESIGN_CODE,
+          setNumber: 'dset' },
+        { id: 'dset', label: 'SET Number', type: 'number', required: true,
+          integer: true, min: 1, setOf: 'design', setMany: true,
+          showWhen: { field: 'design', eq: FOPT.SET_WORD },
+          help: 'The number only — 122 for SET-122.' },
         { id: 'size', label: 'Size', type: 'radio', entry: 307824330,
           required: true, options: FOPT.SIZE }
       ]},

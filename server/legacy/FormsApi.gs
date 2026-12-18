@@ -74,7 +74,7 @@ function api_getForm(token, key) {
             uniqueLive: !!fl.uniqueLive,
             dependsOn: fl.dependsOn || null,
             weightOf: fl.weightOf || '',
-            setNumber: fl.setNumber || '', setOf: fl.setOf || '',
+            setNumber: fl.setNumber || '', setOf: fl.setOf || '', setMany: !!fl.setMany,
             dynamic: !!(fl.source && fl.source.charAt(0) === '@'),
             grades: fl.type === 'slabgrade' ? FOPT.DISPATCH_GRADE : null
           };
@@ -176,14 +176,22 @@ function api_previousValues(token, key, line) {
   }
 
   var out = {}, kept = 0;
+  var byId = {};
+  f.sections.forEach(function (sec) { sec.fields.forEach(function (fl) { byId[fl.id] = fl; }); });
   f.sections.forEach(function (sec) {
     sec.fields.forEach(function (fl) {
       if (fl.isSlab || fl.noPrefill || fl.type === 'time') return;
       var v = prev[fl.id];
       if (v === undefined || v === null || v === '') return;
-      /* A SET number is typed afresh for every entry: the choice carries
-         over, the number does not. */
-      if (fl.setNumber && fSetParse_(v) !== null) v = FOPT.SET_WORD;
+      /* "SET-122" goes back into the two boxes it came from. The choice
+         always carries over; the number only where its box allows it
+         (Batching, where one set is many slabs) — elsewhere it is typed
+         afresh for every entry. */
+      if (fl.setNumber && fSetParse_(v) !== null) {
+        var nf = byId[fl.setNumber];
+        if (nf && !nf.noPrefill) { out[nf.id] = String(fSetParse_(v)); kept++; }
+        v = FOPT.SET_WORD;
+      }
       out[fl.id] = v;
       kept++;
     });

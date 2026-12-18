@@ -15,7 +15,9 @@
  *   used     every SET number already on THIS form's tab, with when and by
  *            whom — the box warns the moment one of them is typed. A warning,
  *            not a refusal: the same set is honestly reported twice when it
- *            runs across two shifts.
+ *            runs across two shifts. Submit asks once more before it goes,
+ *            except where a repeat is the normal case (`setMany` on the box:
+ *            Batching, where every slab of a set carries its number).
  *   highest  the highest SET number written anywhere a design code is kept,
  *            so the next free number is in plain sight.
  *
@@ -24,8 +26,9 @@
  */
 var FORMS_SET = {
   /* Design-code columns outside the forms that ask for a SET number, counted
-     when working out the highest number in use. */
-  ALSO: [{ tab: 'Batching Form', header: 'Design code' }]
+     when working out the highest number in use: { tab, header }. None now —
+     Batching, Production Summary A and B and the Formula Form all ask. */
+  ALSO: []
 };
 
 /** "SET-122", "set 122", "SET122" -> 122. Anything else -> null. */
@@ -94,21 +97,33 @@ function fSetWhere_(sh, hi, row) {
 }
 
 /**
- * { used: { "122": "31/10/2026 12:18:35 by rajendra" }, highest: 125 }
- * `used` is this form's own tab, the latest row winning; `highest` is every
- * form that asks for a SET number, plus FORMS_SET.ALSO. highest is 0 when no
- * SET number has been written anywhere.
+ * { used: { "122": "31/10/2026 12:18:35 by rajendra, 6 entries so far" }, highest: 125 }
+ * `used` is this form's own tab — the newest row for each number, and how
+ * many rows carry it when more than one does. `highest` is every form that
+ * asks for a SET number, plus FORMS_SET.ALSO. highest is 0 when no SET number
+ * has been written anywhere.
  */
 function fSetNumbers_(form) {
   var used = {}, highest = 0;
   FORM_KEYS.forEach(function (k) {
     var f = FORM_DEFS[k];
+    var mine = {}, got = null;                       // n -> { count, row }
     fSetFields_(f).forEach(function (p) {
-      var got = fSetColumn_(f.tab, p.code.label);
-      got.hits.forEach(function (h) {
+      var g = fSetColumn_(f.tab, p.code.label);
+      if (g.sh) got = g;
+      g.hits.forEach(function (h) {
         if (h.n > highest) highest = h.n;
-        if (k === form.key) used[String(h.n)] = fSetWhere_(got.sh, got.hi, h.row) || 'already recorded';
+        var m = mine[h.n] || (mine[h.n] = { count: 0, row: 0 });
+        m.count++;
+        if (h.row > m.row) m.row = h.row;
       });
+    });
+    if (k !== form.key || !got) return;
+    /* One row read per number, not per entry: Batching holds a set's every slab. */
+    Object.keys(mine).forEach(function (n) {
+      var where = fSetWhere_(got.sh, got.hi, mine[n].row);
+      used[n] = (where || 'already recorded') +
+                (mine[n].count > 1 ? ', ' + mine[n].count + ' entries so far' : '');
     });
   });
   FORMS_SET.ALSO.forEach(function (a) {

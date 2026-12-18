@@ -2796,7 +2796,9 @@ function checkUsedBag() {
  * Under the box: the highest SET number in use, so the next one is in plain
  * sight, and a warning the moment a number already on this form is typed.
  * The warning does not block — the same set is honestly filed twice when it
- * runs over two shifts — but Submit asks once more before it goes.
+ * runs over two shifts — but Submit asks once more before it goes. Batching
+ * is the exception (setMany): one set is many slabs, so the note is shown
+ * and Submit is not interrupted.
  *
  * Fetched once per form load. If it cannot be fetched there is simply no
  * hint and no warning; nothing here stops an entry.
@@ -2858,7 +2860,7 @@ function checkSetNumbers() {
     if (warn) {
       warn.textContent = h
         ? word + '-' + h.n + ' is already filled on this form' + (h.where ? ' (' + h.where + ')' : '') +
-          '. Check the number before you submit.'
+          (f.setMany ? '. Use it only if this slab belongs to that set.' : '. Check the number before you submit.')
         : '';
       warn.classList.toggle('on', !!h);
     }
@@ -3651,8 +3653,10 @@ function doSubmit() {
     bn && bn.scrollIntoView({ behavior: 'smooth', block: 'center' });
     return;
   }
-  /* A SET number this form already holds: allowed, but only on purpose. */
-  var again = setRepeats();
+  /* A SET number this form already holds: allowed, but only on purpose.
+     Not asked where a repeat is the normal case (setMany: every slab of a
+     set carries its number) — the note under the box has already said so. */
+  var again = setRepeats().filter(function (h) { return !h.f.setMany; });
   if (again.length && !confirm(again.map(function (h) {
         return SN.word() + '-' + h.n + ' is already filled on this form' + (h.where ? ' (' + h.where + ')' : '') + '.';
       }).join('\n') + (SN.data.highest ? '\n\nHighest ' + SN.word() + ' number used so far: ' + SN.word() + '-' + SN.data.highest + '.' : '') +
