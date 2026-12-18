@@ -375,6 +375,8 @@ export class Workbook {
   private last: Promise<void> = Promise.resolve();
   /** Set by computed.ts: brings a tab's computed columns up to date. */
   freshHook: FreshHook | null = null;
+  /** Run at the start of every flush, before anything is written out. */
+  beforeFlush: ((wb: Workbook) => void) | null = null;
   loadedAt = 0;
 
   constructor(private pool: pg.Pool) {}
@@ -549,6 +551,9 @@ export class Workbook {
    * they happened.
    */
   flush(): Promise<void> {
+    /* Last-moment bookkeeping that must be in the same commit as the change
+       that calls for it (store/defects.ts). */
+    if (this.beforeFlush) this.beforeFlush(this);
     if (!this.hasPending()) return this.last;
     const run = this.chain.then(() => this.flushNow());
     this.chain = run.catch(() => undefined);

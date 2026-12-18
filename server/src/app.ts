@@ -12,12 +12,15 @@ import { AppRuntime } from './gas/appRuntime.js';
 import { config } from './config.js';
 import { listTriggers } from './gas/services.js';
 import { Masters } from './masters.js';
+import { installDefectSplit } from './store/defects.js';
 
 export const wb = new Workbook(pool);
 export const rt = new Runtime(wb);
 /** The dropdown lists, as changed from the admin panel: laid over the logic's own on every reset. */
 export const masters = new Masters(wb, rt);
 rt.afterFresh = () => masters.apply();
+/* Q.C. Final's "Defect 1" … "Defect 6" are filled from "Defects" on every commit, however the row arrived. */
+installDefectSplit(wb, () => String((((rt.global('FORM_DEFS') || {}) as any).qc || {}).tab || 'Q.C. Final Form'));
 export const bridge = new Bridge(wb, () => String((rt.global('FORMS_CFG') || {}).LOG_TAB || ''));
 
 /** Further apps, each with its own workbook and settings. */
