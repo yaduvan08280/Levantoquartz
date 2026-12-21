@@ -1734,39 +1734,49 @@ function filterStageList(q){const s=String(q||"").trim().toUpperCase().replace(/
 
 function monLabel(k){const[y,m]=k.split("-");return["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][+m-1]+" "+y.slice(2);}
 
-/* ---- Monthly: any month in one click ----
+/* ---- Monthly / Yearly: any month or year in one click ----
    With Monthly on, every view with a date range shows the twelve months of a
-   year beside it, with ‹ › to step the year, so an earlier month needs no
-   date pickers. The current month is exactly what the Monthly button gives
-   (each view keeps its own idea of where "this month" ends); a past month runs
-   from its 1st to its last day. Months still to come cannot be picked. */
+   year beside it, with ‹ › to step the year; with Yearly on, it shows the
+   years from the first one with entries to this one. The current month or
+   year is exactly what the Monthly or Yearly button gives (each view keeps its
+   own idea of where "this month" ends); an earlier one runs whole, 1st to last
+   day. Months still to come cannot be picked. */
 const MP_NAMES=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-const MP_YEAR={};   /* the year being looked at, per view, while its range is unchanged */
+const MP_YEAR={};   /* the year the month strip is looking at, per view, until a preset is pressed */
 const MP={
-  feedback:   {get:()=>[fbFrom,fbPreset],     now:()=>fbSetPreset("month"),  redraw:()=>renderFeedback(),
-               set:(f,t)=>{fbFrom=f;fbTo=t;fbPreset="month";fbRangeChanged();}},
-  live:       {get:()=>[CR_F.from,CR_F.preset],now:()=>crSetPreset("month"),  redraw:()=>renderLive(),
-               set:(f,t)=>{CR_F.from=f;CR_F.to=t;CR_F.preset="month";crRedraw();}},
-  consumption:{get:()=>[conFrom,conPreset],   now:()=>setConPreset("month"), redraw:()=>renderConsumption(),
-               set:(f,t)=>{conFrom=f;conTo=t;conPreset="month";conGran="day";renderConsumption();}},
-  bags:       {get:()=>[bagFrom,bagPreset],   now:()=>setBagPreset("month"), redraw:()=>renderBags(),
-               set:(f,t)=>{bagFrom=f;bagTo=t;bagPreset="month";renderBags();}},
-  costing:    {get:()=>[costFrom,costPreset], now:()=>setCostPreset("month"),redraw:()=>renderCosting(),
-               set:(f,t)=>{costFrom=f;costTo=t;costPreset="month";renderCosting();}},
-  production: {get:()=>[pFrom,pPreset],       now:()=>pSetPreset("month"),   redraw:()=>renderProduction(),
-               set:(f,t)=>{pFrom=f;pTo=t;pPreset="month";renderProduction();}},
-  design:     {get:()=>[dFrom,dPreset],       now:()=>dSetPreset("month"),   redraw:()=>renderDesign(),
-               set:(f,t)=>{dFrom=f;dTo=t;dPreset="month";renderDesign();}},
-  supplier:   {get:()=>[sFrom,sPreset],       now:()=>sSetPreset("month"),   redraw:()=>renderSupplier(),
-               set:(f,t)=>{sFrom=f;sTo=t;sPreset="month";renderSupplier();}},
-  analytics:  {get:()=>[anFrom,anPreset],     now:()=>setPreset("month"),    redraw:()=>renderAnalytics(),
-               set:(f,t)=>{anFrom=f;anTo=t;anPreset="month";anGran=autoGran();renderAnalytics();}},
-  reports:    {get:()=>[rptFrom,rptPreset],   now:()=>rptSetPreset("month"), redraw:()=>renderReports(),
-               set:(f,t)=>{rptFrom=f;rptTo=t;rptPreset="month";rptGran="day";renderReports();}}
+  feedback:   {get:()=>[fbFrom,fbPreset],      preset:"fbSetPreset",   redraw:()=>renderFeedback(),
+               set:(f,t,k)=>{fbFrom=f;fbTo=t;fbPreset=k;fbRangeChanged();}},
+  live:       {get:()=>[CR_F.from,CR_F.preset],preset:"crSetPreset",   redraw:()=>renderLive(),
+               set:(f,t,k)=>{CR_F.from=f;CR_F.to=t;CR_F.preset=k;crRedraw();}},
+  consumption:{get:()=>[conFrom,conPreset],    preset:"setConPreset",  redraw:()=>renderConsumption(),
+               set:(f,t,k)=>{conFrom=f;conTo=t;conPreset=k;conGran=k==="year"?"month":"day";renderConsumption();}},
+  bags:       {get:()=>[bagFrom,bagPreset],    preset:"setBagPreset",  redraw:()=>renderBags(),
+               set:(f,t,k)=>{bagFrom=f;bagTo=t;bagPreset=k;renderBags();}},
+  costing:    {get:()=>[costFrom,costPreset],  preset:"setCostPreset", redraw:()=>renderCosting(),
+               set:(f,t,k)=>{costFrom=f;costTo=t;costPreset=k;renderCosting();}},
+  production: {get:()=>[pFrom,pPreset],        preset:"pSetPreset",    redraw:()=>renderProduction(),
+               set:(f,t,k)=>{pFrom=f;pTo=t;pPreset=k;renderProduction();}},
+  design:     {get:()=>[dFrom,dPreset],        preset:"dSetPreset",    redraw:()=>renderDesign(),
+               set:(f,t,k)=>{dFrom=f;dTo=t;dPreset=k;renderDesign();}},
+  supplier:   {get:()=>[sFrom,sPreset],        preset:"sSetPreset",    redraw:()=>renderSupplier(),
+               set:(f,t,k)=>{sFrom=f;sTo=t;sPreset=k;renderSupplier();}},
+  analytics:  {get:()=>[anFrom,anPreset],      preset:"setPreset",     redraw:()=>renderAnalytics(),
+               set:(f,t,k)=>{anFrom=f;anTo=t;anPreset=k;anGran=autoGran();renderAnalytics();}},
+  reports:    {get:()=>[rptFrom,rptPreset],    preset:"rptSetPreset",  redraw:()=>renderReports(),
+               set:(f,t,k)=>{rptFrom=f;rptTo=t;rptPreset=k;rptGran=k==="year"?"month":"day";renderReports();}}
 };
+/* Pressing Daily / Monthly / Yearly / All time puts the month strip back on
+   the year of the range it sets, instead of the one last browsed to. */
+const MP_PRESETS={};
+Object.keys(MP).forEach(k=>{
+  const name=MP[k].preset,own=window[name];
+  MP_PRESETS[k]=own;
+  window[name]=function(){delete MP_YEAR[k];return own.apply(this,arguments);};
+});
+function mpNow(k,kind){delete MP_YEAR[k];MP_PRESETS[k](kind);}
 function mpShownYear(k){
   const[f]=MP[k].get(),y=MP_YEAR[k];
-  if(y&&y.f===f)return y.y;
+  if(y!=null)return y;
   return f?+f.slice(0,4):new Date().getFullYear();
 }
 function mpHtml(k){
@@ -1780,19 +1790,52 @@ function mpHtml(k){
     `</div>`;
 }
 function mpYear(k,step){
-  const y=Math.min(mpShownYear(k)+step,new Date().getFullYear());
-  MP_YEAR[k]={y,f:MP[k].get()[0]};MP[k].redraw();
+  MP_YEAR[k]=Math.min(mpShownYear(k)+step,new Date().getFullYear());MP[k].redraw();
 }
 function mpPick(k,y,m){
   const now=new Date();
   if(y>now.getFullYear()||(y===now.getFullYear()&&m>now.getMonth()))return;
-  if(y===now.getFullYear()&&m===now.getMonth())MP[k].now();
-  else MP[k].set(isoDay(new Date(y,m,1)),isoDay(new Date(y,m+1,0)));
+  if(y===now.getFullYear()&&m===now.getMonth())mpNow(k,"month");
+  else{MP[k].set(isoDay(new Date(y,m,1)),isoDay(new Date(y,m+1,0)),"month");MP_YEAR[k]=y;}
 }
+/* The first year with an entry: the earliest Timestamp in the data, worked
+   out once per load. Never more than ten years back, so one mistyped year
+   cannot fill the strip; and always last year too, so there is a choice. */
+let YP_FIRST=null;
+function ypFirstYear(){
+  const cy=new Date().getFullYear();
+  if(YP_FIRST&&YP_FIRST.p===PAYLOAD)return YP_FIRST.y;
+  let y=cy-1;
+  ((PAYLOAD&&PAYLOAD.tabs)||[]).forEach(t=>(t.rows||[]).forEach(r=>{
+    const v=r.Timestamp;if(!v)return;
+    const d=parseDateTime(v),n=d?d.getFullYear():NaN;
+    if(n<y&&n>=cy-10)y=n;}));
+  YP_FIRST={p:PAYLOAD,y};return y;
+}
+function ypHtml(k){
+  const[f,preset]=MP[k].get();
+  if(preset!=="year")return "";
+  const cy=new Date().getFullYear(),sel=f?+f.slice(0,4):cy;
+  let h="";
+  for(let y=Math.min(ypFirstYear(),sel);y<=cy;y++)
+    h+=`<button class="${y===sel?"on":""}" onclick="ypPick('${k}',${y})">${y}</button>`;
+  return `<div class="seg yp-seg">${h}</div>`;
+}
+function ypPick(k,y){
+  if(y===new Date().getFullYear())mpNow(k,"year");
+  else MP[k].set(y+"-01-01",y+"-12-31","year");
+}
+/* What sits beside a view's date range: the months or the years, or nothing. */
+function periodPick(k){return mpHtml(k)+ypHtml(k);}
 /* The month a Monthly range is on: "This month · Dec 26", or just "Nov 26". */
 function mpLabel(from){
   const k=String(from||"").slice(0,7),cur=monthKey(new Date());
   return k&&k!==cur?monLabel(k):"This month · "+monLabel(cur);
+}
+/* The year a Yearly range is on: "This year · 2026", or just "2025". */
+function ypLabel(from){
+  const y=String(from||"").slice(0,4),cur=String(new Date().getFullYear());
+  return y&&y!==cur?y:"This year · "+cur;
 }
 
 function renderOverview(){
@@ -2089,7 +2132,7 @@ function renderFeedback(){
     <input type="date" class="date-in" value="${fbFrom}" onchange="fbFrom=this.value;fbDateChanged()">
     <span style="color:var(--ink-faint)">→</span>
     <input type="date" class="date-in" value="${fbTo}" onchange="fbTo=this.value;fbDateChanged()"></span>
-    ${mpHtml('feedback')}
+    ${periodPick('feedback')}
     <div class="cb-spacer" style="flex:1"></div>
     <span class="badge b-wait" style="padding:4px 11px"><span class="d"></span>${esc(fbRangeLabel())} · 08:00–08:00 days</span>
   </div>
@@ -2466,7 +2509,7 @@ function renderConsolidated(){
     <input type="date" class="date-in" value="${F.from}" onchange="crSetDate('from',this.value)">
     <span style="color:var(--ink-faint)">→</span>
     <input type="date" class="date-in" value="${F.to}" onchange="crSetDate('to',this.value)"></span>
-    ${mpHtml('live')}
+    ${periodPick('live')}
   </div>
   ${CR_MISSING.length?`<div class="note-card" style="border-color:var(--bad);color:var(--bad);margin-bottom:14px">⚠ Some columns cannot be filled because a tab or header was not found: ${CR_MISSING.map(esc).join(" · ")}. A renamed form field is the usual cause.</div>`:""}
   <div class="ctrl-bar">
@@ -2881,7 +2924,7 @@ function conRangeLabel(){
   const now=new Date();
   if(conPreset==="day")return "Today · "+dayLabel(isoDay(now))+" "+now.getFullYear();
   if(conPreset==="month")return mpLabel(conFrom);
-  if(conPreset==="year")return "This year · "+now.getFullYear();
+  if(conPreset==="year")return ypLabel(conFrom);
   if(conPreset==="all"){const sp=conSpan();
     return sp?("All time · "+dayLabelY(sp.from)+" → "+dayLabelY(sp.to)):"All time";}
   return "Custom · "+(conFrom?dayLabelY(conFrom):"start")+" → "+(conTo?dayLabelY(conTo):"today");}
@@ -3226,7 +3269,7 @@ function bagRangeLabel() {
   var now = new Date();
   if (bagPreset === "day")   return "Today · " + dayLabel(isoDay(now)) + " " + now.getFullYear();
   if (bagPreset === "month") return mpLabel(bagFrom);
-  if (bagPreset === "year")  return "This year · " + now.getFullYear();
+  if (bagPreset === "year")  return ypLabel(bagFrom);
   if (bagPreset === "all") {
     var days = bagLedger().bags.map(function (b) { return b.day; }).filter(Boolean).sort();
     return days.length ? "All time · " + dayLabelY(days[0]) + " → " + dayLabelY(days[days.length - 1])
@@ -3484,7 +3527,7 @@ function renderBags() {
     '<input type="date" class="date-in" value="' + bagFrom + '" onchange="setBagDate(\'from\',this.value)">' +
     '<span style="color:var(--ink-faint)">→</span>' +
     '<input type="date" class="date-in" value="' + bagTo + '" onchange="setBagDate(\'to\',this.value)">' +
-    mpHtml('bags') +
+    periodPick('bags') +
     '<div style="flex:1"></div>' +
     '<div class="seg">' +
       '<button class="' + (bagBasis === 'arrival' ? 'on' : '') + '" onclick="setBagBasis(\'arrival\')">Based on arrival</button>' +
@@ -4122,7 +4165,7 @@ function costRangeLabel() {
   var now = new Date();
   if (costPreset === "day")   return "Today · " + dayLabel(isoDay(now)) + " " + now.getFullYear();
   if (costPreset === "month") return mpLabel(costFrom);
-  if (costPreset === "year")  return "This year · " + now.getFullYear();
+  if (costPreset === "year")  return ypLabel(costFrom);
   if (costPreset === "all") {
     var days = costSlabs().slabs.map(function (s) { return s.day; }).filter(Boolean).sort();
     return days.length ? "All time · " + dayLabelY(days[0]) + " → " + dayLabelY(days[days.length - 1])
@@ -4830,7 +4873,7 @@ function renderCosting() {
     '<input type="date" class="date-in" value="' + costFrom + '" onchange="setCostDate(\'from\',this.value)">' +
     '<span style="color:var(--ink-faint)">→</span>' +
     '<input type="date" class="date-in" value="' + costTo + '" onchange="setCostDate(\'to\',this.value)">' +
-    mpHtml('costing') +
+    periodPick('costing') +
     '<div style="flex:1"></div>' +
     '<button class="btn btn-ghost btn-xs" onclick="rptOne(\'costing\')">⎙ Export</button>' +
     '<button class="btn btn-dark btn-xs" id="pricesBtn" onclick="openPrices()">₹ Prices</button>' +
@@ -4873,7 +4916,7 @@ function renderConsumption(){
     <input type="date" class="date-in" value="${conFrom}" onchange="setConDate('from',this.value)">
     <span style="color:var(--ink-faint)">→</span>
     <input type="date" class="date-in" value="${conTo}" onchange="setConDate('to',this.value)">
-    ${mpHtml('consumption')}
+    ${periodPick('consumption')}
     <div style="flex:1"></div>
     <label class="pick-row" style="border:1px solid var(--line);border-radius:11px;background:var(--surface2);padding:6px 11px">
       <input type="checkbox" ${conDropOutliers?'checked':''} onchange="conDropOutliers=this.checked;renderConsumption()">
@@ -5221,7 +5264,7 @@ function renderProduction(){
     <input type="date" class="date-in" value="${pFrom}" onchange="pFrom=this.value;pDateChanged()">
     <span style="color:var(--ink-faint)">→</span>
     <input type="date" class="date-in" value="${pTo}" onchange="pTo=this.value;pDateChanged()"></span>
-    ${mpHtml('production')}
+    ${periodPick('production')}
     <div class="cb-spacer" style="flex:1"></div>
     <button class="btn btn-dark" onclick="rptOne('production')">⎙ Export production</button>
   </div>
@@ -5517,7 +5560,7 @@ function renderDesign(){
     <input type="date" class="date-in" value="${dFrom}" onchange="dFrom=this.value;dDateChanged()">
     <span style="color:var(--ink-faint)">→</span>
     <input type="date" class="date-in" value="${dTo}" onchange="dTo=this.value;dDateChanged()"></span>
-    ${mpHtml('design')}
+    ${periodPick('design')}
     <span class="cb-group"><span class="eyebrow">Design</span>
     <select class="refresh-sel d-pick" onchange="dSetPick(this.value)">
       <option value=""${dPick?'':' selected'}>All designs</option>
@@ -6026,7 +6069,7 @@ function renderSupplier(){
     <input type="date" class="date-in" value="${sFrom}" onchange="sFrom=this.value;sDateChanged()">
     <span style="color:var(--ink-faint)">→</span>
     <input type="date" class="date-in" value="${sTo}" onchange="sTo=this.value;sDateChanged()"></span>
-    ${mpHtml('supplier')}
+    ${periodPick('supplier')}
     <button class="btn btn-dark cb-right" onclick="rptOne('supplier')">⎙ Export suppliers</button>
   </div>
 
@@ -6399,7 +6442,7 @@ function renderAnalytics(){
     <input type="date" class="date-in" value="${anFrom}" onchange="anFrom=this.value;anDateChanged()">
     <span style="color:var(--ink-faint)">→</span>
     <input type="date" class="date-in" value="${anTo}" onchange="anTo=this.value;anDateChanged()"></span>
-    ${mpHtml('analytics')}
+    ${periodPick('analytics')}
     <div class="cb-spacer" style="flex:1"></div>
     <span class="cb-group"><span class="eyebrow">Basis</span>
     <select class="refresh-sel" title="What the charts below are measured against" onchange="setAnMode(this.value)">
@@ -8381,7 +8424,7 @@ function renderReports(){
     '<input type="date" class="date-in" value="' + rptFrom + '" onchange="rptFrom=this.value;rptPreset=\'custom\';renderReports()">' +
     '<span style="color:var(--ink-faint)">→</span>' +
     '<input type="date" class="date-in" value="' + rptTo + '" onchange="rptTo=this.value;rptPreset=\'custom\';renderReports()">' +
-    mpHtml('reports') +
+    periodPick('reports') +
     '<span class="eyebrow" style="margin-left:6px">Buckets</span>' +
     '<div class="seg">' +
       ["day","month","year"].map(function(k){
