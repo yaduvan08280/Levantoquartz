@@ -69,6 +69,28 @@ export function Backup() {
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
 
+  /* Timestamps saved as text: always checked first, fixed only from a
+     check that found something to fix. */
+  type TextCol = { tab: string; column: string; found: number; reading: string | null; problem?: string;
+    fix: number; eitherWay: number; outOfOrder: number; examples: { row: number; was: string; becomes: string }[] };
+  const [tdCheck, setTdCheck] = useState<TextCol[] | null>(null);
+  const checkDates = async () => {
+    setBusy('tdcheck'); setMsg(null); setTdCheck(null);
+    try { setTdCheck((await api('/textdates?book=' + book + '&dry=1', { method: 'POST' })).columns); }
+    catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const fixDates = async () => {
+    setBusy('tdfix'); setMsg(null);
+    try {
+      const r = await api('/textdates?book=' + book, { method: 'POST' });
+      setMsg({ kind: 'ok', text: r.fixed
+        ? r.fixed.toLocaleString('en-IN') + ' timestamps are now real dates. Each one\'s old text is in the change log. Take a fresh full backup now.'
+        : 'Nothing was changed: those cells were edited since the check.' });
+      setTdCheck(null);
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const tdTotal = (tdCheck || []).reduce((n, c) => n + (c.reading ? c.fix : 0), 0);
+
   const full = useRef<HTMLInputElement>(null);
   const [fullPicked, setFullPicked] = useState<File | null>(null);
   const [fullTyped, setFullTyped] = useState('');
@@ -145,9 +167,9 @@ export function Backup() {
         <h2>Workbook</h2>
         <p className="muted">Each app keeps its own. Backup and import below act on the one chosen here.</p>
         <div className="seg">
-          <button className={book === 'newbase' ? 'on' : ''} onClick={() => { setBook('newbase'); setPicked(null); setTyped(''); setAddPicked(null); setAddCheck(null); }}>New Base (production)</button>
-          <button className={book === 'marketing' ? 'on' : ''} onClick={() => { setBook('marketing'); setPicked(null); setTyped(''); setAddPicked(null); setAddCheck(null); }}>Domestic Marketing</button>
-          <button className={book === 'tracker' ? 'on' : ''} onClick={() => { setBook('tracker'); setPicked(null); setTyped(''); setAddPicked(null); setAddCheck(null); }}>Container Tracker</button>
+          <button className={book === 'newbase' ? 'on' : ''} onClick={() => { setBook('newbase'); setPicked(null); setTyped(''); setAddPicked(null); setAddCheck(null); setTdCheck(null); }}>New Base (production)</button>
+          <button className={book === 'marketing' ? 'on' : ''} onClick={() => { setBook('marketing'); setPicked(null); setTyped(''); setAddPicked(null); setAddCheck(null); setTdCheck(null); }}>Domestic Marketing</button>
+          <button className={book === 'tracker' ? 'on' : ''} onClick={() => { setBook('tracker'); setPicked(null); setTyped(''); setAddPicked(null); setAddCheck(null); setTdCheck(null); }}>Container Tracker</button>
         </div>
       </section>
 
@@ -180,6 +202,44 @@ export function Backup() {
                   {busy === 'addrows' ? 'Adding…' : 'Add ' + addCheck.tabs.reduce((n, t) => n + t.rows, 0).toLocaleString('en-IN') + ' rows'}
                 </button>
               : <p><b>Nothing can be added until the file is corrected.</b></p>}
+          </div>
+        )}
+      </section>
+
+      <section className="card pad">
+        <h2>Fix timestamps saved as text</h2>
+        <p className="muted">
+          Entries the app makes always have a real date. Some rows that came over from the Google Sheet have their Timestamp
+          as <b>text</b> written month first (9/13/2026 is 13 September), which the dashboard read as a different month.
+          This finds every text Timestamp in {bookName} and turns it into a real date. Real dates are never touched, so it is
+          safe to run again — after restoring an old backup, for instance.
+        </p>
+        <button className="btn" onClick={checkDates} disabled={!!busy}>{busy === 'tdcheck' ? 'Checking…' : 'Check for text timestamps'}</button>
+        {tdCheck && tdCheck.length === 0 && <p><b>None found.</b> Every Timestamp in {bookName} is a real date.</p>}
+        {tdCheck && tdCheck.length > 0 && (
+          <div className="confirm">
+            {tdCheck.map((c) => (
+              <div key={c.tab + '|' + c.column}>
+                <p>
+                  <b>{c.tab}</b>: {c.found.toLocaleString('en-IN')} text timestamps
+                  {c.reading && <>, read <b>{c.reading === 'month-first' ? 'month first' : 'day first'}</b> — {c.fix.toLocaleString('en-IN')} to fix
+                    {c.reading === 'month-first' && c.eitherWay > 0 && <> ({c.eitherWay.toLocaleString('en-IN')} of them are on the 1st–12th and
+                      show in the wrong month today)</>}
+                    {c.outOfOrder > 0 && <>; <b>{c.outOfOrder.toLocaleString('en-IN')} would still be out of time order</b> with the rows around them — look at those in Raw data after</>}
+                  </>}.
+                </p>
+                {c.problem && <p className="muted">{c.problem}</p>}
+                {c.examples.length > 0 && (
+                  <table className="tbl"><thead><tr><th>Row</th><th>Text now</th><th>Becomes</th></tr></thead>
+                    <tbody>{c.examples.map((x) => <tr key={x.row}><td>{x.row}</td><td>{x.was}</td><td>{x.becomes}</td></tr>)}</tbody></table>
+                )}
+              </div>
+            ))}
+            {tdTotal > 0
+              ? <button className="btn primary" disabled={!!busy} onClick={fixDates}>
+                  {busy === 'tdfix' ? 'Fixing…' : 'Fix ' + tdTotal.toLocaleString('en-IN') + ' timestamps'}
+                </button>
+              : <p><b>Nothing here can be fixed automatically.</b></p>}
           </div>
         )}
       </section>

@@ -1122,7 +1122,11 @@ th.sortable:hover{color:var(--ink);background:var(--amber-wash)}
 /* ---------- datetime parsing ---------- */
 function parseDateTime(s){if(!s)return null;s=String(s).trim();
   const m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ ,T]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
-  if(m){const[,dd,mm,yy,hh,mi,ss]=m;return new Date(+yy,+mm-1,+dd,+(hh||0),+(mi||0),+(ss||0));}
+  /* Day-first, as the sheet writes it. A value whose middle number is over 12
+     can only be month-first text (11/20/2026 is 20 Nov); read day-first, "month
+     20" rolled over into the next year and put entries in months to come. */
+  if(m){let[,dd,mm,yy,hh,mi,ss]=m;if(+mm>12&&+dd<=12)[dd,mm]=[mm,dd];
+    return new Date(+yy,+mm-1,+dd,+(hh||0),+(mi||0),+(ss||0));}
   const d=new Date(s);return isNaN(d)?null:d;}
 function parseClock(s){if(!s)return null;s=String(s).trim();
   const m=s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);if(!m)return null;
@@ -2600,7 +2604,8 @@ function availableMonths(){const set={};
   SCHEMA.stages.forEach(st=>stageRecords(st).forEach(r=>set[r.month]=1));
   Object.values(SLABS).forEach(sl=>{const t=stageTime(sl,SCHEMA.stages[0]);if(t)set[monthKey(t)]=1;});
   const now=monthKey(new Date());set[now]=1;
-  return Object.keys(set).sort().reverse();}
+  /* no entry can be dated after today: a later month is a bad date, not data */
+  return Object.keys(set).filter(m=>m<=now).sort().reverse();}
 /* the step the cycle time is measured to — Q.C. unless the sheet has none */
 function qcStage(){return[...SCHEMA.stages].reverse().find(s=>/q\.?\s*c\b|quality/i.test(s.label))||SCHEMA.stages[SCHEMA.stages.length-1];}
 function cycleStats(month){const entry=SCHEMA.stages[0],qc=qcStage(),arr=[];

@@ -18,6 +18,7 @@ import { editValue, formatDate, isEmpty, isTimeOnly } from '../store/values.js';
 import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
 import { planAddRows } from '../importer/addrows.js';
+import { planTextDates, applyTextDates } from '../importer/textdates.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -713,6 +714,36 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (owner && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
     await audit(me.username, 'addrows', { detail: { file: file.filename, book, tabs: report.map((r) => ({ tab: r.tab, rows: r.rows, placed: r.placed })) } });
     return { ok: true, tabs: report };
+  });
+
+  /* Timestamps saved as text (see importer/textdates.ts). `dry=1` only
+     reports what would change. Safe to run again: it finds only text. */
+  app.post('/api/admin/textdates', async (req) => {
+    const me = await requireSuper(req);
+    const q = (req.query || {}) as any;
+    const book = String(q.book || 'newbase');
+    const owner = apps.find((a) => a.id === book && a.installed);
+    if (book !== 'newbase' && !owner) throw new HttpError(400, 'There is no workbook called "' + book + '".');
+    const plan = planTextDates(wb, book);
+    const report = plan.map(({ changes, ...rest }) => rest);
+    if (q.dry === '1' || q.dry === 'true') return { ok: true, dry: true, columns: report };
+    const tsFormat = String(rt.global('FORMS_CFG').TIMESTAMP_FORMAT || 'dd/MM/yyyy HH:mm:ss');
+    const fixed = await commit(() => {
+      const n = applyTextDates(wb, book, plan, tsFormat);
+      if (n) refreshAll(wb);
+      return n;
+    });
+    if (fixed) {
+      rt.cache.clearData();
+      bridge.reloadAll();
+      try { if (rt.has('noteFullChange_')) await run('noteFullChange_', []); } catch { /* next rebuild catches up */ }
+      if (owner && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
+      /* Every cell's old text goes in the log, so any one can be put back by hand. */
+      await audit(me.username, 'textdates', { detail: { book, fixed, columns: plan.filter((c) => c.reading && c.fix).map((c) => ({
+        tab: c.tab, column: c.column, reading: c.reading, rows: c.changes.map((x) => [x.row, x.was])
+      })) } });
+    }
+    return { ok: true, fixed, columns: report };
   });
 
   app.get('/api/admin/export', async (req, reply) => {

@@ -337,6 +337,21 @@ apps' own sign-in screens are no longer shown.
 - On shared plant tablets, people should press Sign out when they hand the
   device over.
 
+## Timestamps saved as text
+
+Some rows that came over from the Google Sheet have their Timestamp as text written
+month first (`9/13/2026 0:00:53` is 13 September), not as a date. The dashboard reads
+dates day first, so those entries showed in the wrong month: the 13th–31st as months
+of the next year, the 1st–12th silently in another month of the same year.
+
+Admin panel → **Import & backup** → **Fix timestamps saved as text** (super admins)
+finds every text value in a Timestamp column and turns it into a real date. It shows
+what it would do first. Which way round a column is written is decided per column
+(a value with a number over 12 proves it); a column that is mixed, or whose values
+all read both ways, is left alone and reported. Real dates are never touched, so it
+can be run again at any time, after restoring an old backup or importing the Google
+Sheet again. Each changed cell's old text is kept in the change log.
+
 ## Adding missed entries from Excel
 
 Admin panel → **Import & backup** → **Add missed entries from Excel** (super admins).
