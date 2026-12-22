@@ -337,11 +337,11 @@ apps' own sign-in screens are no longer shown.
 - On shared plant tablets, people should press Sign out when they hand the
   device over.
 
-## Telegram reports
+## Reports and alerts on Telegram and WhatsApp
 
-Admin panel → **Telegram reports**. Four reports, each a PDF sent by the forms app's
-Telegram bot to the people ticked for it. Only people who have connected Telegram
-(forms app: Menu → Notifications → Connect to Telegram) can be ticked.
+Admin panel → **Reports & alerts**. Four reports, each a PDF, sent to the people ticked
+for it on Telegram (the forms app's bot; only people who have connected it), on
+WhatsApp (only people with a number saved), or both.
 
 | Report | When | What |
 |---|---|---|
@@ -361,6 +361,27 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
 - What was sent, to whom, and any problem (someone not connected, the bot not set up) is
   listed on the page. A report is marked as sent before it goes out, so a restart can
   never send it twice.
+
+### WhatsApp
+
+Through Meta's WhatsApp Cloud API, from the business number. On the same page: the
+**Phone number ID** (WhatsApp Manager → Phone numbers), a System User's permanent
+**access token** (kept on the server, never shown again), each person's WhatsApp number,
+and who gets B / C grade alerts on WhatsApp. **Send test** sends Meta's `hello_world`.
+
+Everything the app starts on WhatsApp must be an approved template, category Utility,
+named as on the page (defaults below, language `en`):
+
+| Template | Header | Body | Button |
+|---|---|---|---|
+| `daily_report` | Document | `{{1}} for {{2}} is attached.` | – |
+| `grade_alert` | – | `Grade {{1}} – slab {{2}}. Q.C. Final has graded this slab {{1}}. Please inspect it and file a Grade Reporting form within {{3}} hours.` | Visit website, dynamic: `<PUBLIC_URL>/exec?app=forms&form=gradeReport&{{1}}` |
+| `grade_handled` | – | `{{1}} (grade {{2}}) has been reported by {{3}}. Nothing more needed.` | – |
+
+Grade alerts: the forms logic calls `levWhatsApp_` (server/src/reports/whatsapp.ts) when
+it raises or closes an alert, whatever state Telegram is in; the alert row's note says
+how many WhatsApp messages were queued. Each WhatsApp message is charged from the
+WhatsApp balance.
 
 ## Timestamps saved as text
 

@@ -7,7 +7,7 @@ const LABEL: Record<string, string> = {
   'masters.add': 'Dropdown option added', 'masters.remove': 'Dropdown option removed', 'masters.pair': 'Design pair changed',
   import: 'Data imported', reload: 'Data reloaded', backup: 'Full backup downloaded', restore: 'Full backup restored',
   textdates: 'Text timestamps fixed',
-  'reports.config': 'Telegram reports changed', 'reports.send': 'Telegram report sent'
+  'reports.config': 'Report settings changed', 'reports.send': 'Report sent', 'whatsapp.config': 'WhatsApp settings changed'
 };
 
 function colLetter(n: number): string {

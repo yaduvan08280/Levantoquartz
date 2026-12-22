@@ -141,3 +141,24 @@ export function readSlabs(): Slab[] {
   out.sort((a, b) => a.ts.getTime() - b.ts.getTime());
   return out;
 }
+
+/* ------------------------------------------------------------ people -- */
+/** Everyone on the App Users tab, with their Telegram chat if they connected it. */
+export interface Person { username: string; display: string; chatId: string; active: boolean }
+export function people(): Person[] {
+  const name = String((rt.global('FORMS_CFG') || {}).USERS_TAB || 'App Users');
+  const t = wb.tab(name);
+  if (!t) return [];
+  const head = (t.rows[0] || []).map((h) => String(h == null ? '' : h).trim());
+  const chatCol = head.indexOf('Telegram Chat ID') + 1;
+  const out: Person[] = [];
+  for (let r = 2; r <= t.lastRow(); r++) {
+    const username = String(t.get(r, 1) || '').trim();
+    if (!username) continue;
+    out.push({ username, display: String(t.get(r, 2) || username).trim(),
+      chatId: chatCol ? String(t.get(r, chatCol) || '').trim() : '',
+      active: String(t.get(r, 6) || '').trim().toUpperCase() !== 'NO' });
+  }
+  return out;
+}
+

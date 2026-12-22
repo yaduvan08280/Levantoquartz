@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { api, getToken } from '../api';
 
 type Kind = 'polishing' | 'production' | 'pending' | 'costing';
-type Cfg = Record<Kind, { on: boolean; to: string[] }>;
+type Cfg = Record<Kind, { on: boolean; to: string[]; wa: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
+interface Wa { phoneId: string; tokenSet: boolean; tokenEnd: string; lang: string; tplReport: string; tplAlert: string; tplHandled: string; alertTo: string[] }
+interface Person { username: string; display: string; linked: boolean; whatsapp: string }
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
-  people: { username: string; display: string; linked: boolean }[];
-  log: LogEntry[];
+  whatsapp: Wa; people: Person[]; log: LogEntry[];
   productionDays: { day: string; total: number; done: number; sent: string }[];
 }
 
@@ -28,23 +29,34 @@ const DAY_BASED: Record<Kind, boolean> = { polishing: true, production: true, pe
 
 const fmtDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', weekday: 'short' });
 const fmtAt = (s: string) => new Date(s).toLocaleString('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const showNum = (d: string) => d ? '+' + d : '';
 
 export function Reports() {
   const [page, setPage] = useState<Page | null>(null);
   const [cfg, setCfg] = useState<Cfg | null>(null);
+  const [wa, setWa] = useState<Wa & { token: string } | null>(null);
+  const [nums, setNums] = useState<Record<string, string>>({});
+  const [tester, setTester] = useState('');
   const [day, setDay] = useState<Record<Kind, string>>({ polishing: '', production: '', pending: '', costing: '' });
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const take = (p: Page) => {
-    setPage(p); setCfg(p.config);
+  const take = (p: Page, keepEdits = false) => {
+    setPage(p);
+    if (keepEdits) return;
+    setCfg(p.config);
+    setWa({ ...p.whatsapp, token: '' });
+    setNums(Object.fromEntries(p.people.map((x) => [x.username, showNum(x.whatsapp)])));
     setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
   };
-  useEffect(() => { api('/reports').then(take).catch((e) => setMsg({ kind: 'err', text: e.message })); }, []);
+  useEffect(() => { api('/reports').then((p) => take(p)).catch((e) => setMsg({ kind: 'err', text: e.message })); }, []);
 
-  if (!page || !cfg) return <>{msg ? <div className={'alert ' + msg.kind}>{msg.text}</div> : <p className="muted">Loading…</p>}</>;
+  if (!page || !cfg || !wa) return <>{msg ? <div className={'alert ' + msg.kind}>{msg.text}</div> : <p className="muted">Loading…</p>}</>;
 
   const dirty = JSON.stringify(cfg) !== JSON.stringify(page.config);
+  const waDirty = !!wa.token || JSON.stringify({ ...wa, token: '' }) !== JSON.stringify({ ...page.whatsapp, token: '' }) ||
+    page.people.some((p) => (nums[p.username] || '') !== showNum(p.whatsapp));
+  const waReady = !!(page.whatsapp.phoneId && page.whatsapp.tokenSet);
   const time = String(page.sendAt.h).padStart(2, '0') + ':' + String(page.sendAt.m).padStart(2, '0');
   const when: Record<Kind, string> = {
     polishing: 'Every morning at ' + time + ', for yesterday (both shifts).',
@@ -52,11 +64,29 @@ export function Reports() {
     pending: 'Every morning at ' + time + '.',
     costing: 'Every morning at ' + time + ', for yesterday\'s production.'
   };
+  const hasNum = (u: string) => !!page.people.find((p) => p.username === u)?.whatsapp;
 
-  const toggle = (k: Kind, u: string) => setCfg({ ...cfg, [k]: { ...cfg[k], to: cfg[k].to.includes(u) ? cfg[k].to.filter((x) => x !== u) : [...cfg[k].to, u] } });
+  const toggle = (k: Kind, ch: 'to' | 'wa', u: string) => {
+    const list = cfg[k][ch];
+    setCfg({ ...cfg, [k]: { ...cfg[k], [ch]: list.includes(u) ? list.filter((x) => x !== u) : [...list, u] } });
+  };
   const save = async () => {
     setBusy('save'); setMsg(null);
     try { take(await api('/reports', { method: 'PUT', json: { config: cfg } })); setMsg({ kind: 'ok', text: 'Saved.' }); }
+    catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const saveWa = async () => {
+    setBusy('wa'); setMsg(null);
+    try {
+      const p = await api('/whatsapp', { method: 'PUT', json: { settings: wa, numbers: nums } });
+      const keepCfg = cfg;
+      take(p); if (dirty) setCfg(keepCfg);
+      setMsg({ kind: 'ok', text: 'WhatsApp settings saved.' });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const testWa = async () => {
+    setBusy('watest'); setMsg(null);
+    try { await api('/whatsapp/test', { method: 'POST', json: { username: tester } }); setMsg({ kind: 'ok', text: 'Test sent. A "Hello World" message from your WhatsApp number should arrive in a few seconds.' }); }
     catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
   const preview = async (k: Kind) => {
@@ -74,18 +104,57 @@ export function Reports() {
     setBusy('send-' + k); setMsg(null);
     try {
       const r = await api('/reports/send', { method: 'POST', json: { kind: k, day: day[k] } });
-      take(r.page);
-      setCfg(cfg);                 // keep any unsaved ticks
+      take(r.page, true);
       setMsg({ kind: 'ok', text: TITLE[k] + ' sent to ' + r.sent.to.join(', ') + '.' + (r.sent.note ? ' Not to: ' + r.sent.note + '.' : '') });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
+  const field = (label: string, key: keyof Wa | 'token', props: Record<string, any> = {}) => (
+    <label className="fld">{label}<input value={String((wa as any)[key] ?? '')} onChange={(e) => setWa({ ...wa, [key]: e.target.value })} {...props} /></label>
+  );
 
   return (
     <>
-      <header className="head"><div><h1>Telegram reports</h1><p className="muted">Reports the server sends by itself, as PDFs, to the people chosen for each.</p></div></header>
+      <header className="head"><div><h1>Reports &amp; alerts</h1><p className="muted">Reports the server sends by itself, as PDFs, on Telegram or WhatsApp; and grade alerts on WhatsApp.</p></div></header>
       {msg && <div className={'alert ' + msg.kind}>{msg.text}</div>}
-      {!page.botReady && <div className="alert err">The Telegram bot is not set up, so nothing can be sent. In the forms app an admin opens <b>Menu &rarr; Notifications</b> and enters the bot token.</div>}
-      <p className="muted">Only people who have connected Telegram (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>) can receive reports. Grades A#, B#, C#, Sample and E are left out of every count.</p>
+      {!page.botReady && !waReady && <div className="alert err">Neither Telegram nor WhatsApp is set up, so nothing can be sent yet. Telegram: in the forms app, <b>Menu &rarr; Notifications</b>. WhatsApp: the section below.</div>}
+
+      <section className="card pad">
+        <h2>WhatsApp</h2>
+        <p className="muted">
+          From your WhatsApp Business number, through Meta's WhatsApp Cloud API. The <b>Phone number ID</b> is in WhatsApp Manager &rarr; Phone numbers;
+          the <b>access token</b> is a System User's permanent token. Messages use the three approved templates named below (category Utility).
+          Each message costs a little from the WhatsApp balance.
+        </p>
+        <div className="two">
+          {field('Phone number ID', 'phoneId', { placeholder: 'e.g. 1375281848995721', inputMode: 'numeric' })}
+          {field('Access token', 'token', { type: 'password', autoComplete: 'off', placeholder: page.whatsapp.tokenSet ? 'saved, ends in …' + page.whatsapp.tokenEnd + ' (leave empty to keep)' : 'paste the permanent token' })}
+          {field('Report template', 'tplReport')}
+          {field('Grade alert template', 'tplAlert')}
+          {field('"Reported" template', 'tplHandled')}
+          {field('Template language code', 'lang', { placeholder: 'en' })}
+        </div>
+
+        <div className="sublabel" style={{ marginTop: 14 }}>WhatsApp numbers</div>
+        <p className="muted">With the country code; a 10-digit Indian mobile number is read as +91. Only send to people who have agreed to get these messages.</p>
+        <table className="tbl"><thead><tr><th>Person</th><th>Telegram</th><th>WhatsApp number</th><th>Grade alerts on WhatsApp</th></tr></thead>
+          <tbody>{page.people.map((p) => (
+            <tr key={p.username}><td>{p.display}<i className="hint"> {p.username}</i></td>
+              <td className="muted">{p.linked ? 'connected' : '—'}</td>
+              <td><input value={nums[p.username] || ''} placeholder="+91 98765 43210" onChange={(e) => setNums({ ...nums, [p.username]: e.target.value })} /></td>
+              <td><label className="check"><input type="checkbox" checked={wa.alertTo.includes(p.username)}
+                onChange={() => setWa({ ...wa, alertTo: wa.alertTo.includes(p.username) ? wa.alertTo.filter((x) => x !== p.username) : [...wa.alertTo, p.username] })} /> B / C alerts</label></td></tr>
+          ))}</tbody></table>
+        <div className="toolbar" style={{ marginTop: 12 }}>
+          <button className="btn primary" disabled={!waDirty || !!busy} onClick={saveWa}>{busy === 'wa' ? 'Saving…' : waDirty ? 'Save WhatsApp settings' : 'Saved'}</button>
+          <select className="pick" value={tester} onChange={(e) => setTester(e.target.value)}>
+            <option value="">Send a test to…</option>
+            {page.people.filter((p) => p.whatsapp).map((p) => <option key={p.username} value={p.username}>{p.display}</option>)}
+          </select>
+          <button className="btn" disabled={!tester || !waReady || waDirty || !!busy} onClick={testWa}>{busy === 'watest' ? 'Sending…' : 'Send test'}</button>
+        </div>
+      </section>
+
+      <p className="muted">Telegram: only people who have connected it (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>). WhatsApp: only people with a number saved above. Grades A#, B#, C#, Sample and E are left out of every count.</p>
 
       {KINDS.map((k) => (
         <section key={k} className="card pad">
@@ -94,25 +163,24 @@ export function Reports() {
             <span><b>{TITLE[k]}</b><i className="hint">{when[k]}</i></span>
           </label>
           <p className="muted">{WHAT[k]}</p>
-          <div className="sublabel">Send to</div>
-          <div className="grid">
-            {page.people.map((p) => (
-              <label key={p.username} className="check" title={p.linked ? '' : 'Has not connected Telegram'}>
-                <input type="checkbox" checked={cfg[k].to.includes(p.username)} disabled={!p.linked && !cfg[k].to.includes(p.username)} onChange={() => toggle(k, p.username)} />
-                {p.display}{!p.linked && <i className="hint"> (no Telegram)</i>}
-              </label>
-            ))}
-          </div>
+          <table className="tbl"><thead><tr><th>Send to</th><th>Telegram</th><th>WhatsApp</th></tr></thead>
+            <tbody>{page.people.map((p) => (
+              <tr key={p.username}><td>{p.display}</td>
+                <td><input type="checkbox" checked={cfg[k].to.includes(p.username)} disabled={!p.linked && !cfg[k].to.includes(p.username)}
+                  title={p.linked ? '' : 'Has not connected Telegram'} onChange={() => toggle(k, 'to', p.username)} /></td>
+                <td><input type="checkbox" checked={cfg[k].wa.includes(p.username)} disabled={!hasNum(p.username) && !cfg[k].wa.includes(p.username)}
+                  title={hasNum(p.username) ? '' : 'No WhatsApp number saved'} onChange={() => toggle(k, 'wa', p.username)} /></td></tr>
+            ))}</tbody></table>
           <div className="toolbar" style={{ marginTop: 12 }}>
             {DAY_BASED[k] && <label>{k === 'polishing' ? 'Q.C. day ' : 'Production day '}<input type="date" value={day[k]} max={page.yesterday} onChange={(e) => setDay({ ...day, [k]: e.target.value })} /></label>}
             <button className="btn" disabled={!!busy} onClick={() => preview(k)}>{busy === 'pdf-' + k ? 'Making…' : 'Preview PDF'}</button>
-            <button className="btn" disabled={!!busy || !page.botReady || !page.config[k].to.length} onClick={() => sendNow(k)}
-              title={!page.config[k].to.length ? 'Choose people and save first' : ''}>{busy === 'send-' + k ? 'Sending…' : 'Send now'}</button>
+            <button className="btn" disabled={!!busy || (!page.config[k].to.length && !page.config[k].wa.length)} onClick={() => sendNow(k)}
+              title={!page.config[k].to.length && !page.config[k].wa.length ? 'Choose people and save first' : ''}>{busy === 'send-' + k ? 'Sending…' : 'Send now'}</button>
           </div>
         </section>
       ))}
 
-      <div className="toolbar"><button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button></div>
+      <div className="toolbar"><button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Saving…' : dirty ? 'Save report settings' : 'Saved'}</button></div>
 
       <section className="card pad">
         <h2>Production days and their Q.C.</h2>
