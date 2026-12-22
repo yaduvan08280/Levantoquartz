@@ -21,6 +21,7 @@
  * queues the messages and says how many; they go out a moment later.
  */
 import { wb, commit } from '../app.js';
+import { randomUUID } from 'node:crypto';
 import { people } from './data.js';
 
 const SCOPE = 'whatsapp';
@@ -32,8 +33,13 @@ export interface WaSettings {
   phoneId: string; token: string; lang: string;
   tplReport: string; tplAlert: string; tplHandled: string;
   alertTo: string[];                // usernames who get grade alerts on WhatsApp
+  /* Incoming messages (the assistant): Meta calls our webhook. The verify
+     token is ours, typed into Meta once; the app secret proves a call came
+     from Meta. */
+  verifyToken: string; appSecret: string;
 }
-const DEFAULTS: WaSettings = { phoneId: '', token: '', lang: 'en', tplReport: 'daily_report', tplAlert: 'grade_alert', tplHandled: 'grade_handled', alertTo: [] };
+const DEFAULTS: WaSettings = { phoneId: '', token: '', lang: 'en', tplReport: 'daily_report', tplAlert: 'grade_alert', tplHandled: 'grade_handled', alertTo: [],
+  verifyToken: '', appSecret: '' };
 
 export function waSettings(): WaSettings {
   try { const v = wb.kvGet(SCOPE, 'settings'); return v ? { ...DEFAULTS, ...JSON.parse(v) } : { ...DEFAULTS }; } catch { return { ...DEFAULTS }; }
@@ -42,8 +48,8 @@ export function waReady(s = waSettings()): boolean { return !!(s.phoneId && s.to
 
 /** For the browser: everything but the token, which only says whether it is set. */
 export function waPublic() {
-  const { token, ...rest } = waSettings();
-  return { ...rest, tokenSet: !!token, tokenEnd: token ? token.slice(-4) : '' };
+  const { token, appSecret, ...rest } = waSettings();
+  return { ...rest, tokenSet: !!token, tokenEnd: token ? token.slice(-4) : '', secretSet: !!appSecret };
 }
 export async function waSave(next: Partial<WaSettings> & { token?: string }): Promise<void> {
   const was = waSettings();
@@ -55,7 +61,10 @@ export async function waSave(next: Partial<WaSettings> & { token?: string }): Pr
     tplReport: String(next.tplReport || was.tplReport).trim(),
     tplAlert: String(next.tplAlert || was.tplAlert).trim(),
     tplHandled: String(next.tplHandled || was.tplHandled).trim(),
-    alertTo: Array.isArray(next.alertTo) ? next.alertTo.map(String) : was.alertTo
+    alertTo: Array.isArray(next.alertTo) ? next.alertTo.map(String) : was.alertTo,
+    /* Made once, then kept: Meta has to be given the same one. */
+    verifyToken: was.verifyToken || randomUUID().replace(/-/g, ''),
+    appSecret: next.appSecret && String(next.appSecret).trim() ? String(next.appSecret).trim() : was.appSecret
   };
   await commit(() => wb.kvSet(SCOPE, 'settings', JSON.stringify(s)));
 }
@@ -79,6 +88,12 @@ export async function waSetNumbers(map: Record<string, string>): Promise<void> {
   await commit(() => wb.kvSet(SCOPE, 'numbers', JSON.stringify(out)));
 }
 export function numberOf(username: string): string { return waNumbers()[username.toLowerCase()] || ''; }
+/** Whose number this is (a WhatsApp sender's wa_id, digits only), if anyone's. */
+export function userByNumber(n: string): string {
+  const d = normalNumber(n);
+  for (const [u, x] of Object.entries(waNumbers())) if (x === d) return u;
+  return '';
+}
 
 /* ---------------------------------------------------------------- api -- */
 async function graph(path: string, body: FormData | object, s: WaSettings): Promise<any> {
@@ -110,6 +125,16 @@ async function sendTemplate(to: string, name: string, components: object[], s: W
   }, s);
 }
 const text = (t: string) => ({ type: 'text', text: t.slice(0, 1000) });
+
+/**
+ * A plain message. Only allowed within 24 hours of the person's last message
+ * to us, which is always the case for an answer to their question.
+ */
+export async function waSendText(to: string, body: string): Promise<void> {
+  const s = waSettings();
+  for (let i = 0; i < body.length; i += 4000)
+    await graph(s.phoneId + '/messages', { messaging_product: 'whatsapp', to, type: 'text', text: { body: body.slice(i, i + 4000), preview_url: false } }, s);
+}
 
 /**
  * A report PDF to these people. The file is uploaded once and the same media

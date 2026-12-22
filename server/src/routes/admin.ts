@@ -23,6 +23,8 @@ import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people,
 import { buildReport, type ReportKind } from '../reports/build.js';
 import { currentShiftDay, addDays } from '../reports/data.js';
 import { waPublic, waSave, waSettings, waNumbers, waSetNumbers, normalNumber, waTest } from '../reports/whatsapp.js';
+import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
+import { config as appConfig } from '../config.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -769,7 +771,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const wa = waPublic();
     return {
       ok: true, config: cfg, botReady: botReady(), sendAt: SEND_AT, threshold: PROD_THRESHOLD,
-      whatsapp: { ...wa, alertTo: wa.alertTo.filter(seen) },
+      whatsapp: { ...wa, alertTo: wa.alertTo.filter(seen), webhookUrl: (appConfig.publicUrl || '') + '/webhooks/whatsapp' },
+      assistant: aiPublic(),
+      assistantLog: aiLog().filter((e) => seen(e.who)),
       yesterday: addDays(currentShiftDay(), -1),
       people: people().filter((p) => p.active && !hidden.has(p.username.toLowerCase()))
         .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId, whatsapp: nums[p.username.toLowerCase()] || '' })),
@@ -828,6 +832,18 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     }
     await audit(me.username, 'whatsapp.config', { detail: { phoneId: waSettings().phoneId, tokenChanged: !!(s.token && String(s.token).trim()), alertTo: alertTo.length,
       numbers: Object.keys(waNumbers()).filter((u) => !hidden.has(u)).length } });
+    return reportsPage(me);
+  });
+
+  /* The assistant (Claude) that answers staff on Telegram and WhatsApp. The
+     API key is write-only, like the WhatsApp token. */
+  app.put('/api/admin/assistant', async (req) => {
+    const me = await requireAdmin(req);
+    const b = ((req.body || {}) as any).settings || {};
+    await aiSave(b);
+    const a = aiPublic();
+    await audit(me.username, 'assistant.config', { detail: { on: a.on, model: a.model, effort: a.effort, telegram: a.telegram, whatsapp: a.whatsapp,
+      hourly: a.hourly, keyChanged: !!(b.apiKey && String(b.apiKey).trim()) } });
     return reportsPage(me);
   });
 

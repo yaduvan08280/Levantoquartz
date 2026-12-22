@@ -383,6 +383,30 @@ it raises or closes an alert, whatever state Telegram is in; the alert row's not
 how many WhatsApp messages were queued. Each WhatsApp message is charged from the
 WhatsApp balance.
 
+## The assistant (Claude) on Telegram and WhatsApp
+
+Admin panel → **Reports & alerts → Assistant**. Staff ask in plain language ("where is
+slab LQ-1234?", "how many slabs yesterday?", "how do I fill the Mixer form?") and get
+an answer from Claude, looked up with read-only tools over the live data
+(`server/src/assistant/tools.ts`): slab status across every form, production and Q.C.
+by day, pending Q.C., form help, and costing for admins in a private chat only.
+
+- **Who gets answers:** only people known to Slabworks: connected on Telegram, or with
+  their WhatsApp number saved on the same page. Anyone else is told how to get added.
+- **Telegram:** private chat, or in a group when the bot is @mentioned or replied to.
+  While the assistant is on, the server listens to the bot continuously (answers in
+  seconds) instead of the forms logic's once-a-minute poll; linking codes work as before.
+  `/new` starts a fresh conversation.
+- **WhatsApp:** one-to-one. In the Meta app, WhatsApp → Configuration → Webhook: the
+  callback URL `<PUBLIC_URL>/webhooks/whatsapp` and the verify token shown on the page,
+  subscribed to `messages`; the **App secret** (App settings → Basic) goes on the page,
+  and calls without a valid signature are refused.
+- **Settings:** Anthropic API key (kept on the server, never shown again), model (Claude
+  Opus 5.6 by default; Sonnet 5.6 or Haiku 5.5 cost less), effort, and a per-person
+  hourly limit. Each question is logged with its token use. Conversations are remembered
+  for 3 hours per chat, in memory (a restart forgets them).
+- The server must be able to reach `api.anthropic.com`.
+
 ## Timestamps saved as text
 
 Some rows that came over from the Google Sheet have their Timestamp as text written

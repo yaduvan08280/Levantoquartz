@@ -4,11 +4,14 @@ import { api, getToken } from '../api';
 type Kind = 'polishing' | 'production' | 'pending' | 'costing';
 type Cfg = Record<Kind, { on: boolean; to: string[]; wa: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
-interface Wa { phoneId: string; tokenSet: boolean; tokenEnd: string; lang: string; tplReport: string; tplAlert: string; tplHandled: string; alertTo: string[] }
+interface Wa { phoneId: string; tokenSet: boolean; tokenEnd: string; lang: string; tplReport: string; tplAlert: string; tplHandled: string; alertTo: string[];
+  verifyToken: string; secretSet: boolean; webhookUrl: string }
+interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; effort: string; telegram: boolean; whatsapp: boolean; hourly: number; models: string[]; efforts: string[] }
+interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number } }
 interface Person { username: string; display: string; linked: boolean; whatsapp: string }
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
-  whatsapp: Wa; people: Person[]; log: LogEntry[];
+  whatsapp: Wa; assistant: Ai; assistantLog: AiLog[]; people: Person[]; log: LogEntry[];
   productionDays: { day: string; total: number; done: number; sent: string }[];
 }
 
@@ -34,7 +37,8 @@ const showNum = (d: string) => d ? '+' + d : '';
 export function Reports() {
   const [page, setPage] = useState<Page | null>(null);
   const [cfg, setCfg] = useState<Cfg | null>(null);
-  const [wa, setWa] = useState<Wa & { token: string } | null>(null);
+  const [wa, setWa] = useState<Wa & { token: string; appSecret: string } | null>(null);
+  const [ai, setAi] = useState<Ai & { apiKey: string } | null>(null);
   const [nums, setNums] = useState<Record<string, string>>({});
   const [tester, setTester] = useState('');
   const [day, setDay] = useState<Record<Kind, string>>({ polishing: '', production: '', pending: '', costing: '' });
@@ -45,16 +49,18 @@ export function Reports() {
     setPage(p);
     if (keepEdits) return;
     setCfg(p.config);
-    setWa({ ...p.whatsapp, token: '' });
+    setWa({ ...p.whatsapp, token: '', appSecret: '' });
+    setAi({ ...p.assistant, apiKey: '' });
     setNums(Object.fromEntries(p.people.map((x) => [x.username, showNum(x.whatsapp)])));
     setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
   };
   useEffect(() => { api('/reports').then((p) => take(p)).catch((e) => setMsg({ kind: 'err', text: e.message })); }, []);
 
-  if (!page || !cfg || !wa) return <>{msg ? <div className={'alert ' + msg.kind}>{msg.text}</div> : <p className="muted">Loading…</p>}</>;
+  if (!page || !cfg || !wa || !ai) return <>{msg ? <div className={'alert ' + msg.kind}>{msg.text}</div> : <p className="muted">Loading…</p>}</>;
 
   const dirty = JSON.stringify(cfg) !== JSON.stringify(page.config);
-  const waDirty = !!wa.token || JSON.stringify({ ...wa, token: '' }) !== JSON.stringify({ ...page.whatsapp, token: '' }) ||
+  const aiDirty = !!ai.apiKey || JSON.stringify({ ...ai, apiKey: '' }) !== JSON.stringify({ ...page.assistant, apiKey: '' });
+  const waDirty = !!wa.token || !!wa.appSecret || JSON.stringify({ ...wa, token: '', appSecret: '' }) !== JSON.stringify({ ...page.whatsapp, token: '', appSecret: '' }) ||
     page.people.some((p) => (nums[p.username] || '') !== showNum(p.whatsapp));
   const waReady = !!(page.whatsapp.phoneId && page.whatsapp.tokenSet);
   const time = String(page.sendAt.h).padStart(2, '0') + ':' + String(page.sendAt.m).padStart(2, '0');
@@ -82,6 +88,17 @@ export function Reports() {
       const keepCfg = cfg;
       take(p); if (dirty) setCfg(keepCfg);
       setMsg({ kind: 'ok', text: 'WhatsApp settings saved.' });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const saveAi = async () => {
+    setBusy('ai'); setMsg(null);
+    try {
+      const p = await api('/assistant', { method: 'PUT', json: { settings: ai } });
+      const keep = { cfg, wa, nums };
+      take(p);
+      if (dirty) setCfg(keep.cfg);
+      if (waDirty) { setWa(keep.wa); setNums(keep.nums); }
+      setMsg({ kind: 'ok', text: 'Assistant settings saved.' });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
   const testWa = async () => {
@@ -134,6 +151,15 @@ export function Reports() {
           {field('Template language code', 'lang', { placeholder: 'en' })}
         </div>
 
+        <div className="sublabel" style={{ marginTop: 14 }}>Incoming messages (for the assistant)</div>
+        <p className="muted">In the Meta app: <b>WhatsApp &rarr; Configuration &rarr; Webhook</b>, enter this callback URL and verify token, then subscribe to <b>messages</b>.
+          The <b>App secret</b> is under App settings &rarr; Basic; without it, incoming messages are refused.</p>
+        <div className="two">
+          <label className="fld">Callback URL<input readOnly value={page.whatsapp.webhookUrl} onFocus={(e) => e.target.select()} /></label>
+          <label className="fld">Verify token<input readOnly value={page.whatsapp.verifyToken || 'appears after the first save'} onFocus={(e) => e.target.select()} /></label>
+          {field('App secret', 'appSecret' as any, { type: 'password', autoComplete: 'off', placeholder: page.whatsapp.secretSet ? 'saved (leave empty to keep)' : 'paste the app secret' })}
+        </div>
+
         <div className="sublabel" style={{ marginTop: 14 }}>WhatsApp numbers</div>
         <p className="muted">With the country code; a 10-digit Indian mobile number is read as +91. Only send to people who have agreed to get these messages.</p>
         <table className="tbl"><thead><tr><th>Person</th><th>Telegram</th><th>WhatsApp number</th><th>Grade alerts on WhatsApp</th></tr></thead>
@@ -152,6 +178,42 @@ export function Reports() {
           </select>
           <button className="btn" disabled={!tester || !waReady || waDirty || !!busy} onClick={testWa}>{busy === 'watest' ? 'Sending…' : 'Send test'}</button>
         </div>
+      </section>
+
+      <section className="card pad">
+        <h2>Assistant</h2>
+        <p className="muted">
+          Answers staff questions on Telegram (private chat, or in a group when the bot is mentioned or replied to) and on WhatsApp (one-to-one),
+          using Claude. It can only <b>read</b>: slab status, production and Q.C. by day, pending Q.C., how to fill each form, and, for admins in a
+          private chat, costing. Only people known to Slabworks get answers: connected on Telegram, or with their WhatsApp number saved above.
+          Each answer costs a little from your Anthropic account; the table below shows what each one used.
+        </p>
+        <label className="check strong"><input type="checkbox" checked={ai.on} onChange={(e) => setAi({ ...ai, on: e.target.checked })} /> Assistant on</label>
+        <div className="two" style={{ marginTop: 8 }}>
+          <label className="fld">Anthropic API key<input type="password" autoComplete="off" value={ai.apiKey} onChange={(e) => setAi({ ...ai, apiKey: e.target.value })}
+            placeholder={page.assistant.keySet ? 'saved, ends in …' + page.assistant.keyEnd + ' (leave empty to keep)' : 'sk-ant-…'} /></label>
+          <label className="fld">Model<select className="pick" value={ai.model} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
+            {ai.models.map((m) => <option key={m} value={m}>{m === 'claude-opus-5-6' ? 'Claude Opus 5.6 (most capable)' : m === 'claude-sonnet-5-6' ? 'Claude Sonnet 5.6 (about half the cost)' : 'Claude Haiku 5.5 (cheapest, simplest)'}</option>)}
+          </select></label>
+          <label className="fld">Effort<select className="pick" value={ai.effort} onChange={(e) => setAi({ ...ai, effort: e.target.value })}>
+            {ai.efforts.map((x) => <option key={x} value={x}>{x === 'low' ? 'Low (fastest, cheapest)' : x === 'medium' ? 'Medium' : 'High (most careful)'}</option>)}
+          </select></label>
+          <label className="fld">Questions per person per hour<input value={String(ai.hourly)} inputMode="numeric" onChange={(e) => setAi({ ...ai, hourly: Number(e.target.value.replace(/\D/g, '')) || 0 })} /></label>
+        </div>
+        <div className="toolbar" style={{ marginTop: 10 }}>
+          <label className="check"><input type="checkbox" checked={ai.telegram} onChange={(e) => setAi({ ...ai, telegram: e.target.checked })} /> Answer on Telegram</label>
+          <label className="check"><input type="checkbox" checked={ai.whatsapp} onChange={(e) => setAi({ ...ai, whatsapp: e.target.checked })} /> Answer on WhatsApp</label>
+          <button className="btn primary" disabled={!aiDirty || !!busy} onClick={saveAi}>{busy === 'ai' ? 'Saving…' : aiDirty ? 'Save assistant settings' : 'Saved'}</button>
+        </div>
+        <div className="sublabel" style={{ marginTop: 14 }}>Recent questions</div>
+        {!page.assistantLog.length ? <p className="muted">None yet.</p> : (
+          <table className="tbl"><thead><tr><th>When</th><th>Who</th><th>Question</th><th className="num">Tokens in / out</th><th>Problem</th></tr></thead>
+            <tbody>{page.assistantLog.slice(0, 25).map((e, i) => (
+              <tr key={i}><td>{fmtAt(e.at)}</td><td>{e.who}<i className="hint"> {e.channel}</i></td><td>{e.q}</td>
+                <td className="num">{e.tokens ? e.tokens.in.toLocaleString('en-IN') + ' / ' + e.tokens.out.toLocaleString('en-IN') + (e.tokens.cached ? ' (' + e.tokens.cached.toLocaleString('en-IN') + ' cached)' : '') : '—'}</td>
+                <td className={e.ok ? 'muted' : ''}>{e.note || ''}</td></tr>
+            ))}</tbody></table>
+        )}
       </section>
 
       <p className="muted">Telegram: only people who have connected it (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>). WhatsApp: only people with a number saved above. Grades A#, B#, C#, Sample and E are left out of every count.</p>

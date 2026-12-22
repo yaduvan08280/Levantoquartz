@@ -12,6 +12,7 @@ import { ssoRoutes } from './routes/sso.js';
 import { monoRoutes } from './routes/mono.js';
 import { marketingRoutes } from './routes/marketing.js';
 import { wb } from './app.js';
+import { whatsappHookRoutes } from './routes/whatsappHook.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
   /* A dashboard sign-in travels in the address (?s=...); it must not sit in the logs. */
@@ -71,6 +72,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(marketingRoutes);
   await app.register(monoRoutes);
   await app.register(adminRoutes);
+  await app.register(whatsappHookRoutes);      // its own JSON parser stays inside it
 
   if (fs.existsSync(config.adminDir)) {
     await app.register(fastifyStatic, { root: config.adminDir, prefix: '/admin/', decorateReply: false, redirect: true });
