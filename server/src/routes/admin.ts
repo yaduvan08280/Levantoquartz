@@ -19,6 +19,9 @@ import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
 import { planAddRows } from '../importer/addrows.js';
 import { planTextDates, applyTextDates } from '../importer/textdates.js';
+import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people, botReady, deliver, productionDays, type Config } from '../reports/index.js';
+import { buildReport, type ReportKind } from '../reports/build.js';
+import { currentShiftDay, addDays } from '../reports/data.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -744,6 +747,74 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       })) } });
     }
     return { ok: true, fixed, columns: report };
+  });
+
+  /* ------------------------------------------------- telegram reports */
+  const isDay = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+  const kindOf = (v: unknown): ReportKind => {
+    const k = String(v || '') as ReportKind;
+    if (!KINDS.includes(k)) throw new HttpError(400, 'There is no report called "' + k + '".');
+    return k;
+  };
+  /* Super admins are not shown to other admins (see README): not as people to
+     send to either, and a save by such an admin keeps them where they were. */
+  const reportsPage = (me: Admin) => {
+    const hidden = hiddenFrom(me);
+    const cfg = getConfig();
+    for (const k of KINDS) cfg[k].to = cfg[k].to.filter((u) => !hidden.has(u.toLowerCase()));
+    const st = getState();
+    return {
+      ok: true, config: cfg, botReady: botReady(), sendAt: SEND_AT, threshold: PROD_THRESHOLD,
+      yesterday: addDays(currentShiftDay(), -1),
+      people: people().filter((p) => p.active && !hidden.has(p.username.toLowerCase()))
+        .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId })),
+      log: st.log.map((e) => ({ ...e, by: e.by && hidden.has(e.by.toLowerCase()) ? '' : e.by })),
+      productionDays: productionDays()
+    };
+  };
+  app.get('/api/admin/reports', async (req) => reportsPage(await requireAdmin(req)));
+
+  app.put('/api/admin/reports', async (req) => {
+    const me = await requireAdmin(req);
+    const body = ((req.body || {}) as any).config || {};
+    const hidden = hiddenFrom(me);
+    const known = new Map(people().map((p) => [p.username.toLowerCase(), p.username]));
+    const was = getConfig();
+    const next = {} as Config;
+    for (const k of KINDS) {
+      const b = body[k] || {};
+      const to = (Array.isArray(b.to) ? b.to : []).map((u: unknown) => known.get(String(u).toLowerCase()))
+        .filter((u: string | undefined): u is string => !!u && !hidden.has(u.toLowerCase()));
+      const kept = was[k].to.filter((u) => hidden.has(u.toLowerCase()));
+      next[k] = { on: !!b.on, to: [...new Set([...to, ...kept])] };
+    }
+    await setConfig(next);
+    await audit(me.username, 'reports.config', { detail: Object.fromEntries(KINDS.map((k) => [k, { on: next[k].on, to: next[k].to.filter((u) => !hidden.has(u.toLowerCase())) }])) });
+    return reportsPage(me);
+  });
+
+  /* The PDF itself, for a look before (or instead of) sending. */
+  app.get('/api/admin/reports/pdf', async (req, reply) => {
+    await requireAdmin(req);
+    const q = (req.query || {}) as any;
+    const kind = kindOf(q.kind);
+    const day = isDay(q.day) ? String(q.day) : addDays(currentShiftDay(), -1);
+    const b = await commit(() => buildReport(kind, day));
+    reply.header('Content-Type', 'application/pdf');
+    reply.header('Content-Disposition', 'inline; filename="' + b.filename + '"');
+    reply.header('Cache-Control', 'no-store');
+    return reply.send(b.pdf);
+  });
+
+  app.post('/api/admin/reports/send', async (req) => {
+    const me = await requireAdmin(req);
+    const b = (req.body || {}) as any;
+    const kind = kindOf(b.kind);
+    const day = isDay(b.day) ? String(b.day) : addDays(currentShiftDay(), -1);
+    const e = await deliver(kind, day, me.username);
+    await audit(me.username, 'reports.send', { detail: { kind, day, to: e.to, ok: e.ok, note: e.note } });
+    if (!e.ok) throw new HttpError(400, 'Not sent: ' + (e.note || 'nobody to send it to') + '.');
+    return { ok: true, sent: e, page: reportsPage(me) };
   });
 
   app.get('/api/admin/export', async (req, reply) => {

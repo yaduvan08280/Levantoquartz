@@ -337,6 +337,31 @@ apps' own sign-in screens are no longer shown.
 - On shared plant tablets, people should press Sign out when they hand the
   device over.
 
+## Telegram reports
+
+Admin panel → **Telegram reports**. Four reports, each a PDF sent by the forms app's
+Telegram bot to the people ticked for it. Only people who have connected Telegram
+(forms app: Menu → Notifications → Connect to Telegram) can be ticked.
+
+| Report | When | What |
+|---|---|---|
+| Day-wise polishing | 08:30 daily, for yesterday | Slabs that had Q.C. that day (however old), per shift, by design and size: A, B, C; the day's A/B/C share at the end |
+| Production | Once per production day, when 90% of its slabs have Q.C. | By design and size: A, B, C, pending, total; A/B/C % at the end |
+| Raw slabs pending Q.C. | 08:30 daily | Every production day with slabs still without Q.C.; then the same by design and size |
+| Costing & extras | 08:30 daily, for yesterday's production | Per shift, by design and size: cost by formula, actual cost, extra resin / grit / filler kg (negative = less used); cost green up to +2%, red above |
+
+- "Polished" means the slab has its Q.C. Final entry (Q.C. is the last step). Days and
+  shifts are the plant's: Day 08:00–20:00, Night 20:00–08:00 belonging to the day it started.
+- Only grades A, B and C are counted; A#, B#, C#, Sample and E are left out of every count
+  and percentage (a slab with one of them is not pending either).
+- Costing is the dashboard's Costing tab worked out on the server (`server/src/reports/costing.ts`,
+  a copy of the dashboard's own functions), at the prices saved there. Change one, change both.
+- Each page has **Preview PDF** and **Send now**. Switching the production report on looks
+  back 7 days, so it does not send one for every day in the plant's history.
+- What was sent, to whom, and any problem (someone not connected, the bot not set up) is
+  listed on the page. A report is marked as sent before it goes out, so a restart can
+  never send it twice.
+
 ## Timestamps saved as text
 
 Some rows that came over from the Google Sheet have their Timestamp as text written

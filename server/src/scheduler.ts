@@ -5,6 +5,7 @@
  */
 import { rt, wb, run, runApp, apps } from './app.js';
 import { listTriggers } from './gas/services.js';
+import { reportsTick } from './reports/index.js';
 
 const lastRun = new Map<string, number>();
 let timer: NodeJS.Timeout | null = null;
@@ -37,6 +38,9 @@ async function tick(log: { warn: (o: any, m: string) => void }): Promise<void> {
       }
     }
   } finally { busy = false; }
+  /* Telegram reports keep their own guard: a slow send must not hold up the
+     jobs above, and the jobs above must not hold up an 08:30 report. */
+  void reportsTick(log);
 }
 
 export function startScheduler(log: { warn: (o: any, m: string) => void }): void {

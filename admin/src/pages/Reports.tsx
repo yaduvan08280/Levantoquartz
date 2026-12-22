@@ -1,0 +1,141 @@
+import { useEffect, useState } from 'react';
+import { api, getToken } from '../api';
+
+type Kind = 'polishing' | 'production' | 'pending' | 'costing';
+type Cfg = Record<Kind, { on: boolean; to: string[] }>;
+interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
+interface Page {
+  config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
+  people: { username: string; display: string; linked: boolean }[];
+  log: LogEntry[];
+  productionDays: { day: string; total: number; done: number; sent: string }[];
+}
+
+const KINDS: Kind[] = ['polishing', 'production', 'pending', 'costing'];
+const TITLE: Record<Kind, string> = {
+  polishing: 'Day-wise polishing report',
+  production: 'Production report',
+  pending: 'Raw slabs pending Q.C.',
+  costing: 'Costing & extras report'
+};
+const WHAT: Record<Kind, string> = {
+  polishing: 'The slabs that had their Q.C. yesterday, whatever day they were made: day and night shift, by design and size, with totals of A, B and C, and the A / B / C share of the day at the end.',
+  production: 'For one production day, by design and size: totals of A, B and C, pending and total, with the A / B / C percentages at the end.',
+  pending: 'Every production day that still has slabs without Q.C., with how many; then the same again by design and size.',
+  costing: 'Yesterday\'s production per shift, by design and size: cost as per formula, original production cost, extra resin, grit and filler (negative when less was used). Cost in green up to +2% over the formula, red above.'
+};
+const DAY_BASED: Record<Kind, boolean> = { polishing: true, production: true, pending: false, costing: true };
+
+const fmtDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', weekday: 'short' });
+const fmtAt = (s: string) => new Date(s).toLocaleString('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+export function Reports() {
+  const [page, setPage] = useState<Page | null>(null);
+  const [cfg, setCfg] = useState<Cfg | null>(null);
+  const [day, setDay] = useState<Record<Kind, string>>({ polishing: '', production: '', pending: '', costing: '' });
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const take = (p: Page) => {
+    setPage(p); setCfg(p.config);
+    setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
+  };
+  useEffect(() => { api('/reports').then(take).catch((e) => setMsg({ kind: 'err', text: e.message })); }, []);
+
+  if (!page || !cfg) return <>{msg ? <div className={'alert ' + msg.kind}>{msg.text}</div> : <p className="muted">Loading…</p>}</>;
+
+  const dirty = JSON.stringify(cfg) !== JSON.stringify(page.config);
+  const time = String(page.sendAt.h).padStart(2, '0') + ':' + String(page.sendAt.m).padStart(2, '0');
+  const when: Record<Kind, string> = {
+    polishing: 'Every morning at ' + time + ', for yesterday (both shifts).',
+    production: 'Once per production day, as soon as ' + Math.round(page.threshold * 100) + '% of its slabs have Q.C. (checked every 10 minutes).',
+    pending: 'Every morning at ' + time + '.',
+    costing: 'Every morning at ' + time + ', for yesterday\'s production.'
+  };
+
+  const toggle = (k: Kind, u: string) => setCfg({ ...cfg, [k]: { ...cfg[k], to: cfg[k].to.includes(u) ? cfg[k].to.filter((x) => x !== u) : [...cfg[k].to, u] } });
+  const save = async () => {
+    setBusy('save'); setMsg(null);
+    try { take(await api('/reports', { method: 'PUT', json: { config: cfg } })); setMsg({ kind: 'ok', text: 'Saved.' }); }
+    catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const preview = async (k: Kind) => {
+    setBusy('pdf-' + k); setMsg(null);
+    const w = window.open('', '_blank');
+    try {
+      const res = await fetch('/api/admin/reports/pdf?kind=' + k + '&day=' + day[k], { headers: { Authorization: 'Bearer ' + getToken() } });
+      if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || 'The report could not be made (HTTP ' + res.status + ').');
+      const url = URL.createObjectURL(await res.blob());
+      if (w) w.location.href = url; else location.href = url;
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e: any) { if (w) w.close(); setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const sendNow = async (k: Kind) => {
+    setBusy('send-' + k); setMsg(null);
+    try {
+      const r = await api('/reports/send', { method: 'POST', json: { kind: k, day: day[k] } });
+      take(r.page);
+      setCfg(cfg);                 // keep any unsaved ticks
+      setMsg({ kind: 'ok', text: TITLE[k] + ' sent to ' + r.sent.to.join(', ') + '.' + (r.sent.note ? ' Not to: ' + r.sent.note + '.' : '') });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+
+  return (
+    <>
+      <header className="head"><div><h1>Telegram reports</h1><p className="muted">Reports the server sends by itself, as PDFs, to the people chosen for each.</p></div></header>
+      {msg && <div className={'alert ' + msg.kind}>{msg.text}</div>}
+      {!page.botReady && <div className="alert err">The Telegram bot is not set up, so nothing can be sent. In the forms app an admin opens <b>Menu &rarr; Notifications</b> and enters the bot token.</div>}
+      <p className="muted">Only people who have connected Telegram (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>) can receive reports. Grades A#, B#, C#, Sample and E are left out of every count.</p>
+
+      {KINDS.map((k) => (
+        <section key={k} className="card pad">
+          <label className="check strong">
+            <input type="checkbox" checked={cfg[k].on} onChange={(e) => setCfg({ ...cfg, [k]: { ...cfg[k], on: e.target.checked } })} />
+            <span><b>{TITLE[k]}</b><i className="hint">{when[k]}</i></span>
+          </label>
+          <p className="muted">{WHAT[k]}</p>
+          <div className="sublabel">Send to</div>
+          <div className="grid">
+            {page.people.map((p) => (
+              <label key={p.username} className="check" title={p.linked ? '' : 'Has not connected Telegram'}>
+                <input type="checkbox" checked={cfg[k].to.includes(p.username)} disabled={!p.linked && !cfg[k].to.includes(p.username)} onChange={() => toggle(k, p.username)} />
+                {p.display}{!p.linked && <i className="hint"> (no Telegram)</i>}
+              </label>
+            ))}
+          </div>
+          <div className="toolbar" style={{ marginTop: 12 }}>
+            {DAY_BASED[k] && <label>{k === 'polishing' ? 'Q.C. day ' : 'Production day '}<input type="date" value={day[k]} max={page.yesterday} onChange={(e) => setDay({ ...day, [k]: e.target.value })} /></label>}
+            <button className="btn" disabled={!!busy} onClick={() => preview(k)}>{busy === 'pdf-' + k ? 'Making…' : 'Preview PDF'}</button>
+            <button className="btn" disabled={!!busy || !page.botReady || !page.config[k].to.length} onClick={() => sendNow(k)}
+              title={!page.config[k].to.length ? 'Choose people and save first' : ''}>{busy === 'send-' + k ? 'Sending…' : 'Send now'}</button>
+          </div>
+        </section>
+      ))}
+
+      <div className="toolbar"><button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button></div>
+
+      <section className="card pad">
+        <h2>Production days and their Q.C.</h2>
+        <p className="muted">The production report for a day goes out once its Q.C. reaches {Math.round(page.threshold * 100)}%.</p>
+        <table className="tbl"><thead><tr><th>Production day</th><th className="num">Slabs</th><th className="num">Q.C. done</th><th>Production report</th></tr></thead>
+          <tbody>{page.productionDays.map((d) => (
+            <tr key={d.day}><td>{fmtDay(d.day)}</td><td className="num">{d.total}</td>
+              <td className="num">{d.done} ({d.total ? Math.round(d.done / d.total * 100) : 0}%)</td>
+              <td>{d.sent ? 'Sent ' + fmtAt(d.sent) : <span className="muted">not yet</span>}</td></tr>
+          ))}</tbody></table>
+      </section>
+
+      <section className="card pad">
+        <h2>Recently sent</h2>
+        {!page.log.length ? <p className="muted">Nothing yet.</p> : (
+          <table className="tbl"><thead><tr><th>When</th><th>Report</th><th>For</th><th>To</th><th>Problems</th></tr></thead>
+            <tbody>{page.log.map((e, i) => (
+              <tr key={i}><td>{fmtAt(e.at)}{e.by ? <i className="hint"> by {e.by}</i> : ''}</td><td>{TITLE[e.kind]}</td>
+                <td>{e.kind === 'pending' ? '—' : fmtDay(e.day)}</td><td>{e.to.join(', ') || '—'}</td>
+                <td className={e.ok ? 'muted' : ''}>{e.note || (e.ok ? '' : 'Not sent')}</td></tr>
+            ))}</tbody></table>
+        )}
+      </section>
+    </>
+  );
+}
