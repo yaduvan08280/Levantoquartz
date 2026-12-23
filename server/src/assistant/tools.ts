@@ -17,6 +17,7 @@ import { describeForms, queryForm, fullAccess } from './query.js';
 import { buildCustom, rememberLast, findSaved, savedNames, saveReport, deleteSaved, addSchedule, updateSchedule, schedules, publicSchedule } from './customreports.js';
 import { SLAB_DIMS, BAG_COLS, readTable, type DataSpec, type DataTable } from './reportdata.js';
 import { fmt } from '../reports/custom.js';
+import { dataSchema, runSql } from './sql.js';
 import { fontNames, PRESET_NAMES, CHART_KINDS } from '../reports/custom.js';
 import { pool } from '../db.js';
 import { formatDate } from '../store/values.js';
@@ -33,6 +34,8 @@ export interface Asker {
   sendText?: (text: string) => Promise<void>;
   /** Set by a tool that sent a list itself: what it was, for the conversation's memory. */
   sent?: string[];
+  /** Told each query a tool runs, for the question log. */
+  onSql?: (sql: string) => void;
   /** Set by a tool: something the conversation should remember that is not shown (a report's spec, to change it later). The latest one replaces the one before. */
   keep?: string;
 }
@@ -482,9 +485,30 @@ export function toolsFor(who: Asker): Tool[] {
     'source "slabs": the plant\'s slabs with their Q.C. and dispatch; filters exactly as count_slabs (qc, grade, from_day, to_day, shift, qc_day, qc_from_day, qc_to_day, design, size, dispatch, dispatch_from_day, dispatch_to_day, reached, not_reached); group_by any of [' + Object.keys(SLAB_DIMS).join(', ') + ']; the value is the slab count. ' +
     'source "bags": every grit and filler bag received (Bag Form) with what batching consumed from it, as the dashboard shows it; filters: material (Grit | Filler), supplier, bag (number), state (unused | partial | full | over), from_day / to_day (received; or basis "consumption" = used in those days), and filters: [{ column, op, value }] on [' + Object.keys(BAG_COLS).join(', ') + '] (e.g. used_pct lt 10); group_by any of [material, supplier, state, day, week, month, shift]; the value is the bag count, or "measure" weight | used | left | used_pct with "stat". ' +
     'source = a form name ("Resin", "Bag", "Dispatch" ...): filters exactly as query_form (filters[], from_day, to_day, shift, date_column); group_by columns or "@day", "@week", "@month", "@shift"; value = row count, or "measure" (a number column) with "stat" sum | avg | min | max. ' +
+    'source "sql": for anything those do not relate: { source: "sql", sql: one SELECT over the tables data_schema lists, what: what it works out, in plain words }; its leading text columns are the names and its number columns the figures; write days as {today}, {yesterday}, {today-7}, {this_month_start} ... so it stays current. Try the query with sql_query first. ' +
     'split_by: one more dimension across the top (e.g. group_by ["design"], split_by "grade"). rows: true gives the matching rows themselves (columns: [...], sort: "column" or "column desc", top: N). No group_by and no rows = one number. ' +
     'Also: sort "label" | "value_desc" | "value_asc" for groups; top: N; total: false; percent: true (a share-% column); headers: [...] to rename the columns in order. ' +
     'Days: YYYY-MM-DD, or relative: today, yesterday, today-7, this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start.';
+  tools.push(betaTool({
+    name: 'data_schema',
+    description: 'Everything that can be queried with sql_query: every form and tab this person may read, in every app (the forms, and where they may, Domestic Marketing, Container Tracker and anything added later), plus the ready tables slabs and bags. With no table: the list. With a table: its columns, their kind, and example values. Always look here before writing a query; never guess a table or column name.',
+    inputSchema: { type: 'object', properties: { table: { type: 'string', description: 'A table name from the list, or part of a form\'s name. Empty for the list.' } }, additionalProperties: false },
+    run: async ({ table }) => json(dataSchema(who, table))
+  }));
+  tools.push(betaTool({
+    name: 'sql_query',
+    description: 'Answer ANY question the other tools do not: relate any tables to each other, in any way, with one read-only SQLite SELECT (joins, GROUP BY, subqueries, WITH, window functions). Tables and columns come from data_schema. Rules of this data: text compares without regard to case; every table that has a timestamp also has _day (the shift day, YYYY-MM-DD; a night belongs to the day it started) and _shift (Day / Night): filter days on _day; dates are text YYYY-MM-DD HH:MM:SS; write days as {today}, {yesterday}, {today-7}, {this_month_start}, {last_month_start}, {last_month_end}; for slab and bag questions use the ready tables slabs and bags, which already apply the plant\'s rules. Give each result column a clear name with AS. Returns up to 100 rows for you to read, and how many there are in all; to give the person a long result use send_table or make_report with data { source: "sql", sql, what }. If a join comes back empty or far from what each table alone suggests, look at the join columns\' values in both tables (they may be written differently) and fix the query before answering.',
+    inputSchema: { type: 'object', properties: {
+      sql: { type: 'string', description: 'One SELECT (or WITH ... SELECT).' },
+      what: { type: 'string', description: 'What it works out, in plain words.' }
+    }, required: ['sql'], additionalProperties: false },
+    run: async ({ sql, what }) => {
+      const r = await runSql(who, sql, 100);
+      return json({ ...(what ? { what } : {}), read_from: r.tables, columns: r.columns, rows: r.rows, rows_in_all: r.total,
+        ...(r.total > r.rows.length ? { note: 'Only the first ' + r.rows.length + ' are here. Add GROUP BY / LIMIT, or give the person all of them with send_table or make_report (source "sql").' } : {}),
+        ...(r.total === 0 ? { check: 'No rows. If a join is involved, compare the join columns\' values in both tables before saying there is nothing.' } : {}) });
+    }
+  }));
   tools.push(betaTool({
     name: 'bags',
     description: 'Grit and filler bags and their consumption: each bag received (Bag Form) joined to what batching has drawn from it, exactly as the dashboard\'s Material > Bags page. Returns how many bags, their kilos received / consumed / left, and the split by material and state (unused, partially consumed, fully consumed = empty, extra consumed = more drawn than it weighed). Use for "kitne bags khali ho chuke" (state full), "kitne bags 10% se kam consume hue" (filters: used_pct lt 10), "bag 7004 ka kitna use hua" (bag: "7004"). Counts and totals only: for the bags themselves as a list use send_table (source "bags", rows: true), or make_report for a file. NEVER work this out with one query_form call per bag.',
@@ -497,11 +521,11 @@ export function toolsFor(who: Asker): Tool[] {
     }, additionalProperties: false },
     run: async (a) => {
       const base: DataSpec = { ...a, source: 'bags' };
-      const split = readTable(who, { ...base, group_by: ['material'], split_by: 'state' });
+      const split = await readTable(who, { ...base, group_by: ['material'], split_by: 'state' });
       const kg = (measure: string) => readTable(who, { ...base, group_by: ['material'], measure, stat: 'sum' });
-      const w = kg('weight'), u = kg('used'), l = kg('left');
+      const w = await kg('weight'), u = await kg('used'), l = await kg('left');
       const rows = (t: DataTable) => [...t.rows, ...(t.total ? [t.total] : [])].map((r) => Object.fromEntries(t.columns.map((c, i) => [c, r[i]])));
-      const few = split.matched > 0 && split.matched <= 12 ? readTable(who, { ...base, rows: true }) : null;
+      const few = split.matched > 0 && split.matched <= 12 ? await readTable(who, { ...base, rows: true }) : null;
       return json({ covers: split.scope, bags: split.matched, ...(split.note ? { note: split.note } : {}),
         bags_by_material_and_state: rows(split), received_kg: rows(w), consumed_kg: rows(u), difference_kg: rows(l),
         ...(few ? { the_bags: rows({ ...few, total: undefined }) } : { hint: 'For the bags themselves, call send_table with source "bags", rows: true and the same filters.' }) });
@@ -516,7 +540,7 @@ export function toolsFor(who: Asker): Tool[] {
     }, required: ['data'], additionalProperties: false },
     run: async ({ title, data }) => {
       if (!data || typeof data !== 'object') return json({ error: 'Give "data": { source, ... }.' });
-      const t = readTable(who, data as DataSpec);
+      const t = await readTable(who, data as DataSpec);
       const heading = String(title || '').trim().slice(0, 120);
       const text = tableText(t, heading);
       if (who.sendText && t.rows.length <= TABLE_MAX_LINES && text.length <= TABLE_MAX_CHARS) {

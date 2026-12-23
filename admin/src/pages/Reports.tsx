@@ -7,7 +7,7 @@ const BOT_NAME: Record<BotId, string> = { grade: 'grade reporting bot', reports:
 type Cfg = Record<Kind, { on: boolean; to: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
 interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; baseUrl: string; hourly: number; botSet: boolean; botUsername: string; models: string[] }
-interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number } }
+interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number }; sql?: string[] }
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
   reportsBot: { set: boolean; username: string; tokenEnd: string }; gradeBotReady: boolean;
@@ -332,7 +332,9 @@ export function Reports() {
           A third bot of its own, apart from the two above. Staff ask it questions in a private chat, or in a group by mentioning it or replying to it, and
           it answers with DeepSeek. It can only <b>read</b>: slab status, production and Q.C. by day, pending Q.C., how to fill each form, and, for admins
           in a private chat, costing. Anyone can also ask it for a report made their way (tables, charts, their own headers, colours, fonts and pictures,
-          as a PDF or Excel file): every figure in it is read from the data when the file is made, never typed by the chatbot. Only people connected to Slabworks get answers; someone not yet connected can send it their code from Menu &rarr;
+          as a PDF or Excel file): every figure in it is read from the data when the file is made, never typed by the chatbot. For a question no ready
+          tool answers, it writes its own read-only query over the tables that person may read; those queries are kept under <b>Recent questions</b> below,
+          so how it related the data can be checked. Only people connected to Slabworks get answers; someone not yet connected can send it their code from Menu &rarr;
           Notifications. Each answer costs a little from your DeepSeek balance; the table below shows what each one used.
         </p>
         {page.assistant.botSet
@@ -357,7 +359,11 @@ export function Reports() {
         {!page.assistantLog.length ? <p className="muted">None yet.</p> : (
           <table className="tbl"><thead><tr><th>When</th><th>Who</th><th>Question</th><th className="num">Tokens in / out</th><th>Problem</th></tr></thead>
             <tbody>{page.assistantLog.slice(0, 25).map((e, i) => (
-              <tr key={i}><td>{fmtAt(e.at)}</td><td>{e.who}<i className="hint"> {e.channel}</i></td><td>{e.q}</td>
+              <tr key={i}><td>{fmtAt(e.at)}</td><td>{e.who}<i className="hint"> {e.channel}</i></td>
+                <td>{e.q}{e.sql && e.sql.length ? (
+                  <details style={{ marginTop: 4 }}><summary className="hint" style={{ cursor: 'pointer' }}>{e.sql.length === 1 ? 'the query it wrote' : 'the ' + e.sql.length + ' queries it wrote'}</summary>
+                    {e.sql.map((q, k) => <pre key={k} style={{ whiteSpace: 'pre-wrap', fontSize: 12, margin: '4px 0' }}>{q}</pre>)}</details>
+                ) : null}</td>
                 <td className="num">{e.tokens ? e.tokens.in.toLocaleString('en-IN') + ' / ' + e.tokens.out.toLocaleString('en-IN') + (e.tokens.cached ? ' (' + e.tokens.cached.toLocaleString('en-IN') + ' cached)' : '') : '—'}</td>
                 <td className={e.ok ? 'muted' : ''}>{e.note || ''}</td></tr>
             ))}</tbody></table>

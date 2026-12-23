@@ -537,6 +537,37 @@ line chart"*) and it is made again.
   in one step: more is the chatbot querying item by item, and it is told to group instead.
 - The bot shows "typing…" for as long as a question is being worked on.
 
+### Anything else: the chatbot's own queries
+
+The tools above answer what is asked every day. For the rest (a relation nobody wired up,
+such as which supplier's bags went into the slabs graded C; another app's data; a tab or
+form added next month) the chatbot looks at what there is (`data_schema`) and writes one
+read-only query over it (`sql_query`, `server/src/assistant/sql.ts`).
+
+- **What it can reach** is exactly what the asker may read elsewhere in the chat: the same
+  tabs and the same columns (no money for a non-admin, no secrets for anyone), each as a
+  table. A new form, tab or app therefore shows up by itself, under the same rules. Today
+  the Domestic Marketing and Container Tracker workbooks, the users list and the change
+  log are read only by a full-access account in a private chat.
+- **Ready tables** `slabs` and `bags` carry the plant's own rules (the latest Q.C. row
+  counts, shift days, re-used bag numbers), so the chatbot is told to build on them.
+  Every table with a Timestamp also has `_day` (the shift day) and `_shift`.
+- **Read-only by construction.** The query runs on a copy of those tables made in memory
+  for that one question (SQLite, built into Node 22.13+), in a bare child process with no
+  database password or tokens, killed after 12 seconds. Only a single `SELECT` is
+  accepted; the copy is thrown away afterwards. Nothing can be written to the real data.
+- **A query's result** can be read by the chatbot (100 rows), sent into the chat in full
+  (`send_table`) or drawn in a report as a table or chart (`source: "sql"`), with what it
+  works out printed under it. Days written `{yesterday}`, `{today-7}`,
+  `{this_month_start}` are filled in when it runs, so a saved or scheduled report built
+  on a query stays current.
+- **What is and is not guaranteed.** The figures are real and the query really ran. *How*
+  the tables were related is the chatbot's own reading, and a wrong join gives a wrong
+  figure that looks right. So: the chatbot is told to say which columns it matched, to
+  check a join that comes back empty or odd, and every query it writes is kept with its
+  question under Telegram & Reports → Help chatbot → Recent questions. For figures that
+  matter and are asked for often, a ready tool (like `bags`) is still the safer thing.
+
 `server/test/custom-reports.ts` runs all of this end to end on an empty database.
 
 - Only people connected to Slabworks get answers: private chat, or in a group when the

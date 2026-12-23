@@ -62,7 +62,9 @@ export async function aiSave(next: Partial<AssistantSettings>): Promise<void> {
 export function aiReady(s = aiSettings()): boolean { return s.on && !!s.apiKey && !!s.botToken; }
 
 /* --------------------------------------------------------------- log -- */
-export interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number } }
+export interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number };
+  /** The queries the chatbot wrote itself for this question (sql.ts), so how it related the data can be checked. */
+  sql?: string[] }
 export function aiLog(): AiLog[] { try { return JSON.parse(wb.kvGet(SCOPE, 'log') || '[]'); } catch { return []; } }
 async function logIt(e: AiLog): Promise<void> {
   await commit(() => wb.kvSet(SCOPE, 'log', JSON.stringify([e, ...aiLog()].slice(0, 80))));
@@ -89,6 +91,8 @@ How to answer:
 - Limits on query_form (rows, groups) are only for your own reading. Never tell the person something cannot be sent because of a limit, and never send them to the admin panel or an export instead: use send_table (in the chat) or make_report (a file).
 - Bags of grit and filler and their consumption (kitna consume hua, kitne khali, kitna bacha, 10% se kam use hue): the bags tool, which joins the Bag Form to what batching drew, as the dashboard does. Never work it out bag by bag.
 - A few tool calls per step at most, never the same tool once per item: one grouped query answers it.
+- ANYTHING the tools below do not answer directly is still answerable: any relation between forms (which supplier's bags went into the slabs graded C, time between two stages, one form's rows that have no match in another), any other app's data that data_schema lists for this person, any tab added later. Look at data_schema, then write one SELECT with sql_query. Never say "that is not available" or "there is no such report" before you have looked at data_schema.
+- When you related tables yourself with sql_query, say in a few words how (which columns you matched), so the reading can be checked. If two readings are possible, say which you used.
 - Slabs (made, graded, pending, dispatched, in a stage, by design or size): count_slabs, list_slabs, slab_status, pending_qc. Anything else in a form (materials and quantities, suppliers, bags, moulds, mixers, ovens, trolleys, containers, alerts, summaries): query_form, after describe_forms when unsure of a column or how a value is spelt. If a tool says a column or value does not exist, check with describe_forms and try again before answering.
 - If a tool finds nothing, say so plainly and suggest what to check (for example the slab number's spelling).
 - Answer in the language the person writes in (English, Hindi or Hinglish), briefly: a few short lines, the key number first. This is a phone chat.
@@ -245,6 +249,7 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
      question, what they sent into the chat themselves, and the conversation so far. */
   const evidence: string[] = [header, q, ...conv.msgs.map((m) => m.content || '')];
   if (who.sendText) { const send = who.sendText; who.sendText = async (t) => { evidence.push(t); await send(t); }; }
+  who.onSql = (sql) => { (log.sql = log.sql || []).push(sql.replace(/\s+/g, ' ').slice(0, 700)); if (log.sql.length > 6) log.sql.shift(); };
   const deadline = Date.now() + ASK_MS;
   let corrected = 0;
   try {

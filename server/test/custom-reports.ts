@@ -161,14 +161,14 @@ const { readTable, readValue } = await import(R + 'assistant/reportdata.js');
 const { resolveDay } = await import(R + 'reports/data.js');
 const from = resolveDay('today-7'), to = resolveDay('yesterday');
 const inRange = slabs.filter((s: any) => s.day >= from && s.day <= to);
-assert.equal(readValue(op, spec.values.produced).value, inRange.length);
-const t = readTable(op, spec.blocks[2].data);
+assert.equal((await readValue(op, spec.values.produced)).value, inRange.length);
+const t = await readTable(op, spec.blocks[2].data);
 console.log(t.columns.join(' | ')); for (const row of t.rows) console.log(row.join(' | ')); console.log(t.total!.join(' | '), '\n', t.scope);
 const cA = t.columns.indexOf('A');
 for (const row of t.rows) { const day = [...new Set(inRange.map((s: any) => s.day))].sort()[t.rows.indexOf(row)]; assert.equal(row[cA], inRange.filter((s: any) => s.day === day && s.qc && s.qc.grade === 'A').length); }
 assert.equal(t.total![t.total!.length - 1], inRange.length);
 assert.equal(t.rows.reduce((n: number, row: any) => n + row[row.length - 1], 0), inRange.length);
-const rt2 = readTable(op, spec.blocks[5].data);
+const rt2 = await readTable(op, spec.blocks[5].data);
 console.log(rt2.columns.join(' | ')); for (const row of rt2.rows) console.log(row.join(' | ')); console.log(rt2.total!.join(' | '), '\n', rt2.scope);
 
 /* admin: money allowed, excel */
@@ -247,6 +247,56 @@ console.log('files:', files.map((f) => f.name + ' ' + f.buf.length).join('; '));
   r = await call(op, 'send_table', { data: { source: 'bags', design: 'LQ-101' } });
   console.log('misplaced filter ->', r.error);
   assert.match(r.error, /does not take "design"/);
+}
+
+/* 5c. anything else: one SELECT over whatever the asker may read */
+{
+  const list = await call(op, 'data_schema', {});
+  console.log('tables (supervisor):', list.tables.map((t: any) => t.table).join(', '));
+  assert.ok(list.tables.some((t: any) => t.table === 'batching_form') && !list.tables.some((t: any) => /users/.test(t.table)), 'the users list is not a table for a supervisor');
+  const cols = await call(op, 'data_schema', { table: 'resin' });
+  console.log('resin_form columns:', JSON.stringify(cols.columns));
+  assert.ok(!cols.columns.some((c: any) => c.column === 'rate'), 'a money column does not exist for a non-admin');
+  /* a relation nothing was built for: which grit bag's slabs graded how */
+  r = await call(op, 'sql_query', { what: 'slabs per grit bag and grade', sql:
+    'SELECT b.g_bag_number_ga1 AS bag, s.grade, COUNT(*) AS slabs FROM batching_form b JOIN slabs s ON s.slab = COALESCE(b.slab_number_a, b.slab_number_b) WHERE s.qc_done = 1 GROUP BY 1, 2 ORDER BY 1, 2' });
+  console.log('join:', JSON.stringify(r).slice(0, 400));
+  const want = new Map<string, number>();
+  for (let n = 1; n <= 360; n++) { const sl = slabs.find((x: any) => x.slab === 'S' + String(n).padStart(4, '0')); if (sl.qc) { const k = (n === 7 ? 9999 : 7001 + n % 5) + '|' + sl.qc.grade; want.set(k, (want.get(k) || 0) + 1); } }
+  assert.equal(r.rows.length, want.size);
+  for (const [bag, grade, n] of r.rows) assert.equal(n, want.get(bag + '|' + grade), 'bag ' + bag + ' grade ' + grade);
+  /* the same reading as the ready tables and the other tools */
+  r = await call(op, 'sql_query', { sql: "SELECT COUNT(*) AS n FROM slabs WHERE production_day BETWEEN {today-7} AND {yesterday}" });
+  assert.equal(r.rows[0][0], inRange.length);
+  r = await call(op, 'sql_query', { sql: 'SELECT state, COUNT(*) AS bags, SUM(used_kg) AS used FROM bags GROUP BY state' });
+  console.log('bags by state:', JSON.stringify(r.rows));
+  /* what it will not do */
+  for (const bad of ['DELETE FROM batching_form', "SELECT 1; DROP TABLE slabs", "ATTACH DATABASE '/etc/passwd' AS x", 'SELECT rate FROM resin_form', 'SELECT * FROM app_users', 'PRAGMA table_info(slabs)']) {
+    r = await call(op, 'sql_query', { sql: bad });
+    console.log('refused:', bad.padEnd(36), '->', String(r.error).slice(0, 110));
+    assert.ok(r.error, bad);
+  }
+  const t0 = Date.now();
+  r = await call(op, 'sql_query', { sql: 'SELECT COUNT(*) FROM batching_form a, batching_form b, batching_form c, batching_form d WHERE a.size <> d.design_code' });
+  console.log('runaway query ->', String(r.error).slice(0, 90), '(' + (Date.now() - t0) + ' ms)');
+  assert.match(r.error, /was stopped/);
+  /* the full-access account reads the users list too, but never the secrets or the marked column */
+  const users = await call(sup, 'data_schema', { table: 'app_users' });
+  console.log('app_users columns (full access):', users.columns.map((c: any) => c.column).join(', '));
+  assert.ok(users.columns.some((c: any) => c.column === 'role') && !users.columns.some((c: any) => /pass|hash|code|super/.test(c.column)));
+  r = await call(sup, 'sql_query', { sql: 'SELECT role, COUNT(*) AS people FROM app_users GROUP BY role ORDER BY 2 DESC' });
+  console.log('users by role:', JSON.stringify(r.rows));
+  /* a query as a list in the chat, and as a chart in a file */
+  const out: string[] = [];
+  r = await call({ ...op, sendText: async (x: string) => { out.push(x); } }, 'send_table', { title: 'Grit bags and the grades of their slabs', data: { source: 'sql', what: 'slabs per grit bag, by grade',
+    sql: "SELECT b.g_bag_number_ga1 AS \"Bag\", SUM(s.grade = 'A') AS \"A\", SUM(s.grade = 'B') AS \"B\", SUM(s.grade = 'C') AS \"C\" FROM batching_form b JOIN slabs s ON s.slab = COALESCE(b.slab_number_a, b.slab_number_b) GROUP BY 1 ORDER BY 1" } });
+  console.log(out[0]);
+  assert.ok(r.sent_to_chat);
+  r = await call(op, 'make_report', { title: 'Supplier and grade', blocks: [{ type: 'chart', kind: 'stacked', title: 'Grades by filler bag', data: { source: 'sql', what: 'slabs per filler bag, by grade',
+    sql: "SELECT 'Bag ' || b.f_bag_number_a1 AS bag, SUM(s.grade = 'A') AS \"A\", SUM(s.grade = 'B') AS \"B\", SUM(s.grade = 'C') AS \"C\" FROM batching_form b JOIN slabs s ON s.slab = COALESCE(b.slab_number_a, b.slab_number_b) GROUP BY 1" } }] });
+  assert.ok(r.sent, JSON.stringify(r));
+  r = await call(op, 'make_report', { title: 'x', blocks: [{ type: 'table', data: { source: 'sql', sql: 'SELECT 1 AS n' } }] });
+  assert.match(r.error, /say in "what"/);
 }
 
 /* 6. the chat loop, with a stand-in for DeepSeek: it asks for a report, then answers in words */

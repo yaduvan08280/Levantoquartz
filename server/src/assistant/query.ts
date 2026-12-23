@@ -78,6 +78,11 @@ function colIndex(f: FormInfo, who: Asker, name: unknown): number {
   if (!moneyOk(who) && MONEY.test(head[i])) throw new Error('That column is for admins, in a private chat.');
   return i + 1;
 }
+/** Every tab this person may read, with the columns they may read in it: the whole of what a chat can reach. */
+export function readable(who: Asker): { key: string; title: string; book: string; tab: Tab; columns: { header: string; col: number }[] }[] {
+  return forms(who).map((f) => ({ key: f.key, title: f.title, book: f.tab.book, tab: f.tab,
+    columns: (f.tab.rows[0] || []).map((h, i) => ({ header: norm(h), col: i + 1 })).filter((c) => allowed(who, c.header)) }));
+}
 const cellText = (t: Tab, r: number, c: number) => t.display(r, c);
 const num = (v: unknown) => { const n = parseFloat(String(v == null ? '' : v).replace(/[^0-9.\-]/g, '')); return isFinite(n) ? n : null; };
 

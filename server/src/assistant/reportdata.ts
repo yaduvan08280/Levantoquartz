@@ -11,6 +11,8 @@
  *                    by any of SLAB_DIMS; the value is always the slab count
  *   source "bags"    the bag ledger (reports/bags.ts): each bag received with
  *                    what batching has drawn from it, as the dashboard has it
+ *   source "sql"     one SELECT over any tables the asker may read (sql.ts),
+ *                    for what nothing above relates
  *   any form name    that form's rows, filtered as query_form filters them;
  *                    grouped by columns or @day / @week / @month / @shift; the
  *                    value is the row count, or a sum / avg / min / max
@@ -24,10 +26,13 @@ import { weekStart, resolveDay, type Slab } from '../reports/data.js';
 import { bagLedger, BAG_STATE_LABEL, type Bag, type BagState } from '../reports/bags.js';
 import { pickSlabs, type Asker, type SlabFilter } from './tools.js';
 import { select, test, type QueryArgs } from './query.js';
+import { runSql } from './sql.js';
 
 export interface DataSpec extends SlabFilter {
   source: string;
   filters?: QueryArgs['filters']; date_column?: string;
+  /** Source "sql" only: one SELECT over the tables data_schema lists, and what it works out, in plain words. */
+  sql?: string; what?: string;
   /** Source "bags" only. */
   material?: string; supplier?: string; state?: string | string[]; bag?: string; basis?: string;
   group_by?: string[]; split_by?: string;
@@ -400,15 +405,46 @@ function formTable(who: Asker, d: DataSpec): DataTable {
   return rename({ ...p, note, scope: sel.said + (m && stat !== 'count' ? ', ' + label.toLowerCase() : ''), matched: sel.rows.length }, d.headers);
 }
 
+/* --------------------------------------------------------------- sql -- */
+const SQL_KEYS = ['source', 'sql', 'what', 'total', 'headers', 'rows', 'top'];
+async function sqlTable(who: Asker, d: DataSpec): Promise<DataTable> {
+  const stray = Object.keys(d).filter((k) => !SQL_KEYS.includes(k) && (d as any)[k] !== undefined);
+  if (stray.length) throw new Error('With source "sql" everything is said in the query itself: drop ' + stray.map((k) => '"' + k + '"').join(', ') + ' and put it in the SELECT (WHERE, GROUP BY, ORDER BY, LIMIT).');
+  const what = String(d.what || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  if (!what) throw new Error('With source "sql", say in "what" what the query works out, in plain words (it is printed under the table).');
+  const res = await runSql(who, d.sql, MAX_TABLE_ROWS);
+  /* Leading columns of words are the labels; the figures follow. */
+  const numeric = res.columns.map((_, i) => res.rows.some((r) => typeof r[i] === 'number') && res.rows.every((r) => r[i] == null || typeof r[i] === 'number'));
+  let labels = numeric.findIndex((x) => x);
+  if (labels < 0) labels = res.columns.length;                       // all words: a list
+  else if (labels === 0 && res.columns.length > 1) labels = 1;       // a number that names the line (a bag, a row id), then figures
+  /* A number that only names its line (a bag, an id) prints as it is, not as a quantity with separators. */
+  for (const r of res.rows) for (let i = 0; i < labels; i++) if (typeof r[i] === 'number') r[i] = String(r[i]);
+  const total: Cell[] | undefined = d.total === true && labels < res.columns.length && res.rows.length
+    ? res.columns.map((_, i) => (i === 0 ? 'Total' : i < labels ? '' : Math.round(res.rows.reduce((n, r) => n + (typeof r[i] === 'number' ? (r[i] as number) : 0), 0) * 1000) / 1000)) : undefined;
+  return rename({ columns: res.columns, rows: res.rows, total, labels, hasTotalColumn: false, percentColumns: [],
+    scope: what + ' (worked out from ' + res.tables.join(' + ') + ')', matched: res.total, time: false,
+    note: res.total > res.rows.length ? 'The first ' + res.rows.length + ' of ' + res.total + ' lines are shown.' : undefined }, d.headers);
+}
+
 /* ------------------------------------------------------------ public -- */
 const isSlabs = (d: DataSpec) => /^slabs?$/i.test(String(d.source || '').trim());
-export function readTable(who: Asker, d: DataSpec): DataTable {
-  if (!d || typeof d !== 'object' || !String(d.source || '').trim()) throw new Error('Each table, chart and figure needs "data" with a "source": "slabs" or a form name.');
-  return isSlabs(d) ? slabTable(d) : /^bags?$/i.test(String(d.source).trim()) ? bagTable(d) : formTable(who, d);
+export async function readTable(who: Asker, d: DataSpec): Promise<DataTable> {
+  if (!d || typeof d !== 'object' || !String(d.source || '').trim()) throw new Error('Each table, chart and figure needs "data" with a "source": "slabs", "bags", a form name, or "sql".');
+  const src = String(d.source).trim();
+  if (/^(sql|query)$/i.test(src)) return sqlTable(who, d);
+  if (d.sql !== undefined || d.what !== undefined) throw new Error('"sql" and "what" go with source "sql".');
+  return isSlabs(d) ? slabTable(d) : /^bags?$/i.test(src) ? bagTable(d) : formTable(who, d);
 }
-/** One number: the count, or the sum / average of a form column, over everything the filter matches. */
-export function readValue(who: Asker, d: DataSpec): { value: number | null; scope: string; label: string } {
-  const t = readTable(who, { ...d, rows: false, group_by: [], split_by: undefined, percent: false });
+/** One number: the count, or the sum / average of a form column, over everything the filter matches; or a query's single figure. */
+export async function readValue(who: Asker, d: DataSpec): Promise<{ value: number | null; scope: string; label: string }> {
+  if (/^(sql|query)$/i.test(String(d.source || '').trim())) {
+    const t = await sqlTable(who, d);
+    const v = t.rows.length ? t.rows[0].find((x) => typeof x === 'number') : null;
+    if (t.rows.length > 1) throw new Error('a single figure needs a query that returns one row (it returned ' + t.matched + ').');
+    return { value: typeof v === 'number' ? v : null, scope: t.scope, label: t.columns[t.columns.length - 1] || '' };
+  }
+  const t = await readTable(who, { ...d, rows: false, group_by: [], split_by: undefined, percent: false });
   const v = t.rows.length ? t.rows[0][0] : null;
   return { value: typeof v === 'number' ? v : null, scope: t.scope, label: t.columns[0] || '' };
 }

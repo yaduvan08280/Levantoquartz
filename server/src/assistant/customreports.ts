@@ -51,7 +51,7 @@ export interface ReportSpec {
   images?: Record<string, string>;
 }
 const BLOCK_TYPES = ['heading', 'text', 'kpis', 'table', 'chart', 'image', 'page_break'];
-const DATA_KEYS = ['source', 'filters', 'date_column', 'group_by', 'split_by', 'measure', 'stat', 'rows', 'columns', 'sort', 'top', 'total', 'percent', 'headers',
+const DATA_KEYS = ['source', 'sql', 'what', 'filters', 'date_column', 'group_by', 'split_by', 'measure', 'stat', 'rows', 'columns', 'sort', 'top', 'total', 'percent', 'headers',
   'material', 'supplier', 'state', 'bag', 'basis', 'qc', 'grade', 'from_day', 'to_day', 'shift', 'qc_day', 'qc_from_day', 'qc_to_day', 'design', 'size', 'dispatch', 'dispatch_from_day', 'dispatch_to_day', 'reached', 'not_reached'];
 const str = (v: unknown, max: number) => String(v == null ? '' : v).replace(/\r/g, '').trim().slice(0, max);
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -66,7 +66,7 @@ function dataSpec(v: unknown, where: string): DataSpec {
   if (!str(out.source, 80)) throw new Error(where + ': "data" needs a "source": "slabs" or a form name.');
   /* Forgiving of one string where a list is meant. */
   for (const k of ['group_by', 'columns', 'headers', 'reached', 'not_reached']) if (typeof out[k] === 'string') out[k] = [out[k]];
-  if (JSON.stringify(out).length > 4000) throw new Error(where + ': that data request is too long.');
+  if (JSON.stringify(out).length > 8000) throw new Error(where + ': that data request is too long.');
   return out as DataSpec;
 }
 /**
@@ -122,7 +122,7 @@ export function normalise(input: unknown): ReportSpec {
       if (type === 'chart') {
         o.kind = str(b.kind || b.chart || 'bar', 20).toLowerCase().replace('horizontal_bar', 'hbar').replace('horizontal', 'hbar').replace('column', 'bar').replace('doughnut', 'donut').replace('stacked_bar', 'stacked');
         if (!CHART_KINDS.includes(o.kind as ChartKind)) throw new Error(where + ': there is no chart kind "' + b.kind + '". Kinds: ' + CHART_KINDS.join(', ') + '.');
-        if (o.data.rows) throw new Error(where + ': a chart needs grouped figures (group_by), not a list of rows.');
+        if (o.data.rows && !/^(sql|query)$/i.test(String(o.data.source))) throw new Error(where + ': a chart needs grouped figures (group_by), not a list of rows.');
         if (typeof b.show_values === 'boolean') o.show_values = b.show_values;
         if (Number(b.height) > 0) o.height = Number(b.height);
       } else if (Array.isArray(b.highlight)) {
@@ -237,10 +237,10 @@ const colour = (v: string | undefined, where: string): RGB | null => {
 };
 const blockName = (b: BlockSpec, i: number) => 'Block ' + (i + 1) + ' (' + b.type + (b.title ? ' "' + b.title + '"' : '') + ')';
 
-function figure(who: Asker, d: DataSpec, of?: DataSpec): { text: string; sub?: string; scope: string } {
-  const a = readValue(who, d);
+async function figure(who: Asker, d: DataSpec, of?: DataSpec): Promise<{ text: string; sub?: string; scope: string }> {
+  const a = await readValue(who, d);
   if (!of) return { text: a.value == null ? '-' : fmt(a.value), scope: a.scope };
-  const b = readValue(who, of);
+  const b = await readValue(who, of);
   const p = a.value != null && b.value ? a.value / b.value * 100 : null;
   return { text: p == null ? '-' : p.toFixed(1) + '%', sub: fmt(a.value ?? 0) + ' of ' + fmt(b.value ?? 0), scope: a.scope + ' / ' + b.scope };
 }
@@ -258,7 +258,7 @@ export async function buildCustom(who: Asker, input: unknown, chatKey: string): 
     this_week_start: dayLabel(resolveDay('this_week_start')), last_week_start: dayLabel(resolveDay('last_week_start')), last_week_end: dayLabel(resolveDay('last_week_end'))
   };
   for (const [name, v] of Object.entries(spec.values || {})) {
-    try { values[name] = figure(who, v, v.percent_of).text; }
+    try { values[name] = (await figure(who, v, v.percent_of)).text; }
     catch (e: any) { throw new Error('Value "' + name + '": ' + String(e && e.message || e)); }
   }
   const fill = (text: string, where: string) => text.replace(/\{([A-Za-z_]\w*)\}/g, (_, n) => {
@@ -266,23 +266,24 @@ export async function buildCustom(who: Asker, input: unknown, chatKey: string): 
     return values[n];
   });
 
-  const blocks: Block[] = spec.blocks.map((b, i): Block => {
+  const one = async (b: BlockSpec, i: number): Promise<Block> => {
     const where = blockName(b, i);
     try {
       if (b.type === 'heading') return { type: 'heading', text: fill(b.text!, where), color: colour(b.color, where) };
       if (b.type === 'text') return { type: 'text', text: fill(b.text!, where), align: b.align, color: colour(b.color, where), bold: b.bold, italic: b.italic, size: b.size };
       if (b.type === 'kpis') {
-        const items = b.items!.map((k) => {
-          if (k.data) { const f = figure(who, k.data, k.percent_of); summary.push({ figure: k.label, covers: f.scope }); return { label: k.label!, value: f.text, sub: f.sub, color: colour(k.color, where) }; }
-          return { label: k.label!, value: fill(k.value!, where), color: colour(k.color, where) };
-        });
+        const items: { label: string; value: string; sub?: string; color?: RGB | null }[] = [];
+        for (const k of b.items!) {
+          if (k.data) { const f = await figure(who, k.data, k.percent_of); summary.push({ figure: k.label, covers: f.scope }); items.push({ label: k.label!, value: f.text, sub: f.sub, color: colour(k.color, where) }); }
+          else items.push({ label: k.label!, value: fill(k.value!, where), color: colour(k.color, where) });
+        }
         return { type: 'kpis', items };
       }
       if (b.type === 'table' || b.type === 'chart') {
-        const t: DataTable = readTable(who, b.data!);
+        const t: DataTable = await readTable(who, b.data!);
         if (b.type === 'chart') {
           const series = t.columns.length - t.labels - t.percentColumns.length - (t.hasTotalColumn ? 1 : 0);
-          if (t.labels < 1 || series < 1) throw new Error('a chart needs "group_by" in its data (what goes along the axis).');
+          if (t.labels < 1 || series < 1) throw new Error('a chart needs names along the axis and figures to draw: "group_by" in its data, or, from a query, a name column followed by number columns.');
           if ((b.kind === 'pie' || b.kind === 'donut') && series > 1) throw new Error('a ' + b.kind + ' shows one set of figures; drop "split_by", or use kind "stacked" or "bar".');
         }
         summary.push({ [b.type]: b.title || '(untitled)', covers: t.scope, lines: t.rows.length, matched: t.matched, ...(t.note ? { note: t.note } : {}) });
@@ -296,7 +297,9 @@ export async function buildCustom(who: Asker, input: unknown, chatKey: string): 
       const m = String(e && e.message || e);
       throw new Error(m.startsWith('Block ') ? m : where + ': ' + m);
     }
-  });
+  };
+  const blocks: Block[] = [];
+  for (let i = 0; i < spec.blocks.length; i++) blocks.push(await one(spec.blocks[i], i));
 
   const doc: Doc = {
     title: fill(spec.title, 'The title'), subtitle: spec.subtitle ? fill(spec.subtitle, 'The subtitle').split(/\n/).filter(Boolean) : [],
