@@ -83,7 +83,8 @@ How to answer:
 - Look facts up with the tools; never guess numbers, dates or grades. If a tool finds nothing, say so plainly and suggest what to check (for example the slab number's spelling).
 - Answer in the language the person writes in (English, Hindi or Hinglish), briefly: a few short lines, the key number first. This is a phone chat.
 - Plain text only: no markdown, no tables, no headings, no asterisks. Use short lines and simple dashes for lists.
-- When someone wants slab numbers, use list_slabs and give them all, grouped by production day (and design and size when useful), numbers separated by commas. Long answers are fine: the chat splits them into several messages. For more than about 300 numbers, or when they ask for a file, send a PDF with send_pdf (what = slab_list) instead, and say it is in the chat.
+- pending_qc and list_slabs send their full list into the chat themselves, exactly as the data has it. Never retype, shorten or re-list what they sent: add one short sentence at most (for example the total), or nothing. If asked again about a day from that list, look it up again with the tool rather than from memory.
+- When someone wants slab numbers, use list_slabs. When they ask for a file, or the list is very long, send a PDF with send_pdf (what = slab_list) and say it is in the chat.
 - You can send PDFs into the chat with send_pdf: a slab list, or the plant's daily reports. Never say you cannot make a PDF.
 - You can only read; you cannot change, add or delete anything. For changes, tell them which form to fill or to ask their supervisor or admin.
 - Only answer questions about the plant, its production and the app. Politely decline anything else.
@@ -100,7 +101,8 @@ const asked = new Map<string, number[]>();   // username -> times of recent ques
 class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 async function chat(s: AssistantSettings, messages: Msg[], tools: Tool[]): Promise<any> {
   const body = {
-    model: s.model, messages, max_tokens: 8000, stream: false,     // room for a long list of slab numbers
+    model: s.model, messages, max_tokens: 8000, stream: false,
+    temperature: 0.3,              // facts, not creativity: steadier answers
     tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }))
   };
   for (let attempt = 0; ; attempt++) {
@@ -172,7 +174,11 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
         messages.push({ role: 'tool', tool_call_id: c.id, content: out.slice(0, 20000) });
       }
     }
-    if (!answer) answer = 'Sorry, I could not put an answer together. Please ask again, a bit differently.';
+    const sent = who.sent || [];
+    /* A list already went into the chat straight from the data: a long answer
+       now can only be the model retyping it, which is how lines go missing. */
+    if (sent.length && answer.length > 400) answer = '';
+    if (!answer && !sent.length) answer = 'Sorry, I could not put an answer together. Please ask again, a bit differently.';
     log.ok = true;
   } catch (e: any) {
     const st = e instanceof ApiError ? e.status : 0;
@@ -183,7 +189,10 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
   }
   log.tokens = tokens;
   if (log.ok) {
-    conv.msgs = [...conv.msgs, question1, { role: 'assistant' as const, content: answer }].slice(-HISTORY_KEEP);
+    /* What a tool sent itself is remembered as a note, so a follow-up ("and the
+       1st and 2nd?") knows what the person was shown. */
+    const sentNote = (who.sent || []).length ? '[Sent to the chat straight from the data: ' + who.sent!.join('; ') + ']' : '';
+    conv.msgs = [...conv.msgs, question1, { role: 'assistant' as const, content: [answer, sentNote].filter(Boolean).join('\n') }].slice(-HISTORY_KEEP);
     while (conv.msgs.length && conv.msgs[0].role !== 'user') conv.msgs.shift();
     conv.at = now;
     chats.set(chatKey, conv);

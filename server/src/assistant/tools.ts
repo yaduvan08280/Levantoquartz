@@ -17,7 +17,27 @@ export interface Asker {
   username: string; display: string; role: string; group: boolean;
   /** Send a file into the chat the question came from. Resolves to '' or what went wrong. */
   sendFile?: (pdf: Buffer, filename: string, caption: string) => Promise<string>;
+  /** Send text into that chat as it is: lists go this way, straight from the data. */
+  sendText?: (text: string) => Promise<void>;
+  /** Set by a tool that sent a list itself: what it was, for the conversation's memory. */
+  sent?: string[];
 }
+
+/*
+ * Lists are not retyped by the model. Asked to copy fourteen lines it will now
+ * and then drop one, and then "correct" totals that were right. A list tool
+ * sends the list into the chat itself, exactly as the data has it, and tells
+ * the model only what was sent, so its own answer is one short line.
+ */
+const SENT_NOTE = 'The full list is ALREADY in the chat, sent straight from the data. Do not repeat, retype or summarise it line by line. ' +
+  'Answer with at most one short sentence (for example the total), or nothing at all.';
+async function sendList(who: Asker, text: string, summary: string): Promise<string | null> {
+  if (!who.sendText) return null;
+  await who.sendText(text);
+  (who.sent = who.sent || []).push(summary);
+  return json({ sent_to_chat: true, what: summary, note: SENT_NOTE });
+}
+const shortDay = (d: string) => dayLabel(d).replace(/ \d{4} /, ' ');      // "1 Dec (Tue)"
 
 const MAX_ROWS = 60;
 const when = (d: Date | null) => (d ? formatDate(d, 'dd MMM yyyy HH:mm') : null);
@@ -101,8 +121,17 @@ function polished(dayIn: unknown) {
 function pending() {
   const today = currentShiftDay();
   const waiting = readSlabs().filter((s) => !s.qc && s.day < today);
-  const days = groupCount(waiting, (s) => s.day).sort((a, b) => a.k.localeCompare(b.k));
-  return { waiting_for_qc: waiting.length, by_production_day: days.map((x) => ({ day: x.k, slabs: x.n })) };
+  /* Every day, however many: not through groupCount, which keeps the largest 60. */
+  const m = new Map<string, number>();
+  for (const s of waiting) m.set(s.day, (m.get(s.day) || 0) + 1);
+  const days = [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  return { waiting_for_qc: waiting.length, by_production_day: days.map(([day, slabs]) => ({ day, slabs })) };
+}
+function pendingText(p: ReturnType<typeof pending>): string {
+  if (!p.waiting_for_qc) return 'Q.C. pending: none. Every slab produced before today has its Q.C. Final entry.';
+  return 'Q.C. pending: ' + p.waiting_for_qc + ' slabs, by production day\n\n' +
+    p.by_production_day.map((d) => '- ' + shortDay(d.day) + ': ' + d.slabs).join('\n') +
+    '\n\nTotal: ' + p.waiting_for_qc + ' slabs on ' + p.by_production_day.length + (p.by_production_day.length === 1 ? ' day' : ' days');
 }
 
 /* -------------------------------------------------------- slab lists -- */
@@ -142,6 +171,23 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
   return { slabs, said };
 }
 const MAX_LISTED = 1500;
+/** The same list as text for the chat: day by day, then design and size, every number. */
+function slabsText(f: SlabFilter): { text: string; count: number; said: string } {
+  const { slabs, said } = pickSlabs(f);
+  if (!slabs.length) return { text: said + ': no slabs.', count: 0, said };
+  const byDay = new Map<string, Slab[]>();
+  for (const s of slabs) byDay.set(s.day, [...(byDay.get(s.day) || []), s]);
+  const blocks = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([d, list]) => {
+    const g = new Map<string, string[]>();
+    for (const s of list) { const k = s.designName + ' | ' + s.size; g.set(k, [...(g.get(k) || []), s.slab]); }
+    return shortDay(d) + ' - ' + list.length + (list.length === 1 ? ' slab' : ' slabs') + '\n' +
+      [...g.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([k, nums]) => k + ' (' + nums.length + '): ' + nums.sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join(', ')).join('\n');
+  });
+  return { text: said + ' - ' + slabs.length + ' slabs\n\n' + blocks.join('\n\n') + '\n\nTotal: ' + slabs.length + ' slabs', count: slabs.length, said };
+}
+const MAX_IN_CHAT = 3000;                 // more than this goes as a PDF
+
 function listSlabs(f: SlabFilter) {
   const { slabs, said } = pickSlabs(f);
   const byDay = new Map<string, Map<string, string[]>>();
@@ -244,13 +290,23 @@ export function toolsFor(who: Asker): Tool[] {
       name: 'pending_qc',
       description: 'Slabs produced on earlier days that still have no Q.C. Final entry, by production day.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      run: async () => json(pending())
+      run: async () => {
+        const p = pending();
+        return (await sendList(who, pendingText(p), 'pending Q.C. by production day: ' + p.waiting_for_qc + ' slabs on ' + p.by_production_day.length + ' days')) || json(p);
+      }
     }),
     betaTool({
       name: 'list_slabs',
       description: 'The slab NUMBERS themselves, grouped by production day and then by design and size, for any filter: Q.C. pending or done, grade, production day or range, Q.C. day, design, size. Use when someone wants the actual slab numbers, not just how many. Long lists are fine in chat: they are split into several messages.',
       inputSchema: { type: 'object', properties: FILTER_PROPS, additionalProperties: false },
-      run: async (f) => json(listSlabs(f))
+      run: async (f) => {
+        if (who.sendText) {
+          const t = slabsText(f);
+          if (t.count > MAX_IN_CHAT) return json({ count: t.count, filter: t.said, note: 'Too many for chat: send them as a PDF with send_pdf (what = slab_list) and the same filters.' });
+          return (await sendList(who, t.text, 'slab numbers (' + t.said + '): ' + t.count + ' slabs')) as string;
+        }
+        return json(listSlabs(f));
+      }
     }),
     betaTool({
       name: 'send_pdf',

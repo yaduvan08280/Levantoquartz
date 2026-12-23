@@ -122,7 +122,7 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     inLane(msg.chat.id, async () => {
       void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
       const a = await ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false,
-        sendFile: fileSender(token, msg.chat.id) }, 'tg:' + msg.chat.id, 'Telegram', text);
+        sendFile: fileSender(token, msg.chat.id), sendText: (t) => reply(token, msg.chat.id, t) }, 'tg:' + msg.chat.id, 'Telegram', text);
       if (a) await reply(token, msg.chat.id, a);
     });
     return;
@@ -149,7 +149,7 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
     /* One conversation per person per group, so two people's threads don't mix. */
     const a = await ask({ username: from.username, display: from.display || from.username, role: from.role, group: true,
-      sendFile: fileSender(token, msg.chat.id, msg.message_id) },
+      sendFile: fileSender(token, msg.chat.id, msg.message_id), sendText: (t) => reply(token, msg.chat.id, t, msg.message_id) },
       'tg:' + msg.chat.id + ':' + msg.from.id, 'Telegram', q);
     if (a) await reply(token, msg.chat.id, a, msg.message_id);
   });
