@@ -901,9 +901,37 @@ function api_feedback(token, limit) {
  * treated like one.
  */
 
+/* Everyone may connect Telegram: reports and the help chatbot reach any
+   role. Grade alerts still go to supervisors and admins only (fAlertAudience_). */
 function fNotifyEligible_(s) {
-  var role = (s && s.role) || 'operator';
-  return role === 'supervisor' || role === 'admin';
+  return !!s;
+}
+
+/**
+ * At sign-in: should the app prompt this person about Telegram? Not connected
+ * gives "connect"; connected but the bot cannot reach them (they never pressed
+ * Start on it) gives "start". The reach check is cached, an hour when fine.
+ */
+function api_telegramNudge(token) {
+  var s = fRequireSession_(token);
+  var u = fFindUser_(s.username);
+  if (!u) return { ok: true, show: false };
+  var alt = '', bot = '';
+  if (fTelegramToken_()) bot = fTgBotName_();
+  else if (typeof levLinkBot_ === 'function') { alt = String(levLinkBot_() || ''); bot = alt; }
+  if (!bot) return { ok: true, show: false, linked: !!u.chatId };
+  if (!u.chatId) return { ok: true, show: true, kind: 'connect', bot: bot, linked: false };
+  var c = CacheService.getScriptCache(), k = 'tgreach_' + bot + '_' + u.chatId, hit = c.get(k);
+  if (hit) return { ok: true, show: hit !== '1', kind: 'start', bot: bot, linked: true };
+  var ok = true;
+  try {
+    var r = alt
+      ? JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + levLinkBotToken_() + '/getChat?chat_id=' + encodeURIComponent(u.chatId), { muteHttpExceptions: true }).getContentText())
+      : fTgCall_('getChat', { chat_id: String(u.chatId) });
+    ok = !!(r && r.ok);
+  } catch (e) { ok = true; }        // Telegram unreachable: do not nag about it
+  c.put(k, ok ? '1' : '0', ok ? 3600 : 300);
+  return { ok: true, show: !ok, kind: 'start', bot: bot, linked: true };
 }
 
 /** What the Notifications page shows, plus the setup it quietly performs. */

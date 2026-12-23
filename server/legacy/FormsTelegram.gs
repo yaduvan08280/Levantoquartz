@@ -596,6 +596,7 @@ function fTgSelfStatus_(username, isAdmin) {
   var u = fFindUser_(username);
   if (!u) { out.error = 'Your row is missing from App Users.'; return out; }
 
+  out.alerts = u.role === 'supervisor' || u.role === 'admin';      // only they get grade alerts
   if (u.chatId) {
     out.linked = true;
   } else {

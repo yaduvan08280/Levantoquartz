@@ -374,6 +374,12 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
   with Telegram first). The four report PDFs come from it; it only sends. Until one is
   set, reports use the grade reporting bot.
 - **Help chatbot bot**: a third, below.
+- **Domestic Marketing bot** and **Container Tracker bot**: each app's own, for its
+  own alerts. Their tokens are set on the same **Telegram** page too, no longer inside
+  the apps (the apps show where it is set). Each section appears once that app has data.
+
+No two of these five may be the same bot: the page refuses a token already in use and
+says which bot it is.
 
 **Connecting** (forms app, Menu → Notifications → Connect to Telegram, or the code sent
 as a message) works through whichever bot is set up: the grade reporting bot if there
@@ -386,6 +392,19 @@ A person's chat id is the same for every bot, so whoever connected through the g
 bot can get reports from the reports bot too, once they have opened it and pressed
 **Start** (a bot cannot write first). A report that cannot reach someone says why on the
 page ("has not pressed Start on @…").
+
+**Prompt when an app opens.** The forms app, Domestic Marketing and Container Tracker
+each show a bar at the top after sign-in when Telegram needs a step: *Connect Telegram*
+when the person is not connected, or *Open @bot and press Start* when they are connected
+but that app's bot cannot message them yet. "Later" hides it until the next sign-in.
+Everyone can connect in the forms app now (reports and the help chatbot reach any role);
+grade alerts still go to supervisors and admins only.
+
+**Connect once for all apps.** When someone connects in one app, the same chat id is put
+on their accounts in the other apps, within about a minute (server/src/reports/connect.ts).
+Only between accounts an administrator has linked to the person (Users page), only into
+an account with none, and never back into one the person disconnected. They still press
+Start once on each app's bot; the bar above takes them there.
 
 ## The help chatbot (DeepSeek), a third bot
 

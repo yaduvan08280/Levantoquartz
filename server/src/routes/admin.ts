@@ -23,7 +23,7 @@ import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people,
 import { buildReport, type ReportKind } from '../reports/build.js';
 import { currentShiftDay, addDays } from '../reports/data.js';
 import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
-import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, startAlertChecking, resetGradeBot } from '../reports/bot.js';
+import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, startAlertChecking, resetGradeBot, appBotStatus, setAppBot, clearAppBot, type AppBot } from '../reports/bot.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -768,6 +768,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return {
       ok: true, config: cfg, botReady: botReady(), sendAt: SEND_AT, threshold: PROD_THRESHOLD,
       reportsBot: reportsBotPublic(), gradeBotReady: !!formsToken(),
+      appBots: (['marketing', 'tracker'] as AppBot[]).map(appBotStatus).filter((b) => b.ready),
       gradeBot: (() => { const g = gradeBotStatus(); g.team = g.team.filter((p) => !hidden.has(p.username.toLowerCase())); return g; })(),
       assistant: aiPublic(),
       assistantLog: aiLog().filter((e) => !hidden.has(e.who.toLowerCase())),
@@ -828,6 +829,27 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const me = await requireAdmin(req);
     try { await resetGradeBot(); } catch (e: any) { throw new HttpError(400, 'The bot could not be reset: ' + (e.message || e)); }
     await audit(me.username, 'telegram.reset');
+    return reportsPage(me);
+  });
+
+  /* Domestic Marketing's and Container Tracker's own bots, set here only. */
+  const appBotId = (v: unknown): AppBot => {
+    const id = String(v || '');
+    if (id !== 'marketing' && id !== 'tracker') throw new HttpError(400, 'There is no app called "' + id + '".');
+    return id;
+  };
+  app.put('/api/admin/telegram/app-bot/:app', async (req) => {
+    const me = await requireAdmin(req);
+    const id = appBotId((req.params as any).app);
+    try { await setAppBot(id, String(((req.body || {}) as any).token || '')); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'telegram.appbot', { detail: { app: id, bot: appBotStatus(id).username } });
+    return reportsPage(me);
+  });
+  app.delete('/api/admin/telegram/app-bot/:app', async (req) => {
+    const me = await requireAdmin(req);
+    const id = appBotId((req.params as any).app);
+    await clearAppBot(id);
+    await audit(me.username, 'telegram.appbot', { detail: { app: id, removed: true } });
     return reportsPage(me);
   });
 

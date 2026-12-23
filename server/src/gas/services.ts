@@ -277,6 +277,8 @@ function safeHost(url: string): string {
 export const UrlFetchApp = {
   fetch(url: string, opts?: any) {
     const o = opts || {};
+    /* Tests point every app's Telegram calls at a stand-in (as reports/bot.ts does). */
+    if (process.env.TELEGRAM_API && url.startsWith('https://api.telegram.org/')) url = process.env.TELEGRAM_API.replace(/\/+$/, '') + url.slice(24);
     const r = fetchSync(url, o);
     if (!r.ok) throw new Error('Request to ' + safeHost(url) + ' failed: ' + r.error);
     if (!o.muteHttpExceptions && (r.status as number) >= 400) {

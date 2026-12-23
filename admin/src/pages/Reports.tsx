@@ -9,6 +9,7 @@ interface AiLog { at: string; who: string; channel: string; q: string; ok: boole
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
   reportsBot: { set: boolean; username: string; tokenEnd: string }; gradeBotReady: boolean;
+  appBots: { app: 'marketing' | 'tracker'; label: string; set: boolean; username: string; tokenEnd: string }[];
   gradeBot: { set: boolean; username: string; tokenEnd: string; polling: boolean; scanning: boolean; grades: string;
     team: { username: string; name: string; role: string; linked: boolean }[] };
   assistant: Ai; assistantLog: AiLog[];
@@ -45,6 +46,7 @@ export function Reports() {
   const [ai, setAi] = useState<Ai & { apiKey: string; botToken: string } | null>(null);
   const [botTok, setBotTok] = useState('');
   const [gradeTok, setGradeTok] = useState('');
+  const [appTok, setAppTok] = useState<Record<string, string>>({});
   const take = (p: Page) => {
     setPage(p); setCfg(p.config); setAi({ ...p.assistant, apiKey: '', botToken: '' });
     setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
@@ -112,6 +114,16 @@ export function Reports() {
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
   /* Send now goes to the people ticked on screen: unsaved ticks are saved first. */
+  const saveAppBot = async (app: string, label: string, remove: boolean) => {
+    setBusy('app-' + app); setMsg(null);
+    try {
+      const keep = cfg;
+      const r = await api('/telegram/app-bot/' + app, remove ? { method: 'DELETE' } : { method: 'PUT', json: { token: appTok[app] || '' } });
+      take(r); setCfg(keep); setAppTok({ ...appTok, [app]: '' });
+      const b = (r.appBots || []).find((x: any) => x.app === app);
+      setMsg({ kind: 'ok', text: remove ? label + ' bot removed: its messages stop until a new one is set.' : label + ' bot saved: @' + (b ? b.username : '') + '.' });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
   const sendNow = async (k: Kind) => {
     setBusy('send-' + k); setMsg(null);
     try {
@@ -124,7 +136,7 @@ export function Reports() {
 
   return (
     <>
-      <header className="head"><div><h1>Telegram</h1><p className="muted">Three bots: grade alerts, reports, and the help chatbot.</p></div></header>
+      <header className="head"><div><h1>Telegram</h1><p className="muted">Every app's Telegram bot, set here only. Each needs a bot of its own.</p></div></header>
       {msg && <div className={'alert ' + msg.kind}>{msg.text}</div>}
       {!page.botReady && <div className="alert err">No Telegram bot is set up, so nothing can be sent. Add the reports bot below.</div>}
 
@@ -179,6 +191,26 @@ export function Reports() {
           {page.reportsBot.set && <button className="btn" disabled={!!busy} onClick={() => saveBot(true)}>Remove</button>}
         </div>
       </section>
+      {page.appBots.map((b) => (
+        <section key={b.app} className="card pad">
+          <h2>{b.label} bot</h2>
+          <p className="muted">
+            {b.app === 'marketing'
+              ? 'Sends Domestic Marketing\'s order steps, late alerts and the morning work list. People connect from inside Domestic Marketing (their profile, Connect Telegram).'
+              : 'Sends Container Tracker\'s tasks, deadline reminders and approval notices. People connect from inside Container Tracker (Profile, Link Telegram).'}
+          </p>
+          {b.set
+            ? <p><b>{b.username ? '@' + b.username : 'Set'}</b> <span className="muted">(token ends in …{b.tokenEnd})</span></p>
+            : <p className="muted">Not set up yet: create a bot with <b>@BotFather</b> (/newbot) and paste its token here.</p>}
+          <div className="toolbar">
+            <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={appTok[b.app] || ''} onChange={(e) => setAppTok({ ...appTok, [b.app]: e.target.value })}
+              placeholder={b.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
+            <button className="btn primary" disabled={!(appTok[b.app] || '').trim() || !!busy} onClick={() => saveAppBot(b.app, b.label, false)}>{busy === 'app-' + b.app ? 'Checking…' : 'Save bot'}</button>
+            {b.set && <button className="btn" disabled={!!busy} onClick={() => saveAppBot(b.app, b.label, true)}>Remove</button>}
+          </div>
+        </section>
+      ))}
+
       <section className="card pad">
         <h2>Help chatbot</h2>
         <p className="muted">

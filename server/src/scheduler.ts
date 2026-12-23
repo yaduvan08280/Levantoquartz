@@ -7,6 +7,7 @@ import { rt, wb, run, runApp, apps } from './app.js';
 import { listTriggers } from './gas/services.js';
 import { reportsTick } from './reports/index.js';
 import { tgEnsure } from './assistant/telegram.js';
+import { connectTick } from './reports/connect.js';
 
 const lastRun = new Map<string, number>();
 let timer: NodeJS.Timeout | null = null;
@@ -43,6 +44,7 @@ async function tick(log: { warn: (o: any, m: string) => void }): Promise<void> {
      jobs above, and the jobs above must not hold up an 08:30 report. */
   void reportsTick(log);
   tgEnsure(log);
+  void connectTick(log);          // connect once for all apps (reports/connect.ts)
 }
 
 export function startScheduler(log: { warn: (o: any, m: string) => void }): void {

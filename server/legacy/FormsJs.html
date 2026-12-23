@@ -4003,9 +4003,9 @@ function setDockHeights() {
  */
 var NT = { st: null, poll: 0, tries: 0, loading: false };
 
+/* Everyone can connect Telegram (reports and the help chatbot reach any role). */
 function canNotify() {
-  var r = S.user && S.user.role;
-  return r === 'supervisor' || r === 'admin';
+  return !!S.user;
 }
 
 function openNotify() {
@@ -4022,10 +4022,45 @@ $('#ntReload').onclick = function () { loadNotify(); };
  * having to open the page to find out.
  */
 function notifyPeek() {
-  gs('api_telegramCheck', S.token).then(function (r) {
-    if (!r || !r.eligible) return;
+  gs('api_telegramNudge', S.token).then(function (r) {
+    if (!r) return;
     notifyMark(!!r.linked);
+    if (r.show) showNudge(r);
   }, function () {});
+}
+
+/* The bar at the top of the app when Telegram needs a step: connect, or press
+   Start on the bot. "Later" hides it until the next sign-in. */
+function showNudge(r) {
+  if (sessionStorage.getItem('tgNudgeLater')) return;
+  var old = $('#tgNudge'); if (old) old.remove();
+  var bar = el('div');
+  bar.id = 'tgNudge';
+  bar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;' +
+    'border-radius:12px;background:#fff7e6;border:1px solid #f0d9a8;font-size:13.5px';
+  var txt = el('span');
+  txt.style.flex = '1';
+  txt.innerHTML = r.kind === 'start'
+    ? 'Telegram is connected, but <b>@' + esc(r.bot) + '</b> cannot message you yet: open it and press <b>Start</b>.'
+    : 'Get alerts, reports and help on <b>Telegram</b>: connect it once and messages come to your phone.';
+  bar.appendChild(txt);
+  var go;
+  if (r.kind === 'start') {
+    go = document.createElement('a');
+    go.href = 'https://t.me/' + r.bot; go.target = '_blank'; go.rel = 'noopener';
+    go.textContent = 'Open @' + r.bot;
+  } else {
+    go = document.createElement('button');
+    go.textContent = 'Connect Telegram';
+    go.onclick = function () { bar.remove(); openNotify(); };
+  }
+  go.className = 'btn amber';
+  bar.appendChild(go);
+  var later = el('button', 'btn ghost', 'Later');
+  later.onclick = function () { sessionStorage.setItem('tgNudgeLater', '1'); bar.remove(); };
+  bar.appendChild(later);
+  var main = document.querySelector('#app main') || document.querySelector('#app .main') || $('#app');
+  main.insertBefore(bar, main.firstChild);
 }
 function notifyMark(linked) {
   var d = $('#ntDotD');
@@ -4117,7 +4152,10 @@ function renderNotify() {
   if (st.linked) {
     var okc = ntCard([
       ntState('on', 'Connected'),
-      st.via === 'server'
+      st.alerts === false
+        ? ntP('You are connected through <b>@' + esc(st.bot) + '</b>. Reports meant for you and the help ' +
+              'chatbot reach you on Telegram. (Grade alerts go to supervisors and admins.)')
+        : st.via === 'server'
         ? ntP('You are connected through <b>@' + esc(st.bot) + '</b>. Reports and messages meant ' +
               'for you arrive on Telegram. Grade alerts (a slab graded <b>' + esc(st.grades) +
               '</b>) start once an administrator sets up the grade reporting bot.')

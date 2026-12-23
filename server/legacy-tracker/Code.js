@@ -711,6 +711,8 @@ function saveSettings(token, s, tgToken) {
     var cur = loadCfg_().settings || {};
     ['remindBeforeHours', 'escalateRepeatHours', 'quietStart', 'quietEnd'].forEach(function (k) { if (s[k] !== undefined && s[k] !== '') cur[k] = Number(s[k]); });
     ['notifyAdminOnDelay', 'nudgeAssigneeOnOverdue'].forEach(function (k) { if (s[k] !== undefined) cur[k] = !!s[k]; });
+    /* The bot token is set in the admin panel now (server/src/reports/bot.ts). */
+    tgToken = '';
     if (tgToken) {
       var res = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + tgToken + '/getMe', { muteHttpExceptions: true }).getContentText());
       need_(res.ok, 'Telegram rejected this bot token.');
@@ -779,6 +781,29 @@ function tgLinkCode(token) {
     saveUser_(x);
     return { bot: s.botUsername, code: x.linkCode, url: 'https://t.me/' + s.botUsername + '?start=' + x.linkCode };
   });
+}
+
+/**
+ * At sign-in: does Telegram need a step from this person? Not linked, or
+ * linked but the bot cannot message them (they never pressed Start on it, for
+ * instance when they connected through another app). Cached reach check.
+ */
+function tgNudge(token) {
+  var u = auth_(token), s = getSettings_(), x = userById_(u.id);
+  var ready = !!(s.botUsername && tgToken_());
+  if (!ready) return { ready: false };
+  if (!x.telegramChatId) return { ready: true, bot: s.botUsername, linked: false };
+  var c = CacheService.getScriptCache(), k = 'tgreach_' + x.telegramChatId, hit = c.get(k), ok;
+  if (hit) ok = hit === '1';
+  else {
+    ok = true;
+    try {
+      var r = JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + tgToken_() + '/getChat?chat_id=' + encodeURIComponent(x.telegramChatId), { muteHttpExceptions: true }).getContentText());
+      ok = !!(r && r.ok);
+    } catch (e) { ok = true; }
+    c.put(k, ok ? '1' : '0', ok ? 3600 : 300);
+  }
+  return { ready: true, bot: s.botUsername, linked: true, reach: ok };
 }
 
 function tgCheck(token) {

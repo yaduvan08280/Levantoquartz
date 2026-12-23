@@ -7,7 +7,7 @@ const LABEL: Record<string, string> = {
   'masters.add': 'Dropdown option added', 'masters.remove': 'Dropdown option removed', 'masters.pair': 'Design pair changed',
   import: 'Data imported', reload: 'Data reloaded', backup: 'Full backup downloaded', restore: 'Full backup restored',
   textdates: 'Text timestamps fixed',
-  'reports.config': 'Telegram reports changed', 'reports.send': 'Telegram report sent', 'assistant.config': 'Help chatbot settings changed', 'reports.bot': 'Reports bot changed', 'telegram.gradebot': 'Grade reporting bot changed', 'telegram.alerts': 'Alert checking turned on', 'telegram.reset': 'Grade bot reset'
+  'reports.config': 'Telegram reports changed', 'reports.send': 'Telegram report sent', 'assistant.config': 'Help chatbot settings changed', 'reports.bot': 'Reports bot changed', 'telegram.gradebot': 'Grade reporting bot changed', 'telegram.alerts': 'Alert checking turned on', 'telegram.reset': 'Grade bot reset', 'telegram.appbot': 'App bot changed'
 };
 
 function colLetter(n: number): string {

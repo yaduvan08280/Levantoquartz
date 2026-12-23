@@ -16,7 +16,7 @@
 import { wb, commit } from '../app.js';
 import { formatDate } from '../store/values.js';
 import { toolsFor, limitsFor, type Asker, type Tool } from './tools.js';
-import { TELEGRAM_API, formsToken, reportsToken } from '../reports/bot.js';
+import { TELEGRAM_API, checkDistinct } from '../reports/bot.js';
 
 const SCOPE = 'assistant';
 export const MODELS = ['deepseek-chat', 'deepseek-reasoner'] as const;
@@ -41,8 +41,7 @@ export async function aiSave(next: Partial<AssistantSettings>): Promise<void> {
   const t = String(next.botToken || '').trim();
   if (t && t !== was.botToken) {
     if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) throw new Error('That does not look like a bot token: digits, a colon, then a long string, as @BotFather sends it.');
-    if (t === formsToken()) throw new Error('That is the grade reporting bot. The help chatbot needs a bot of its own.');
-    if (t === reportsToken()) throw new Error('That is the reports bot. The help chatbot needs a bot of its own.');
+    checkDistinct('the help chatbot\'s bot', t);
     let me: any = null;
     try { me = await (await fetch(TELEGRAM_API + '/bot' + t + '/getMe', { method: 'POST', signal: AbortSignal.timeout(15000) })).json(); }
     catch (e: any) { throw new Error('Telegram could not be reached: ' + String(e && e.message || e)); }

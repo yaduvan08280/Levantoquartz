@@ -15,7 +15,7 @@
  * them from the reports bot too, once they have pressed Start on it (a bot
  * may not write first to someone who has never opened it).
  */
-import { rt, wb, run, commit } from '../app.js';
+import { rt, wb, run, commit, apps } from '../app.js';
 
 const SCOPE = 'reports';
 /* Overridable for tests only, so a test run never messages real people. */
@@ -46,8 +46,7 @@ export function reportsBotPublic() {
 export async function setReportsBot(token: string): Promise<void> {
   const t = token.trim();
   if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) throw new Error('That does not look like a bot token: digits, a colon, then a long string, as @BotFather sends it.');
-  if (t === formsToken()) throw new Error('That is the grade reporting bot. Create a second bot with @BotFather for the reports.');
-  if (t === chatbotToken()) throw new Error('That is the help chatbot\'s bot. The reports need a bot of their own.');
+  checkDistinct('the reports bot', t);
   let me: any = null;
   try {
     const res = await fetch(TELEGRAM_API + '/bot' + t + '/getMe', { method: 'POST', signal: AbortSignal.timeout(15000) });
@@ -96,8 +95,7 @@ export function gradeBotStatus() {
 export async function setGradeBot(token: string): Promise<void> {
   const t = token.trim();
   if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) throw new Error('That does not look like a bot token: digits, a colon, then a long string, as @BotFather sends it.');
-  if (t === saved().token) throw new Error('That is the reports bot. The grade reporting bot must be a different bot.');
-  if (t === chatbotToken()) throw new Error('That is the help chatbot\'s bot. The grade reporting bot must be a different bot.');
+  checkDistinct('the grade reporting bot', t);
   let me: any = null;
   try {
     const res = await fetch(TELEGRAM_API + '/bot' + t + '/getMe', { method: 'POST', signal: AbortSignal.timeout(15000) });
@@ -153,6 +151,7 @@ export function linkBot(): { token: string; username: string } | null {
 export function installLinkHooks(): void {
   const g = globalThis as any;
   g.levLinkBot_ = (): string => (linkBot() || { username: '' }).username;
+  g.levLinkBotToken_ = (): string => (linkBot() || { token: '' }).token;      // for the forms logic's reach check
   /* The forms logic is synchronous: the message is sent a moment later. */
   g.levLinkSend_ = (chatId: unknown, text: unknown): boolean => {
     const b = linkBot();
@@ -163,4 +162,91 @@ export function installLinkHooks(): void {
     }).catch(() => undefined);
     return true;
   };
+}
+
+/* ------------------------------------------- every app's bot, together -- */
+/*
+ * Five bots in all: the three above, and Domestic Marketing's and Container
+ * Tracker's own. All five are set on the admin panel's Telegram page; no two
+ * may be the same bot, because two programs reading one bot's messages take
+ * each other's link codes and replies.
+ *
+ * Marketing and the Tracker keep their bot where their own code reads it (the
+ * app's Script Properties TG_TOKEN, and the bot's name: Marketing's TG_BOT,
+ * the Tracker's settings.botUsername), so they work exactly as before; only
+ * where the token is typed has moved.
+ */
+export type AppBot = 'marketing' | 'tracker';
+const APP_LABEL: Record<AppBot, string> = { marketing: 'Domestic Marketing', tracker: 'Container Tracker' };
+function appOf(id: AppBot) { return apps.find((a) => a.id === id && a.installed && wb.tabsOf(a.id).length > 0) || null; }
+function appEval<T = any>(id: AppBot, src: string, dflt: T): T {
+  const a = appOf(id);
+  if (!a) return dflt;
+  try { return a.evalIn(src) as T; } catch { return dflt; }
+}
+function appToken(id: AppBot): string { return String(appEval(id, "PropertiesService.getScriptProperties().getProperty('TG_TOKEN') || ''", '')); }
+
+export function appBotStatus(id: AppBot) {
+  const a = appOf(id);
+  if (!a) return { app: id, label: APP_LABEL[id], ready: false, set: false, username: '', tokenEnd: '' };
+  const token = appToken(id);
+  const username = String(id === 'marketing'
+    ? appEval(id, "PropertiesService.getScriptProperties().getProperty('TG_BOT') || ''", '')
+    : appEval(id, "((loadCfg_() || {}).settings || {}).botUsername || ''", ''));
+  return { app: id, label: APP_LABEL[id], ready: true, set: !!token, username, tokenEnd: token ? token.slice(-4) : '' };
+}
+
+/** Every bot that is set, by what it is for. */
+function allBots(): { name: string; token: string }[] {
+  return [
+    { name: 'the grade reporting bot', token: formsToken() },
+    { name: 'the reports bot', token: saved().token },
+    { name: 'the help chatbot\'s bot', token: chatbotToken() },
+    { name: 'the Domestic Marketing bot', token: appToken('marketing') },
+    { name: 'the Container Tracker bot', token: appToken('tracker') }
+  ].filter((b) => b.token);
+}
+/** Refuses a token that some other of the five already uses. `self` is the one being set. */
+export function checkDistinct(self: string, token: string): void {
+  const clash = allBots().find((b) => b.token === token && b.name !== self);
+  if (clash) throw new Error('That bot is already ' + clash.name + '. Each one needs a bot of its own: create another with @BotFather (/newbot).');
+}
+async function getMe(token: string): Promise<string> {
+  if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(token)) throw new Error('That does not look like a bot token: digits, a colon, then a long string, as @BotFather sends it.');
+  let me: any = null;
+  try { me = await (await fetch(TELEGRAM_API + '/bot' + token + '/getMe', { method: 'POST', signal: AbortSignal.timeout(15000) })).json(); }
+  catch (e: any) { throw new Error('Telegram could not be reached: ' + String(e && e.message || e)); }
+  if (!me || !me.ok) throw new Error('Telegram rejected that token' + (me && me.description ? ': ' + me.description : '') + '.');
+  return String(me.result.username || '');
+}
+
+export async function setAppBot(id: AppBot, token: string): Promise<void> {
+  const a = appOf(id);
+  if (!a) throw new Error(APP_LABEL[id] + ' has no data yet. Import its workbook first.');
+  const t = token.trim();
+  const name = 'the ' + APP_LABEL[id] + ' bot';
+  checkDistinct(name, t);
+  const username = await getMe(t);
+  const T = JSON.stringify(t), U = JSON.stringify(username);
+  await commit(() => {
+    if (id === 'marketing') {
+      a.evalIn(`(function () { var P = PropertiesService.getScriptProperties(); var old = P.getProperty('TG_TOKEN');
+        P.setProperty('TG_TOKEN', ${T}); P.setProperty('TG_BOT', ${U}); if (old !== ${T}) P.deleteProperty('TG_OFFSET');
+        try { installNotifyTrigger_(); } catch (e) {} })()`);
+    } else {
+      a.evalIn(`(function () { var P = PropertiesService.getScriptProperties(); var old = P.getProperty('TG_TOKEN');
+        P.setProperty('TG_TOKEN', ${T}); if (old !== ${T}) P.deleteProperty('TG_OFFSET');
+        var c = (loadCfg_() || {}).settings || {}; c.botUsername = ${U}; setCfg_('settings', c); try { bumpVersion_(); } catch (e) {} })()`);
+    }
+  });
+  /* Polling needs no webhook on the bot. */
+  try { await fetch(TELEGRAM_API + '/bot' + t + '/deleteWebhook', { method: 'POST', signal: AbortSignal.timeout(15000) }); } catch { /* the app tries again */ }
+}
+export async function clearAppBot(id: AppBot): Promise<void> {
+  const a = appOf(id);
+  if (!a) return;
+  await commit(() => {
+    if (id === 'marketing') a.evalIn("(function () { var P = PropertiesService.getScriptProperties(); P.deleteProperty('TG_TOKEN'); P.deleteProperty('TG_BOT'); P.deleteProperty('TG_OFFSET'); })()");
+    else a.evalIn("(function () { var P = PropertiesService.getScriptProperties(); P.deleteProperty('TG_TOKEN'); P.deleteProperty('TG_OFFSET'); var c = (loadCfg_() || {}).settings || {}; c.botUsername = ''; setCfg_('settings', c); try { bumpVersion_(); } catch (e) {} })()");
+  });
 }
