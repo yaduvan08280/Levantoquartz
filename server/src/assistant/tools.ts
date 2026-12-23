@@ -462,7 +462,7 @@ export function toolsFor(who: Asker): Tool[] {
 
 /** Shown to the model so it can say what it cannot do here, rather than guess. */
 export function limitsFor(who: Asker): string {
-  if (fullAccess(who)) return 'Super admin: every tab, the users list and the change log may be read; only passwords, codes, tokens and keys are never shared.';
+  if (fullAccess(who)) return 'Full access: every tab, the users list and the change log may be read; only passwords, codes, tokens and keys are never shared.';
   if (who.role === 'admin' && !who.group) return '';
   return who.group ? 'Group chat: costing, money and the users list are not available here.' : 'Costing figures are for admins only.';
 }

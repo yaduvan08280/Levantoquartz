@@ -56,7 +56,7 @@ async function requireAdmin(req: FastifyRequest): Promise<Admin> {
 /** Raw data, masters, import and backup: super admins only. */
 async function requireSuper(req: FastifyRequest): Promise<Admin> {
   const me = await requireAdmin(req);
-  if (!me.super) throw new HttpError(403, 'Only a super admin can do this.');
+  if (!me.super) throw new HttpError(403, 'You do not have access to this.');
   return me;
 }
 
@@ -381,7 +381,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const password = checkPassword(b.password);
     if (findUserRow(usersTab(), username) || sideAccounts(username).length) throw new HttpError(409, 'There is already a user called "' + username + '".');
     /* That name is a super admin by the server's settings: whoever holds it is one. */
-    if (isNamedSuper(username) && !me.super) throw new HttpError(403, 'Only a super admin can create the account "' + username + '".');
+    if (isNamedSuper(username) && !me.super) throw new HttpError(403, 'That username cannot be used. Choose another.');
     if (b.prod === false) {
       /* No production account: an account in each chosen app, with this password of its own. */
       if (!SIDES.some((side) => b[side.key] && b[side.key].access !== false)) throw new HttpError(400, 'Give the person access to at least one app.');
@@ -427,7 +427,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const accts = sideAccounts(target);
       if (!accts.length) throw new HttpError(404, 'No user called "' + target + '".');
       const uname = accts[0].user.username, oldName = accts[0].user.name;
-      if (isNamedSuper(uname) && !me.super) throw new HttpError(403, 'Only a super admin can change the account "' + uname + '".');
+      if (isNamedSuper(uname) && !me.super) throw new HttpError(403, 'No user called "' + uname + '".');
       if (b.display !== undefined && !String(b.display).trim()) throw new HttpError(400, 'The display name cannot be empty.');
       const password = b.password ? checkPassword(b.password) : undefined;
       const force = b.grantProd ? { link: true } : {};
@@ -479,7 +479,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       if (acct.linked) throw new HttpError(400, 'That ' + side.label + ' account is joined to this person. It cannot be split off.');
       if (!/^[a-z0-9][a-z0-9._-]{1,39}$/.test(to)) throw new HttpError(400, 'A username is 2–40 letters or digits (dots, dashes and underscores allowed), no spaces.');
       if (findUserRow(usersTab(), to) || sideAccounts(to).length) throw new HttpError(409, 'There is already a user called "' + to + '". Choose another username.');
-      if (isNamedSuper(to) && !me.super) throw new HttpError(403, 'Only a super admin can use the username "' + to + '".');
+      if (isNamedSuper(to) && !me.super) throw new HttpError(403, 'That username cannot be used. Choose another.');
       try { await side.rename(acct.username, to); }
       catch (e: any) { throw new HttpError(400, String((e && e.message) || e)); }
       changed[side.rt.id] = 'separate account renamed to ' + to;
@@ -496,7 +496,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const roles: string[] = rt.global('FORMS_ROLES');
       /* Otherwise an admin could reset a super admin's password and sign in
          as them — or wake a switched-off one and do the same. */
-      if ((current.super || current.guarded) && !me.super) throw new HttpError(403, 'Only a super admin can change a super admin.');
+      if ((current.super || current.guarded) && !me.super) throw new HttpError(404, 'No user called "' + target + '".');
 
       /* Every check first, every change after: a request that is refused
          leaves nothing half-done behind. */
@@ -524,7 +524,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
       let wantSuper = current.guarded && !current.superFixed;
       if (b.super !== undefined && !!b.super !== current.super) {
-        if (!me.super) throw new HttpError(403, 'Only a super admin can make someone a super admin.');
+        if (!me.super) throw new HttpError(403, 'You do not have access to this.');
         if (current.superFixed) throw new HttpError(400, 'This account is a super admin by the server\'s settings (SUPER_ADMINS) and stays one.');
         if (b.super && (newRole !== 'admin' || !newActive)) throw new HttpError(400, 'A super admin must be an active user with the role admin.');
         if (!b.super && isSelf) throw new HttpError(400, 'You cannot take super admin away from yourself.');
@@ -581,7 +581,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const accts = sideAccounts(target);
     if (!findUserRow(usersTab(), target)) {
       if (!accts.length) throw new HttpError(404, 'No user called "' + target + '".');
-      if (isNamedSuper(accts[0].user.username) && !me.super) throw new HttpError(403, 'Only a super admin can remove the account "' + accts[0].user.username + '".');
+      if (isNamedSuper(accts[0].user.username) && !me.super) throw new HttpError(403, 'No user called "' + accts[0].user.username + '".');
       /* Their work carries their name, so the record stays; they just cannot sign in. */
       const gone: Record<string, string> = {};
       for (const a of accts) { await a.side.save({ username: a.user.username, active: false }); gone[a.side.rt.id] = 'access removed'; }
@@ -593,7 +593,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const r = findUserRow(t, target);
       if (target.toLowerCase() === me.username.toLowerCase()) throw new HttpError(400, 'You cannot delete your own account.');
       const u = listUsers().find((x) => x.row === r)!;
-      if ((u.super || u.guarded) && !me.super) throw new HttpError(403, 'Only a super admin can delete a super admin.');
+      if ((u.super || u.guarded) && !me.super) throw new HttpError(404, 'No user called "' + target + '".');
       if (u.role === 'admin' && u.active && activeAdmins(u.username) === 0) {
         throw new HttpError(400, 'This is the last administrator.');
       }

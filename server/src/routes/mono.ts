@@ -153,7 +153,7 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
     await settle(b.username, b.password, pass);
     if (!isSuper(res.user.username)) {
       await run('api_logout', [res.token]);
-      return reply.status(403).send({ ok: false, error: 'The data sheets are for super admins.' });
+      return reply.status(403).send({ ok: false, error: 'You do not have access to this.' });
     }
     setCookie(reply, res.token);
     return { ok: true, user: { userId: res.user.username, username: res.user.username, admin: true }, csrf: csrfFor(res.token) };

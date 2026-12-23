@@ -4137,14 +4137,10 @@ function renderNotify() {
 
   /* ---- the bot has no token yet ---- */
   if (!st.configured) {
-    if (!st.admin) {
-      wrap.appendChild(ntCard([ntState('off', 'Not set up yet'),
-        ntP(st.error ? esc(st.error)
-                     : 'The Telegram bot has not been set up. Your administrator ' +
-                       'needs to do that once, then this page will connect you.')]));
-      return;
-    }
-    wrap.appendChild(ntCard([ntState('off', 'The bot is not set up'), ntAdminLink()]));
+    /* Bot settings are not part of this app, for anyone. */
+    wrap.appendChild(ntCard([ntState('off', 'Not set up yet'),
+      ntP(st.error ? esc(st.error)
+                   : 'The Telegram bot has not been set up yet. Once it is, this page will connect you.')]));
     return;
   }
 
@@ -4184,7 +4180,6 @@ function renderNotify() {
     row.appendChild(t); row.appendChild(d);
     okc.appendChild(row);
     wrap.appendChild(okc);
-    if (st.admin) wrap.appendChild(ntCard([el('p', 'nt-h', 'Bot settings'), ntAdminLink()]));
     return;
   }
 
@@ -4242,13 +4237,11 @@ function renderNotify() {
     wrap.appendChild(ntCard([
       el('p', 'nt-h', 'One thing to know'),
       ntP('The app could not start the minute-by-minute check that reads ' +
-          'messages sent to the bot, so nothing will answer your code. An ' +
-          'administrator can fix it in the admin panel: Telegram, ' +
-          '<b>Reset the bot connection</b>.')
+          'messages sent to the bot, so nothing will answer your code. ' +
+          'Please tell your administrator.')
     ], 'nt-warn'));
   }
 
-  if (st.admin) wrap.appendChild(ntCard([el('p', 'nt-h', 'Bot settings'), ntAdminLink()]));
 }
 
 /* ---- pieces ------------------------------------------------------------- */
@@ -4270,17 +4263,6 @@ function ntP(html) { var p = el('p', 'nt-p'); p.innerHTML = html; return p; }
  * set in the admin panel (Telegram), not here. This page is each person's own
  * Connect / Test / Disconnect.
  */
-function ntAdminLink() {
-  var d = el('div');
-  d.appendChild(ntP('The Telegram bots are set up by the <b>super admin</b> in the admin panel ' +
-                    '(Telegram &amp; Reports): tokens, alert checking, the reset, and who gets which report.'));
-  var a = el('a', 'btn ghost block', 'Open the admin panel');
-  a.href = '/admin/#/reports';
-  a.target = '_blank';
-  a.rel = 'noopener';
-  d.appendChild(a);
-  return d;
-}
 
 /* ============================================== feedback (admin) ======== */
 var FB = { entries: [], unattended: [], tab: 'reported', q: '', open: 0 };
