@@ -9,6 +9,8 @@
  *   source "slabs"   the plant's slabs (batching joined to Q.C. Final and
  *                    Dispatch), filtered as count_slabs filters them; grouped
  *                    by any of SLAB_DIMS; the value is always the slab count
+ *   source "bags"    the bag ledger (reports/bags.ts): each bag received with
+ *                    what batching has drawn from it, as the dashboard has it
  *   any form name    that form's rows, filtered as query_form filters them;
  *                    grouped by columns or @day / @week / @month / @shift; the
  *                    value is the row count, or a sum / avg / min / max
@@ -18,13 +20,16 @@
  * With neither, one number.
  */
 import { dayLabel } from '../reports/build.js';
-import { weekStart, type Slab } from '../reports/data.js';
+import { weekStart, resolveDay, type Slab } from '../reports/data.js';
+import { bagLedger, BAG_STATE_LABEL, type Bag, type BagState } from '../reports/bags.js';
 import { pickSlabs, type Asker, type SlabFilter } from './tools.js';
-import { select, type QueryArgs } from './query.js';
+import { select, test, type QueryArgs } from './query.js';
 
 export interface DataSpec extends SlabFilter {
   source: string;
   filters?: QueryArgs['filters']; date_column?: string;
+  /** Source "bags" only. */
+  material?: string; supplier?: string; state?: string | string[]; bag?: string; basis?: string;
   group_by?: string[]; split_by?: string;
   measure?: string; stat?: string;
   rows?: boolean; columns?: string[];
@@ -102,6 +107,8 @@ function slabDim(g: unknown): Dim<Slab> {
 
 /* ------------------------------------------------------------ pivot -- */
 const round = (v: number) => Math.round(v * 1000) / 1000;
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const fmtKg = (v: number) => round2(v).toLocaleString('en-IN');
 const pct1 = (part: number, whole: number) => (whole ? Math.round(part / whole * 1000) / 10 : null);
 const blank = (k: string) => (k === '' ? '(blank)' : k);
 
@@ -191,9 +198,12 @@ function rename(t: DataTable, headers?: string[]): DataTable {
 }
 
 /* ------------------------------------------------------------ slabs -- */
+const BAG_ONLY = ['material', 'supplier', 'state', 'bag', 'basis'] as const;
 const SLAB_ONLY = ['qc', 'grade', 'qc_day', 'qc_from_day', 'qc_to_day', 'design', 'size', 'dispatch', 'dispatch_from_day', 'dispatch_to_day', 'reached', 'not_reached'] as const;
 function slabTable(d: DataSpec): DataTable {
   /* A filter meant for a form would do nothing here, and the figures would be wrong without a sign of it. */
+  const notHere = BAG_ONLY.filter((k) => d[k] !== undefined);
+  if (notHere.length) throw new Error(notHere.map((k) => '"' + k + '"').join(', ') + ' only work' + (notHere.length === 1 ? 's' : '') + ' with source "bags".');
   if ((d.filters && d.filters.length) || d.date_column) throw new Error('The "slabs" source is filtered with its own keys (' + SLAB_ONLY.join(', ') + ', from_day, to_day, shift), not with "filters" or "date_column".');
   const { slabs, said } = pickSlabs(d);
   if (d.rows) {
@@ -212,15 +222,151 @@ function slabTable(d: DataSpec): DataTable {
   return rename({ ...p, scope: 'Slabs: ' + said, matched: slabs.length }, d.headers);
 }
 
+/* -------------------------------------------------------------- bags -- */
+interface BagCol { label: string; get: (b: Bag) => string | number; text?: (b: Bag) => string; percent?: boolean }
+export const BAG_COLS: Record<string, BagCol> = {
+  bag: { label: 'Bag number', get: (b) => b.no },
+  material: { label: 'Material', get: (b) => b.material },
+  supplier: { label: 'Supplier code', get: (b) => b.supplier },
+  day: { label: 'Received', get: (b) => (b.day ? dayLabel(b.day) : ''), text: (b) => b.day },
+  shift: { label: 'Shift', get: (b) => b.shift },
+  weight: { label: 'Weight kg', get: (b) => round2(b.kg) },
+  used: { label: 'Consumed kg', get: (b) => round2(b.used) },
+  left: { label: 'Difference kg', get: (b) => round2(b.left) },
+  used_pct: { label: 'Consumed %', get: (b) => Math.round(b.usedPct * 10) / 10, percent: true },
+  state: { label: 'State', get: (b) => BAG_STATE_LABEL[b.state], text: (b) => b.state },
+  entries: { label: 'Consumption entries', get: (b) => b.draws },
+  first_used: { label: 'First used', get: (b) => (b.firstDraw ? dayLabel(b.firstDraw) : ''), text: (b) => b.firstDraw },
+  last_used: { label: 'Last used', get: (b) => (b.lastDraw ? dayLabel(b.lastDraw) : ''), text: (b) => b.lastDraw }
+};
+const BAG_ALIAS: Record<string, string> = { bag_number: 'bag', number: 'bag', bag_no: 'bag', supplier_code: 'supplier', received: 'day', date: 'day', total_weight: 'weight', kg: 'weight',
+  consumed: 'used', consumption: 'used', used_kg: 'used', consumed_kg: 'used', difference: 'left', remaining: 'left', balance: 'left', left_kg: 'left',
+  consumed_pct: 'used_pct', used_percent: 'used_pct', percent: 'used_pct', consumed_percent: 'used_pct', pct: 'used_pct', status: 'state', draws: 'entries' };
+function bagCol(n: unknown): { key: string; col: BagCol } {
+  const k0 = dimName(n).replace(/_kg$/, '').replace(/%/g, 'pct'), key = BAG_COLS[k0] ? k0 : BAG_ALIAS[dimName(n)] || BAG_ALIAS[k0] || k0;
+  const col = BAG_COLS[key];
+  if (!col) throw new Error('Bags have no column "' + n + '". Columns: ' + Object.keys(BAG_COLS).join(', ') + '.');
+  return { key, col };
+}
+function bagState(v: unknown): BagState {
+  const s = String(v || '').toLowerCase();
+  if (/unused|not\s*used|untouched|none/.test(s)) return 'unused';
+  if (/part/.test(s)) return 'partial';
+  if (/over|extra|excess/.test(s)) return 'over';
+  if (/full|complete|finish|empty|khali/.test(s)) return 'full';
+  throw new Error('A bag\'s "state" is unused, partial, full (fully consumed) or over (extra consumed), not "' + v + '".');
+}
+const BAG_DIMS: Record<string, Dim<Bag>> = {
+  material: { label: 'Material', key: (b) => b.material },
+  supplier: { label: 'Supplier code', key: (b) => b.supplier },
+  state: { label: 'State', key: (b) => BAG_STATE_LABEL[b.state], order: (k) => Object.values(BAG_STATE_LABEL).indexOf(k) },
+  day: { label: 'Received', key: (b) => b.day, show: dayText, time: true },
+  week: { label: 'Week starting', key: (b) => (b.day ? weekStart(b.day) : ''), show: dayText, time: true },
+  month: { label: 'Month received', key: (b) => b.day.slice(0, 7), show: monthLabel, time: true },
+  shift: { label: 'Shift', key: (b) => b.shift }
+};
+const BAG_MEASURE = ['weight', 'used', 'left', 'used_pct'];
+/** "used_pct", "used_pct desc", "-weight": which way to order a list of rows. */
+function sortSpec(v: unknown): { name: string; desc: boolean } | null {
+  const s = String(v || '').trim();
+  if (!s || /^(label|value_desc|value_asc|value)$/i.test(s)) return null;
+  const m = /^(-)?\s*(.*?)\s*(?:[\s,:]+(asc|desc|ascending|descending))?$/i.exec(s)!;
+  return { name: m[2], desc: !!m[1] || /^desc/i.test(m[3] || '') };
+}
+function bagTable(d: DataSpec): DataTable {
+  const stray = [...SLAB_ONLY, 'shift' as const, 'date_column' as const].filter((k) => d[k] !== undefined);
+  if (stray.length) throw new Error('The "bags" source does not take ' + stray.map((k) => '"' + k + '"').join(', ') + '. Use material, supplier, state, bag, from_day / to_day, basis, and "filters": [{ column, op, value }] on ' + Object.keys(BAG_COLS).join(', ') + '.');
+  const led = bagLedger();
+  const from = d.from_day ? resolveDay(d.from_day) : '', to = d.to_day ? resolveDay(d.to_day) : '';
+  if (from && to && from > to) throw new Error('from_day (' + from + ') is after to_day (' + to + ').');
+  const byUse = /^consum|^use|^draw/i.test(String(d.basis || ''));
+  const material = d.material ? (/fill/i.test(d.material) ? 'Filler' : /grit/i.test(d.material) ? 'Grit' : String(d.material)) : '';
+  const supplier = String(d.supplier || '').trim().toUpperCase(), bagNo = String(d.bag || '').replace(/[^0-9]/g, '');
+  const states = d.state ? (Array.isArray(d.state) ? d.state : [d.state]).map(bagState) : [];
+  const filters = (d.filters || []).map((f) => {
+    const { key, col } = bagCol(f.column);
+    return { key, col, op: String(f.op || 'eq').toLowerCase(), value: key === 'state' && f.value != null ? (Array.isArray(f.value) ? f.value.map(bagState) : bagState(f.value)) : f.value };
+  });
+  const inRange = (day: string) => !!day && (!from || day >= from) && (!to || day <= to);
+  const bags = led.bags.filter((b) => {
+    if (material && b.material.toLowerCase() !== material.toLowerCase()) return false;
+    if (supplier && b.supplier !== supplier) return false;
+    if (bagNo && b.no !== bagNo) return false;
+    if (states.length && !states.includes(b.state)) return false;
+    if ((from || to) && !(byUse ? b.drawDays.some(inRange) : inRange(b.day))) return false;
+    return filters.every((f) => test(f.op, String(f.col.text ? f.col.text(b) : f.col.get(b)), f.value));
+  });
+  const span = from && to ? (from === to ? dayLabel(from) : dayLabel(from) + ' to ' + dayLabel(to)) : from ? 'from ' + dayLabel(from) : to ? 'up to ' + dayLabel(to) : '';
+  const scope = 'Bags (Bag Form, with what batching drew from each): ' + ([
+    material, supplier ? 'supplier ' + supplier : '', bagNo ? 'bag ' + bagNo : '', states.length ? states.map((x) => BAG_STATE_LABEL[x].toLowerCase()).join(' or ') : '',
+    span ? (byUse ? 'used ' : 'received ') + span : '',
+    ...filters.map((f) => f.col.label + ' ' + f.op + (f.value !== undefined ? ' ' + JSON.stringify(f.value) : ''))
+  ].filter(Boolean).join(', ') || 'all bags');
+  /* Draws that name a bag the Bag Form does not have are no bag's consumption; said, so the totals are not misread. */
+  const orphans = led.orphans.filter((o) => !material || o.material.toLowerCase() === material.toLowerCase());
+  const orphanNote = orphans.length ? orphans.length + (orphans.length === 1 ? ' batching entry (' : ' batching entries (') + fmtKg(orphans.reduce((n, o) => n + o.kg, 0)) +
+    ' kg) ' + (orphans.length === 1 ? 'names' : 'name') + ' a bag that is not in the Bag Form and ' + (orphans.length === 1 ? 'is' : 'are') + ' not counted here.' : '';
+
+  if (d.rows) {
+    const cols = (d.columns && d.columns.length ? d.columns : ['bag', 'material', 'supplier', 'day', 'weight', 'used', 'left', 'used_pct', 'state']).map(bagCol);
+    const so = sortSpec(d.sort);
+    let list = [...bags];
+    if (so) {
+      const c = bagCol(so.name).col;
+      const v = (b: Bag) => (c.text ? c.text(b) : c.get(b));
+      list.sort((a, b) => { const x = v(a), y = v(b); const k = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true }); return so.desc ? -k : k; });
+    } else list.sort((a, b) => (b.ts ? b.ts.getTime() : 0) - (a.ts ? a.ts.getTime() : 0));       // newest first, as the dashboard lists them
+    let note = '';
+    const top = Number(d.top) > 0 ? Math.floor(Number(d.top)) : 0;
+    if (top && list.length > top) { note = 'The first ' + top + ' of ' + list.length + ' bags are listed; the total covers those listed.'; list = list.slice(0, top); }
+    if (list.length > MAX_TABLE_ROWS) { note = 'The first ' + MAX_TABLE_ROWS + ' of ' + list.length + ' bags are listed; the total covers those listed.'; list = list.slice(0, MAX_TABLE_ROWS); }
+    const kg = list.reduce((n, b) => n + b.kg, 0), used = list.reduce((n, b) => n + b.used, 0);
+    const totalOf: Record<string, Cell> = { weight: round2(kg), used: round2(used), left: round2(kg - used), used_pct: kg ? Math.round(used / kg * 1000) / 10 : null, entries: list.reduce((n, b) => n + b.draws, 0) };
+    const total: Cell[] | undefined = d.total !== false && list.length && cols.some((c) => totalOf[c.key] !== undefined)
+      ? cols.map((c, i) => (totalOf[c.key] !== undefined ? totalOf[c.key] : i === 0 ? 'Total (' + list.length + ' bags)' : '')) : undefined;
+    return rename({ columns: cols.map((c) => c.col.label), rows: list.map((b) => cols.map((c) => c.col.get(b))), total, labels: cols.length, hasTotalColumn: false,
+      percentColumns: cols.map((c, i) => (c.col.percent ? i : -1)).filter((i) => i >= 0), scope, matched: bags.length, time: false,
+      note: [note, orphanNote].filter(Boolean).join(' ') || undefined }, d.headers);
+  }
+  const mKey = d.measure ? bagCol(d.measure).key : '';
+  if (mKey && !BAG_MEASURE.includes(mKey)) throw new Error('For bags, "measure" is one of ' + BAG_MEASURE.join(', ') + '.');
+  const stat = String(d.stat || (mKey ? 'sum' : 'count')).toLowerCase();
+  if (!STATS.includes(stat)) throw new Error('Unknown stat "' + d.stat + '". Use count, sum, avg, min or max.');
+  if (stat !== 'count' && !mKey) throw new Error('Name what to ' + stat + ' as "measure": ' + BAG_MEASURE.join(', ') + '.');
+  const raw: Record<string, (b: Bag) => number> = { weight: (b) => b.kg, used: (b) => b.used, left: (b) => b.left, used_pct: (b) => b.usedPct };
+  const agg = (xs: Bag[]): number | null => {
+    if (stat === 'count') return xs.length;
+    /* A percentage over several bags is their kilos used over their kilos received, not an average of percentages. */
+    if (mKey === 'used_pct' && (stat === 'sum' || stat === 'avg')) { const w = xs.reduce((n, b) => n + b.kg, 0); return w ? xs.reduce((n, b) => n + b.used, 0) / w * 100 : null; }
+    if (!xs.length) return stat === 'sum' ? 0 : null;
+    const vs = xs.map(raw[mKey]), sum = vs.reduce((a, b) => a + b, 0);
+    return stat === 'sum' ? sum : stat === 'avg' ? sum / vs.length : stat === 'min' ? Math.min(...vs) : Math.max(...vs);
+  };
+  const dim = (g: unknown) => { const x = BAG_DIMS[dimName(g) === 'received' ? 'day' : dimName(g)]; if (!x) throw new Error('Bags cannot be grouped by "' + g + '". Use: ' + Object.keys(BAG_DIMS).join(', ') + '.'); return x; };
+  const label = stat === 'count' ? 'Bags' : (mKey === 'used_pct' ? '' : stat === 'sum' ? 'Total ' : stat === 'avg' ? 'Average ' : stat === 'min' ? 'Lowest ' : 'Highest ') + BAG_COLS[mKey].label;
+  const p = pivot(bags, (d.group_by || []).map(dim), d.split_by ? dim(d.split_by) : null, agg, label,
+    { sort: d.sort, top: d.top, total: d.total, percent: d.percent, additive: stat === 'count' || (stat === 'sum' && mKey !== 'used_pct') });
+  return rename({ ...p, note: [p.note, orphanNote].filter(Boolean).join(' ') || undefined, scope: scope + (stat === 'count' ? '' : ', ' + label.toLowerCase()), matched: bags.length }, d.headers);
+}
+
 /* ------------------------------------------------------------- forms -- */
 const STATS = ['count', 'sum', 'avg', 'min', 'max'];
 function formTable(who: Asker, d: DataSpec): DataTable {
-  const stray = SLAB_ONLY.filter((k) => d[k] !== undefined);
+  const stray = [...SLAB_ONLY, ...BAG_ONLY].filter((k) => d[k] !== undefined);
   if (stray.length) throw new Error('For a form, filter with "filters": [{ column, op, value }]. ' + stray.map((k) => '"' + k + '"').join(', ') + ' only work' + (stray.length === 1 ? 's' : '') + ' with source "slabs".');
   const sel = select(who, { form: d.source, filters: d.filters, from_day: d.from_day, to_day: d.to_day, shift: d.shift, date_column: d.date_column });
   if (d.rows) {
     const cols = (d.columns && d.columns.length ? d.columns : sel.defaultColumns).map((c) => sel.text(c));
-    const shown = sel.rows.slice(0, MAX_TABLE_ROWS);
+    const so = sortSpec(d.sort);
+    let ordered = sel.rows;
+    if (so) {
+      /* By a column, as numbers when the column holds numbers. */
+      const n = sel.number(so.name), t = sel.text(so.name);
+      const numeric = sel.rows.length > 0 && sel.rows.filter((r) => n.get(r) != null).length >= sel.rows.length * 0.6;
+      ordered = [...sel.rows].sort((a, b) => { const k = numeric ? (n.get(a) ?? -Infinity) - (n.get(b) ?? -Infinity) : t.get(a).localeCompare(t.get(b), undefined, { numeric: true }); return so.desc ? -k : k; });
+    }
+    const top = Number(d.top) > 0 ? Math.floor(Number(d.top)) : MAX_TABLE_ROWS;
+    const shown = ordered.slice(0, Math.min(top, MAX_TABLE_ROWS));
     return rename({ columns: cols.map((c) => c.label), rows: shown.map((r) => cols.map((c) => c.get(r))), labels: cols.length, hasTotalColumn: false, percentColumns: [],
       scope: sel.said, matched: sel.rows.length, time: false,
       note: sel.rows.length > shown.length ? 'The first ' + shown.length + ' of ' + sel.rows.length + ' rows are listed.' : undefined }, d.headers);
@@ -258,7 +404,7 @@ function formTable(who: Asker, d: DataSpec): DataTable {
 const isSlabs = (d: DataSpec) => /^slabs?$/i.test(String(d.source || '').trim());
 export function readTable(who: Asker, d: DataSpec): DataTable {
   if (!d || typeof d !== 'object' || !String(d.source || '').trim()) throw new Error('Each table, chart and figure needs "data" with a "source": "slabs" or a form name.');
-  return isSlabs(d) ? slabTable(d) : formTable(who, d);
+  return isSlabs(d) ? slabTable(d) : /^bags?$/i.test(String(d.source).trim()) ? bagTable(d) : formTable(who, d);
 }
 /** One number: the count, or the sum / average of a form column, over everything the filter matches. */
 export function readValue(who: Asker, d: DataSpec): { value: number | null; scope: string; label: string } {

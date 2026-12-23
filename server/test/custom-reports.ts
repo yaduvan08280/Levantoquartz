@@ -51,12 +51,22 @@ const defs: any = rt.global('FORM_DEFS');
 }
 console.log('tabs in defs:', ['batching', 'qc', 'dispatch', 'resin'].map((k) => k + '=' + defs[k].tab).join(' '));
 
-/* seed: 10 days x 30 slabs */
+/* seed: 12 days x 30 slabs */
+const GRIT_KG = [18.06, 10, 20, 1, 5], FILLER_KG = [9.1667, 3, 0.5];
 const designs = ['LQ-101', 'LQ-202', 'LQ-303', 'LQ-404'];
 const base = new Date(); base.setHours(10, 0, 0, 0);
 await commit(() => {
-  for (const n of [defs.batching.tab, defs.qc.tab, defs.dispatch.tab, defs.resin.tab]) { const t = wb.tab(n); if (t) wb.deleteTab(t); }
-  const b = wb.createTab(defs.batching.tab); b.appendRow(['Timestamp', 'Slab Number (A)', 'Slab Number (B)', 'Design Code', 'Size']);
+  for (const n of [defs.batching.tab, defs.qc.tab, defs.dispatch.tab, defs.resin.tab, defs.bag.tab]) { const t = wb.tab(n); if (t) wb.deleteTab(t); }
+  const b = wb.createTab(defs.batching.tab); b.appendRow(['Timestamp', 'Slab Number (A)', 'Slab Number (B)', 'Design Code', 'Size',
+    'G Bag Number (GA1)', 'GA1 Supplier Code', 'GA1 Quantity Used  (Grit - kg)', 'F Bag Number (A1)', 'FA1 Supplier Code', 'FA1 Quantity Used (Filler - kg)']);
+  /* Bags: grit 7001-7006 of 1,300 kg, filler 1501-1504 of 1,100 kg, all received before the first slab.
+     Each slab draws from one grit bag (5 in turn) and one filler bag (3 in turn): 72 and 120 draws a bag. */
+  const bg = wb.createTab(defs.bag.tab); bg.appendRow(['Timestamp', 'Material', 'Supplier Code', 'Bag Number', 'Weight']);
+  const early = new Date(base.getTime() - 20 * 86400000);
+  for (let i = 1; i <= 6; i++) bg.appendRow([new Date(early.getTime() + i * 60000), 'Grit', 'QG1CV', 7000 + i, 1300]);
+  for (let i = 1; i <= 4; i++) bg.appendRow([new Date(early.getTime() + (10 + i) * 60000), 'Filler', 'QFRR', 1500 + i, 1100]);
+  /* The number 7002 used again for a bag that arrives after every draw: it must stay unused. */
+  bg.appendRow([new Date(base.getTime() + 3600000), 'Grit', 'QG1CV', 7002, 1250]);
   const q = wb.createTab(defs.qc.tab); q.appendRow(['Timestamp', 'Slab Number', 'Final Grade']);
   const d = wb.createTab(defs.dispatch.tab); d.appendRow(['Timestamp', 'Slab Number', 'Container No', 'Dispatched Grade']);
   const r = wb.createTab(defs.resin.tab); r.appendRow(['Timestamp', 'Supplier', 'Resin Kg', 'Rate']);
@@ -66,7 +76,8 @@ await commit(() => {
       n++;
       const ts = new Date(base.getTime() - day * 86400000 + (i % 2 ? 11 * 3600000 : 0) + i * 60000);   // odd ones in the night shift
       const slab = 'S' + String(n).padStart(4, '0');
-      b.appendRow([ts, i % 2 ? '' : slab, i % 2 ? slab : '', designs[n % 4], n % 3 ? '3200*1600*20' : '3600*2080*30']);
+      b.appendRow([ts, i % 2 ? '' : slab, i % 2 ? slab : '', designs[n % 4], n % 3 ? '3200*1600*20' : '3600*2080*30',
+        n === 7 ? 9999 : 7001 + n % 5, n % 2 ? 'QG1CV' : '', GRIT_KG[n % 5], 1501 + n % 3, 'QFRR', FILLER_KG[n % 3]]);
       if (day > 2 || i < 10) { q.appendRow([new Date(ts.getTime() + 86400000), slab, ['A', 'A', 'A', 'B', 'A', 'C', 'A#'][n % 7]]); }
       if (day > 6 && n % 2) d.appendRow([new Date(ts.getTime() + 3 * 86400000), slab, 'CONT-' + (day % 3), 'A']);
     }
@@ -208,6 +219,36 @@ r = await call(sup, 'scheduled_reports', { action: 'remove', which: 'Weekly one'
 console.log('removed:', JSON.stringify(r));
 console.log('files:', files.map((f) => f.name + ' ' + f.buf.length).join('; '));
 
+/* 5b. bags: the ledger against a count by hand, as the dashboard joins it */
+{
+  const { bagLedger } = await import(R + 'reports/bags.js');
+  const led = bagLedger();
+  const by = (no: string, kg: number) => led.bags.find((x: any) => x.no === no && x.kg === kg)!;
+  /* n runs 1..360; n === 7 draws from a bag the Bag Form does not have (an orphan) */
+  const drawn = (k: number, mod: number, kgs: number[]) => { let t = 0; for (let n = 1; n <= 360; n++) if (n % mod === k && !(mod === 5 && n === 7)) t += kgs[k]; return t; };
+  for (let k = 0; k < 5; k++) assert.ok(Math.abs(by(String(7001 + k), 1300).used - drawn(k, 5, GRIT_KG)) < 1e-6, 'grit bag ' + (7001 + k));
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(by(String(1501 + k), 1100).used - drawn(k, 3, FILLER_KG)) < 1e-6, 'filler bag ' + (1501 + k));
+  assert.equal(by('7001', 1300).state, 'full'); assert.equal(by('7002', 1300).state, 'partial'); assert.equal(by('7003', 1300).state, 'over');
+  assert.equal(by('7006', 1300).state, 'unused'); assert.equal(by('7002', 1250).state, 'unused', 'a number used again later takes none of the earlier bag\'s draws');
+  assert.equal(led.orphans.length, 1); assert.equal(led.orphans[0].no, '9999');
+  const low = await call(op, 'bags', { filters: [{ column: 'used_pct', op: 'lt', value: 10 }] });
+  console.log('bags under 10%:', JSON.stringify(low).slice(0, 900));
+  assert.equal(low.bags, led.bags.filter((x: any) => x.usedPct < 10).length);
+  assert.equal(low.bags, 5);      // 7004 (5.5%), 7006, the second 7002, 1503 (5.5%), 1504
+  const sentText: string[] = [];
+  const op2 = { ...op, sendText: async (t: string) => { sentText.push(t); } };
+  r = await call(op2, 'send_table', { title: 'All bags, least consumed first', data: { source: 'bags', rows: true, sort: 'used_pct', columns: ['bag', 'material', 'weight', 'used', 'left', 'used_pct', 'state'] } });
+  console.log(sentText[0]);
+  assert.ok(r.sent_to_chat && sentText[0].split('\n').filter((l) => /^\d{4} \| /.test(l)).length === 11, 'every bag is in the chat, from the data');
+  const lines = sentText[0].split('\n').filter((l) => /^\d{4} \| /.test(l)).map((l) => parseFloat(l.split(' | ')[5]));
+  assert.deepEqual(lines, [...lines].sort((a, b2) => a - b2), 'in the order asked for');
+  r = await call(op, 'make_report', { title: 'Filler bags', blocks: [{ type: 'table', data: { source: 'bags', material: 'Filler', rows: true, sort: 'used_pct' } }, { type: 'chart', kind: 'pie', title: 'Bags by state', data: { source: 'bags', group_by: ['state'] } }] });
+  assert.ok(r.sent, JSON.stringify(r));
+  r = await call(op, 'send_table', { data: { source: 'bags', design: 'LQ-101' } });
+  console.log('misplaced filter ->', r.error);
+  assert.match(r.error, /does not take "design"/);
+}
+
 /* 6. the chat loop, with a stand-in for DeepSeek: it asks for a report, then answers in words */
 const seen: any[] = [];
 let turn = 0;
@@ -221,7 +262,15 @@ const llm = http.createServer((req, res) => {
     const message = turn === 1
       ? { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'make_report', arguments: JSON.stringify({ title: 'Design mix', theme: { accent: 'teal' }, blocks: [{ type: 'chart', kind: 'pie', data: { source: 'slabs', from_day: 'today-7', to_day: 'yesterday', group_by: ['design'] } }] }) } }] }
       : turn === 2 ? { role: 'assistant', content: 'The report is in the chat: design mix of the last seven production days.' }
-      : { role: 'assistant', content: 'Recurring reports are set up by the Super Admin (super-admins only), not here.' };
+      : turn === 3 ? { role: 'assistant', content: 'Recurring reports are set up by the Super Admin (super-admins only), not here.' }
+      /* a tool call written out as text, in DeepSeek's own markup, as it reached a real chat */
+      : turn === 4 ? { role: 'assistant', content: 'Dekhta hoon.\n<\uFF5C\uFF5CDSML\uFF5C\uFF5Ccalls>\n<\uFF5C\uFF5CDSML\uFF5C\uFF5Cinvoke name="bags">\n<\uFF5C\uFF5CDSML\uFF5C\uFF5Cparameter name="material" string="true">Filler</\uFF5C\uFF5CDSML\uFF5C\uFF5Cparameter>\n<\uFF5C\uFF5CDSML\uFF5C\uFF5Cparameter name="filters" string="false">[{"column": "used_pct", "op": "lt", "value": 10}]</\uFF5C\uFF5CDSML\uFF5C\uFF5Cparameter>\n</\uFF5C\uFF5CDSML\uFF5C\uFF5Cinvoke>\n</\uFF5C\uFF5CDSML\uFF5C\uFF5Ccalls>' }
+      : turn === 5 ? { role: 'assistant', content: 'Filler ke 2 bags 10% se kam consume hue hain.' }
+      /* the same markup, cut off part-way */
+      : turn === 6 ? { role: 'assistant', content: '< | | DSML | | calls>\n< | | DSML | | invoke name="query_form">\n< | | DSML | | parameter name="form" string="true">Batching Form</ | | DSML | | parameter>\n< | | DSML | | parameter name="filters" string="false">[{"column": "F Bag' }
+      : turn === 7 ? { role: 'assistant', content: 'Filler ke 4 bags hain.' }
+      /* a list out of thin air, twice */
+      : { role: 'assistant', content: 'Filler bags, hissa 1:\n\n1542: 1272\n1544: 1312\n1545: 1364\n1546: 1354\n1547: 1252\n1548: 1394\n\nAgla hissa bhejun?' };
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ choices: [{ message }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
   });
@@ -240,6 +289,22 @@ assert.ok(!/super(?!vis)/i.test(a), 'and its own words cannot name it either');
 const third = seen[2];
 assert.ok(JSON.stringify(third.messages).includes('[[kept]]') && JSON.stringify(third.messages).includes('teal'), 'the last report\'s spec rides along, so it can be changed');
 assert.ok(!third.tools.some((t: any) => /schedule/.test(t.function.name)), 'an admin has no scheduling tool');
+
+/* tool calls that arrive as text are run, never shown */
+a = await ask(sita, 'tg:222', 'Telegram', 'filler ke kitne bags 10% se kam consume hue');
+console.log('answer 3:', a);
+assert.ok(!/DSML|invoke|parameter/.test(a), 'no markup reaches the chat');
+assert.match(a, /2 bags/);
+const afterText = seen[4].messages;
+assert.ok(afterText.some((m: any) => m.role === 'tool' && /"bags":2/.test(m.content)), 'the call it wrote out was run: ' + JSON.stringify(afterText.slice(-2)).slice(0, 300));
+a = await ask(sita, 'tg:222', 'Telegram', 'filler ke kitne bags hain');
+console.log('answer 4:', a);
+assert.ok(!/DSML|invoke|parameter/.test(a) && /4 bags/.test(a), 'cut-off markup is not shown; it is asked to call again');
+/* figures no tool returned are not sent */
+a = await ask(sita, 'tg:222', 'Telegram', 'filler bags ki list bhejo');
+console.log('answer 5:', a);
+assert.ok(!/1542|1272|1394/.test(a), 'an invented list is withheld');
+assert.match(JSON.stringify(seen[seen.length - 1].messages), /Your draft was NOT sent/);
 llm.close();
 srv.close(); await pool.end();
 console.log('ALL OK');

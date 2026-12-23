@@ -380,7 +380,9 @@ function table(r: R, b: Extract<Block, { type: 'table' }>): void {
     return;
   }
   const isPct = (c: number) => t.percentColumns.includes(c);
-  const right = t.columns.map((_, i) => i).filter((i) => i >= t.labels);
+  /* Figures to the right: the value columns, and any column of a list that holds only numbers. */
+  const allNumbers = (i: number) => { let n = 0; for (const row of t.rows) { const v = row[i]; if (v == null || v === '') continue; if (typeof v !== 'number') return false; n++; } return n > 0; };
+  const right = t.columns.map((_, i) => i).filter((i) => i >= t.labels || allNumbers(i));
   const cols = t.columns.length;
   const size = Math.max(6.5, th.size - (cols > 11 ? 2 : cols > 8 ? 1 : 0));
   const rules = (b.highlight || []).map((h) => ({ h, cols: highlightColumns(t, h) }));

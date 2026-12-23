@@ -84,16 +84,21 @@ How to answer:
 - Answer EXACTLY what was asked: the numbers or facts in the question, in the order asked, and nothing that was not asked for. No extra lists, no unasked breakdowns, no advice. If they ask two things ("how many made, and how many dispatched"), give both numbers.
 - Every fact comes from a tool, never from memory or a guess. Start the answer with what it covers in a few words (the dates, design, shift), so a wrong reading is visible at once.
 - If a question can be read two ways that give different numbers (produced on a day vs Q.C.'d that day, a date range with no year), ask one short question back, or answer the most likely reading and say which one you used.
+- Every number you write must be in a tool result from this conversation. Never write a figure, a bag or slab number, a weight or a date from memory or by guessing: a draft with figures no tool returned is not sent. If you do not have a figure, call the tool; if no tool can give it, say so.
+- Never type out a list or table of more than about ten data lines yourself. send_table puts any list or table into the chat straight from the data, every row (all bags with their consumption, every row of a form, a day-by-day table); it sends several messages by itself, so never split a list into parts by hand and never say a list is too long for the chat.
+- Limits on query_form (rows, groups) are only for your own reading. Never tell the person something cannot be sent because of a limit, and never send them to the admin panel or an export instead: use send_table (in the chat) or make_report (a file).
+- Bags of grit and filler and their consumption (kitna consume hua, kitne khali, kitna bacha, 10% se kam use hue): the bags tool, which joins the Bag Form to what batching drew, as the dashboard does. Never work it out bag by bag.
+- A few tool calls per step at most, never the same tool once per item: one grouped query answers it.
 - Slabs (made, graded, pending, dispatched, in a stage, by design or size): count_slabs, list_slabs, slab_status, pending_qc. Anything else in a form (materials and quantities, suppliers, bags, moulds, mixers, ovens, trolleys, containers, alerts, summaries): query_form, after describe_forms when unsure of a column or how a value is spelt. If a tool says a column or value does not exist, check with describe_forms and try again before answering.
 - If a tool finds nothing, say so plainly and suggest what to check (for example the slab number's spelling).
 - Answer in the language the person writes in (English, Hindi or Hinglish), briefly: a few short lines, the key number first. This is a phone chat.
 - Plain text only: no markdown, no tables, no headings, no asterisks. Use short lines and simple dashes for lists.
-- pending_qc and list_slabs send their full list into the chat themselves, exactly as the data has it. Never retype, shorten or re-list what they sent: add one short sentence at most (for example the total), or nothing. If asked again about a day from that list, look it up again with the tool rather than from memory.
+- pending_qc, list_slabs and send_table send their full list into the chat themselves, exactly as the data has it. Never retype, shorten or re-list what they sent: add one short sentence at most (for example the total), or nothing. If asked again about a day from that list, look it up again with the tool rather than from memory.
 - "How many" questions (kitne, total, how many, over any dates, designs, Q.C. or dispatch) are count_slabs: answer with the numbers asked for, briefly. Never list slab numbers unless the person explicitly asks for the numbers.
 - When someone does ask for slab numbers, use list_slabs. When they ask for a file, or the list is long, send a PDF with send_pdf (what = slab_list) and say it is in the chat.
 - Dispatch means the slab is written in the Dispatch Form (it has gone out in a container).
 - Pass a design as specifically as the person said it ("thassos white", not "thassos"); if the result covers more than one design, say which.
-- You can send PDFs into the chat with send_pdf: a slab list, or the plant's daily reports. Never say you cannot make a PDF.
+- You can send PDFs into the chat with send_pdf: a slab list, or the plant's daily reports as they are. For any other file, or when the person wants a graph, their own header or title, other data or their own look, use make_report. Never say you cannot make a PDF, that a PDF cannot have a graph, or that its header cannot be changed.
 
 Custom reports (make_report):
 - When someone wants a report, a file of figures, a chart or graph, or their own layout, build it with make_report; it arrives in the chat as a PDF (or Excel if they ask). Give them exactly what they describe: their title, headers and column names, colours, fonts, logo or pictures, charts, the order of things. What they did not specify, keep plain and short: no extra sections, no commentary.
@@ -122,6 +127,64 @@ const KEPT = '\n[[kept]] ';
 /** Nobody is told in a chat that an account above admin exists: not by a tool's data, not by the model's own words. */
 const unsaid = (t: string) => t.replace(/super[\s_-]*(?:admin(?:istrator)?|user)(s?)/gi, 'admin$1').replace(/\u0938\u0941\u092a\u0930\s*(?:\u090f\u0921\u092e\u093f\u0928|\u0910\u0921\u092e\u093f\u0928)/g, 'admin');
 const asked = new Map<string, number[]>();   // username -> times of recent questions
+
+const MAX_CALLS = 12;                    // tool calls in one step: more is the model querying item by item
+const ASK_MS = 150_000;                  // after this long, no more tools: answer with what there is
+const CHECK = '[system check, not from the person: ';
+const WITHHELD = 'I could not back those figures with the data, so I have not sent them. Please ask once more; for a long list, ask for it "as a list in the chat" or "as a PDF".';
+
+/* ---- tool calls written out as text ---- */
+/* DeepSeek's own markup for a tool call, which now and then arrives as the
+   message text ("<｜DSML｜invoke name=...>") instead of as a call. */
+const BAR = '[\\s|\\uFF5C]*', TAG = BAR + '(?:DSML' + BAR + ')?';
+const MARKUP = new RegExp('<\\/?' + BAR + 'DSML|<\\/?' + TAG + '(?:invoke|parameter|function_calls|calls)\\b|<\\uFF5C\\s*tool', 'i');
+function textCalls(content: string): { calls: any[]; before: string } {
+  const at = content.search(MARKUP);
+  const before = (at > 0 ? content.slice(0, at) : '').trim();
+  const calls: any[] = [];
+  const invoke = new RegExp('<' + TAG + 'invoke\\s+name\\s*=\\s*"([^"]+)"\\s*>([\\s\\S]*?)<\\/' + TAG + 'invoke\\s*>', 'gi');
+  for (let m = invoke.exec(content); m; m = invoke.exec(content)) {
+    const args: Record<string, unknown> = {};
+    const param = new RegExp('<' + TAG + 'parameter\\s+name\\s*=\\s*"([^"]+)"(?:\\s+string\\s*=\\s*"(true|false)")?\\s*>([\\s\\S]*?)<\\/' + TAG + 'parameter\\s*>', 'gi');
+    for (let p = param.exec(m[2]); p; p = param.exec(m[2])) {
+      const raw = p[3].trim();
+      if (p[2] === 'true') { args[p[1]] = raw; continue; }
+      try { args[p[1]] = JSON.parse(raw); } catch { args[p[1]] = raw; }
+    }
+    calls.push({ id: 'text_' + calls.length + '_' + Date.now().toString(36), type: 'function', function: { name: m[1], arguments: JSON.stringify(args) } });
+  }
+  /* Cut off part-way through: what did arrive whole may not be what was meant. */
+  const opened = (content.match(new RegExp('<' + TAG + 'invoke\\b', 'gi')) || []).length;
+  return { calls: opened > calls.length ? [] : calls, before };
+}
+
+/* ---- figures that rest on nothing ---- */
+const LOOSE_MAX = 4;                     // this many figures no tool returned: the answer is not sent
+const NUMBER = /\d[\d,]*(?:\.\d+)?/g;
+const plain = (x: string) => { const t = x.replace(/,/g, ''); return t.includes('.') ? t.replace(/0+$/, '').replace(/\.$/, '') : t; };
+/**
+ * The figures in an answer that appear in nothing the tools returned. Only
+ * figures of three digits or more are looked at (small ones are counts and
+ * steps), a percentage is the model's own arithmetic, and a figure that is a
+ * tool's figure rounded passes. A handful may be honest sums; a list of them
+ * is invention.
+ */
+function ungrounded(answer: string, evidence: string[]): string[] {
+  const mine = [...answer.matchAll(new RegExp(NUMBER.source + '(\\s*%)?', 'g'))].filter((m) => !m[1]).map((m) => plain(m[0])).filter((x) => x.replace(/\D/g, '').length >= 3);
+  if (mine.length < LOOSE_MAX) return [];
+  const seen = new Set<string>();
+  for (const e of evidence) for (const x of e.match(NUMBER) || []) seen.add(plain(x));
+  let values: number[] | null = null;
+  const out: string[] = [];
+  for (const x of new Set(mine)) {
+    if (seen.has(x) || seen.has(x.replace(/^0+(?=\d)/, ''))) continue;
+    values = values || [...seen].map(Number).filter(isFinite);
+    const v = Number(x), step = Math.pow(10, -(x.split('.')[1] || '').length);
+    if (values.some((e) => Math.abs(e - v) <= step * 0.5 + 1e-9 || (e >= v && e - v < step))) continue;       // a tool's figure, rounded or cut
+    out.push(x);
+  }
+  return out;
+}
 
 class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 async function chat(s: AssistantSettings, messages: Msg[], tools: Tool[]): Promise<any> {
@@ -178,19 +241,56 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
   const log: AiLog = { at: new Date().toISOString(), who: who.username, channel: channel + (who.group ? ' group' : ''), q: q.slice(0, 200), ok: false };
   const tokens = { in: 0, out: 0, cached: 0 };
   let answer = '';
+  /* What a figure in the answer may rest on: what the tools returned in this
+     question, what they sent into the chat themselves, and the conversation so far. */
+  const evidence: string[] = [header, q, ...conv.msgs.map((m) => m.content || '')];
+  if (who.sendText) { const send = who.sendText; who.sendText = async (t) => { evidence.push(t); await send(t); }; }
+  const deadline = Date.now() + ASK_MS;
+  let corrected = 0;
   try {
     for (let round = 0; ; round++) {
-      const j = await chat(s, messages, round < MAX_ROUNDS ? tools : []);
+      const last = round >= MAX_ROUNDS || Date.now() > deadline;
+      const j = await chat(s, messages, last ? [] : tools);
       const u = j.usage || {};
       tokens.in += u.prompt_tokens || 0; tokens.out += u.completion_tokens || 0; tokens.cached += u.prompt_cache_hit_tokens || 0;
       const m = (j.choices[0] || {}).message || {};
-      const calls: any[] = Array.isArray(m.tool_calls) ? m.tool_calls : [];
-      if (!calls.length || round >= MAX_ROUNDS) { answer = String(m.content || '').trim(); break; }
-      messages.push({ role: 'assistant', content: m.content || null, tool_calls: calls });
-      for (const c of calls) {
+      let calls: any[] = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+      let content = String(m.content || '');
+      /* The model sometimes writes its tool calls out as text instead of making
+         them. That text is never an answer: run the calls it names, or, when it
+         was cut off mid-call, have it call again. */
+      if (!calls.length && MARKUP.test(content)) {
+        const t = textCalls(content);
+        content = t.before;
+        if (!last && t.calls.length) calls = t.calls;
+        else if (!last) {
+          messages.push({ role: 'assistant', content: content || '(a tool call that was cut off)' });
+          messages.push({ role: 'user', content: CHECK + 'Your tool call was cut off or malformed, so nothing ran and nothing was sent. Call the tool again, properly, a few calls at most. Never one call per item: use one grouped query, the bags tool, or send_table.]' });
+          continue;
+        }
+      }
+      if (!calls.length || last) {
+        answer = content.trim();
+        const loose = ungrounded(answer, evidence);
+        if (loose.length >= LOOSE_MAX) {
+          if (!last && corrected < 1) {
+            corrected++;
+            messages.push({ role: 'assistant', content: answer });
+            messages.push({ role: 'user', content: CHECK + 'Your draft was NOT sent: it has figures that no tool returned in this conversation (' + loose.slice(0, 10).join(', ') + (loose.length > 10 ? ' ...' : '') +
+              '). Never write figures from memory or by guessing. Get them from a tool now (send_table puts a full list into the chat by itself; bags gives bag consumption), or answer without them.]' });
+            continue;
+          }
+          answer = WITHHELD; log.note = 'figures no tool returned: answer withheld';
+        }
+        break;
+      }
+      messages.push({ role: 'assistant', content: content || null, tool_calls: calls });
+      for (let i = 0; i < calls.length; i++) {
+        const c = calls[i];
         const t = tools.find((x) => x.name === (c.function && c.function.name));
         let out: string;
-        if (!t) out = JSON.stringify({ error: 'No such tool here.' });
+        if (i >= MAX_CALLS) out = JSON.stringify({ error: 'Not run: ' + calls.length + ' tool calls at once is too many; only the first ' + MAX_CALLS + ' ran. Do not query item by item: use one grouped query (group_by), the bags tool, or send_table.' });
+        else if (!t) out = JSON.stringify({ error: 'No such tool here.' });
         else {
           let args: any = {};
           try { args = c.function.arguments ? JSON.parse(c.function.arguments) : {}; }
@@ -198,7 +298,9 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
           if (args === null || typeof args !== 'object') out = JSON.stringify({ error: 'The tool input was not valid JSON.' });
           else { try { out = await t.run(args); } catch (e: any) { out = JSON.stringify({ error: String(e && e.message || e) }); } }
         }
-        messages.push({ role: 'tool', tool_call_id: c.id, content: unsaid(out).slice(0, 20000) });
+        out = unsaid(out).slice(0, 20000);
+        evidence.push(out);
+        messages.push({ role: 'tool', tool_call_id: c.id, content: out });
       }
     }
     const sent = who.sent || [];

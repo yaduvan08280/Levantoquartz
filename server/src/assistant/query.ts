@@ -108,11 +108,11 @@ export interface QueryArgs {
   filters?: { column: string; op?: string; value?: unknown }[];
   from_day?: string; to_day?: string; shift?: string; date_column?: string;
   group_by?: string[];
-  measure?: string; stat?: string;
+  measure?: string; stat?: string; sort?: string;
   return_rows?: boolean; columns?: string[]; limit?: number;
 }
 const dayOf = (v: unknown) => resolveDay(v);
-function test(op: string, cell: string, value: unknown): boolean {
+export function test(op: string, cell: string, value: unknown): boolean {
   const a = cell.trim().toLowerCase();
   const vals = (Array.isArray(value) ? value : [value]).map((x) => String(x == null ? '' : x).trim().toLowerCase());
   const v = vals[0] || '';
@@ -229,16 +229,20 @@ export function queryForm(who: Asker, q: QueryArgs) {
     }
     const list = [...groups.entries()].map(([k, rs]) => ({ group: Object.fromEntries(q.group_by!.map((g, i) => [g, JSON.parse(k)[i]])), ...agg(rs) }));
     const timeLike = q.group_by.some((g) => /day|month|date|time/i.test(String(g)));
-    list.sort((a: any, b: any) => timeLike ? JSON.stringify(a.group).localeCompare(JSON.stringify(b.group)) : b.count - a.count);
+    /* By the figure asked for (the sum, the average), not by how many rows made it up. */
+    const figure = (g: any): number => (measureCol ? g[stat + '_' + head[measureCol - 1]] ?? -Infinity : g.count);
+    const how = String(q.sort || (timeLike ? 'label' : 'value_desc')).toLowerCase();
+    list.sort((a: any, b: any) => how === 'label' ? JSON.stringify(a.group).localeCompare(JSON.stringify(b.group), undefined, { numeric: true })
+      : how === 'value_asc' ? figure(a) - figure(b) : figure(b) - figure(a));
     out.groups = list.slice(0, MAX_GROUPS);
-    if (list.length > MAX_GROUPS) out.note = list.length + ' groups; the first ' + MAX_GROUPS + ' are shown.';
+    if (list.length > MAX_GROUPS) out.note = list.length + ' groups; only the first ' + MAX_GROUPS + ' are shown here. For all of them use send_table (in the chat) or make_report (a file).';
   }
 
   if (q.return_rows) {
     const cols = (q.columns && q.columns.length ? q.columns.map((c) => colIndex(f, who, c)) : columns(f, who).slice(0, 8).map((h) => head.indexOf(h) + 1));
     const limit = Math.max(1, Math.min(MAX_ROWS, Number(q.limit) || MAX_ROWS));
     out.rows = rows.slice(-limit).map((r) => Object.fromEntries(cols.map((c) => [head[c - 1], cellText(t, r, c)])));
-    if (rows.length > limit) out.rows_note = 'The last ' + limit + ' of ' + rows.length + ' rows are shown (newest last).';
+    if (rows.length > limit) out.rows_note = 'The last ' + limit + ' of ' + rows.length + ' rows are shown (newest last). To give the person all of them, use send_table (in the chat) or make_report (a file); never say the rest cannot be sent.';
   }
   return out;
 }

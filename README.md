@@ -490,7 +490,7 @@ line chart"*) and it is made again.
 - **Sources.** `slabs`: every batched slab with its Q.C. and dispatch, filtered like
   `count_slabs`, grouped by day, week, month, shift, design, size, grade, Q.C. status / day
   / month / shift, dispatch status / day / month or container, optionally with one more
-  dimension across the top. Or any form by name: grouped by its columns or by day, week,
+  dimension across the top. `bags`: the bag ledger (below). Or any form by name: grouped by its columns or by day, week,
   month or shift, counting rows or summing / averaging a number column; or the rows.
 - **Days** may be written relatively (`yesterday`, `today-7`, `this_week_start`,
   `last_month_start`, `last_month_end` ...), so a report made again covers the right period.
@@ -511,6 +511,31 @@ line chart"*) and it is made again.
 - Not possible: text in scripts other than Latin inside the PDF (Hindi words in the data
   print as `?` with the built-in fonts), and charts inside the Excel file (their figures
   are there as tables).
+
+### Bags, full lists, and answers that are not sent
+
+- **Bag consumption** (`server/src/reports/bags.ts`): every grit and filler bag in the Bag
+  Form with what the Batching Form drew from it, joined exactly as the dashboard's
+  Material → Bags page joins them (material + bag number + supplier, the latest bag of
+  that number that had arrived; the same tolerance; unused / partially / fully / extra
+  consumed; draws that name no bag counted apart). The chatbot's `bags` tool answers
+  "kitne bags khali ho chuke", "kitne 10% se kam consume hue", "bag 7004 ka kitna use hua"
+  from it, and `bags` is a source for lists and reports.
+- **Full lists in the chat** (`send_table`): any table or list of rows, from any source,
+  goes into the chat as text straight from the data, every row, over as many messages as
+  it takes (up to 600 lines; longer goes as a PDF). The chatbot does not retype lists and
+  is told never to split one by hand or to send people to an export instead.
+- **An answer with figures no tool returned is not sent.** Every figure of three digits or
+  more in a draft answer is checked against what the tools returned in the conversation
+  (a tool's figure, rounded, passes; percentages are the chatbot's arithmetic). With four
+  or more that rest on nothing, the draft is held back and the chatbot is told to get them
+  from a tool; if it does it again the person gets a short "could not back those figures"
+  instead of the invention. Shown as a problem in the question log.
+- **Tool calls written out as text** (DeepSeek's `<｜DSML｜invoke …>` markup, which now and
+  then arrives as the message instead of as a call) are run as the calls they are, or,
+  when cut off, asked for again; the markup never reaches the chat. At most 12 calls run
+  in one step: more is the chatbot querying item by item, and it is told to group instead.
+- The bot shows "typing…" for as long as a question is being worked on.
 
 `server/test/custom-reports.ts` runs all of this end to end on an empty database.
 

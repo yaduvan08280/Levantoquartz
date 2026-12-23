@@ -52,7 +52,7 @@ export interface ReportSpec {
 }
 const BLOCK_TYPES = ['heading', 'text', 'kpis', 'table', 'chart', 'image', 'page_break'];
 const DATA_KEYS = ['source', 'filters', 'date_column', 'group_by', 'split_by', 'measure', 'stat', 'rows', 'columns', 'sort', 'top', 'total', 'percent', 'headers',
-  'qc', 'grade', 'from_day', 'to_day', 'shift', 'qc_day', 'qc_from_day', 'qc_to_day', 'design', 'size', 'dispatch', 'dispatch_from_day', 'dispatch_to_day', 'reached', 'not_reached'];
+  'material', 'supplier', 'state', 'bag', 'basis', 'qc', 'grade', 'from_day', 'to_day', 'shift', 'qc_day', 'qc_from_day', 'qc_to_day', 'design', 'size', 'dispatch', 'dispatch_from_day', 'dispatch_to_day', 'reached', 'not_reached'];
 const str = (v: unknown, max: number) => String(v == null ? '' : v).replace(/\r/g, '').trim().slice(0, max);
 const obj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 

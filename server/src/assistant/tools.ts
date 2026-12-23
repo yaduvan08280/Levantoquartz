@@ -15,7 +15,8 @@ import { costDays } from '../reports/costing.js';
 import { slabListPdf, buildReport, dayLabel, type ReportKind } from '../reports/build.js';
 import { describeForms, queryForm, fullAccess } from './query.js';
 import { buildCustom, rememberLast, findSaved, savedNames, saveReport, deleteSaved, addSchedule, updateSchedule, schedules, publicSchedule } from './customreports.js';
-import { SLAB_DIMS } from './reportdata.js';
+import { SLAB_DIMS, BAG_COLS, readTable, type DataSpec, type DataTable } from './reportdata.js';
+import { fmt } from '../reports/custom.js';
 import { fontNames, PRESET_NAMES, CHART_KINDS } from '../reports/custom.js';
 import { pool } from '../db.js';
 import { formatDate } from '../store/values.js';
@@ -331,6 +332,17 @@ function formHelp(name: unknown) {
   };
 }
 
+/* -------------------------------------------------- a table as text -- */
+/** Any table the reports can read, as lines for a phone chat: every row, exactly as the data has it. */
+function tableText(t: DataTable, title: string): string {
+  const cell = (row: (string | number | null)[], i: number) => { const v = fmt(row[i], t.percentColumns.includes(i)); return v === '' ? '-' : v; };
+  const line = (row: (string | number | null)[]) => row.map((_, i) => cell(row, i)).join(' | ');
+  const body = t.rows.length ? [t.columns.join(' | '), ...t.rows.map(line), ...(t.total ? ['', line(t.total)] : [])] : ['Nothing matches.'];
+  return [title || '', t.scope, t.note || '', '', ...body, '', t.rows.length + (t.rows.length === 1 ? ' line' : ' lines') + (t.matched !== t.rows.length ? ' (' + t.matched + ' matched)' : '')]
+    .filter((l, i) => l !== '' || i > 2).join('\n');
+}
+const TABLE_MAX_LINES = 600, TABLE_MAX_CHARS = 30000;
+
 /* ------------------------------------------------------------- tools -- */
 /** One tool: what the model is told (name, description, JSON Schema) and what runs. */
 export interface Tool { name: string; description: string; inputSchema: Record<string, any>; run: (args: any) => Promise<string> }
@@ -426,7 +438,8 @@ export function toolsFor(who: Asker): Tool[] {
           b = buildReport(kind, a.day ? dayOf(a.day) : addDays(currentShiftDay(), -1));
         }
         const err = await who.sendFile(b.pdf, b.filename, b.caption);
-        return json(err ? { error: 'The PDF could not be sent: ' + err } : { sent: b.filename, note: 'The PDF is in the chat now; just say so briefly.' });
+        /* What the PDF itself says it holds, so the line about it carries its figures and not ones from earlier in the chat. */
+        return json(err ? { error: 'The PDF could not be sent: ' + err } : { sent: b.filename, holds: b.caption, note: 'The PDF is in the chat now; just say so briefly. If you mention a figure, use the one in "holds".' });
       }
     }),
     betaTool({
@@ -450,7 +463,8 @@ export function toolsFor(who: Asker): Tool[] {
         group_by: { type: 'array', items: { type: 'string' }, description: 'Columns, or "@day", "@shift", "@month".' },
         measure: { type: 'string', description: 'A number column to add up (or average etc.).' },
         stat: { type: 'string', enum: ['count', 'sum', 'avg', 'min', 'max'] },
-        return_rows: { type: 'boolean', description: 'Return the matching rows themselves (up to 60, newest last).' },
+        return_rows: { type: 'boolean', description: 'Return the matching rows themselves, for YOU to read (up to 60, newest last). To show a person a list of rows, use send_table instead: it sends all of them.' },
+        sort: { type: 'string', enum: ['value_desc', 'value_asc', 'label'], description: 'Order of the groups: by the figure (default, largest first) or by name.' },
         columns: { type: 'array', items: { type: 'string' }, description: 'Which columns to return with return_rows.' },
         limit: { type: 'number' }
       }, required: ['form'], additionalProperties: false },
@@ -464,14 +478,63 @@ export function toolsFor(who: Asker): Tool[] {
     })
   ];
   const chatKey = who.chatKey || 'user:' + who.username;
+  const DATA_HELP = 'data = { source, ...filters, group_by, split_by, ... }. ' +
+    'source "slabs": the plant\'s slabs with their Q.C. and dispatch; filters exactly as count_slabs (qc, grade, from_day, to_day, shift, qc_day, qc_from_day, qc_to_day, design, size, dispatch, dispatch_from_day, dispatch_to_day, reached, not_reached); group_by any of [' + Object.keys(SLAB_DIMS).join(', ') + ']; the value is the slab count. ' +
+    'source "bags": every grit and filler bag received (Bag Form) with what batching consumed from it, as the dashboard shows it; filters: material (Grit | Filler), supplier, bag (number), state (unused | partial | full | over), from_day / to_day (received; or basis "consumption" = used in those days), and filters: [{ column, op, value }] on [' + Object.keys(BAG_COLS).join(', ') + '] (e.g. used_pct lt 10); group_by any of [material, supplier, state, day, week, month, shift]; the value is the bag count, or "measure" weight | used | left | used_pct with "stat". ' +
+    'source = a form name ("Resin", "Bag", "Dispatch" ...): filters exactly as query_form (filters[], from_day, to_day, shift, date_column); group_by columns or "@day", "@week", "@month", "@shift"; value = row count, or "measure" (a number column) with "stat" sum | avg | min | max. ' +
+    'split_by: one more dimension across the top (e.g. group_by ["design"], split_by "grade"). rows: true gives the matching rows themselves (columns: [...], sort: "column" or "column desc", top: N). No group_by and no rows = one number. ' +
+    'Also: sort "label" | "value_desc" | "value_asc" for groups; top: N; total: false; percent: true (a share-% column); headers: [...] to rename the columns in order. ' +
+    'Days: YYYY-MM-DD, or relative: today, yesterday, today-7, this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start.';
+  tools.push(betaTool({
+    name: 'bags',
+    description: 'Grit and filler bags and their consumption: each bag received (Bag Form) joined to what batching has drawn from it, exactly as the dashboard\'s Material > Bags page. Returns how many bags, their kilos received / consumed / left, and the split by material and state (unused, partially consumed, fully consumed = empty, extra consumed = more drawn than it weighed). Use for "kitne bags khali ho chuke" (state full), "kitne bags 10% se kam consume hue" (filters: used_pct lt 10), "bag 7004 ka kitna use hua" (bag: "7004"). Counts and totals only: for the bags themselves as a list use send_table (source "bags", rows: true), or make_report for a file. NEVER work this out with one query_form call per bag.',
+    inputSchema: { type: 'object', properties: {
+      material: { type: 'string', enum: ['Grit', 'Filler'] }, supplier: { type: 'string', description: 'Supplier code, e.g. QG1CV.' }, bag: { type: 'string', description: 'One bag number.' },
+      state: { type: 'array', items: { type: 'string', enum: ['unused', 'partial', 'full', 'over'] } },
+      from_day: { type: 'string', description: 'Received from this day (or used from, with basis "consumption").' }, to_day: { type: 'string' },
+      basis: { type: 'string', enum: ['arrival', 'consumption'] },
+      filters: { type: 'array', description: 'On weight, used, left (kg), used_pct, entries: [{ column, op: lt|lte|gt|gte|eq, value }].', items: { type: 'object' } }
+    }, additionalProperties: false },
+    run: async (a) => {
+      const base: DataSpec = { ...a, source: 'bags' };
+      const split = readTable(who, { ...base, group_by: ['material'], split_by: 'state' });
+      const kg = (measure: string) => readTable(who, { ...base, group_by: ['material'], measure, stat: 'sum' });
+      const w = kg('weight'), u = kg('used'), l = kg('left');
+      const rows = (t: DataTable) => [...t.rows, ...(t.total ? [t.total] : [])].map((r) => Object.fromEntries(t.columns.map((c, i) => [c, r[i]])));
+      const few = split.matched > 0 && split.matched <= 12 ? readTable(who, { ...base, rows: true }) : null;
+      return json({ covers: split.scope, bags: split.matched, ...(split.note ? { note: split.note } : {}),
+        bags_by_material_and_state: rows(split), received_kg: rows(w), consumed_kg: rows(u), difference_kg: rows(l),
+        ...(few ? { the_bags: rows({ ...few, total: undefined }) } : { hint: 'For the bags themselves, call send_table with source "bags", rows: true and the same filters.' }) });
+    }
+  }));
+  tools.push(betaTool({
+    name: 'send_table',
+    description: 'Send a table or a full list into this chat as text, straight from the data: every row, however many, never retyped by you. Use it WHENEVER the person wants a list of rows or more than about ten lines of figures in the chat (all bags with their consumption, every row of a form, a day-by-day table). Too long for a chat (over ' + TABLE_MAX_LINES + ' lines), it goes as a PDF instead. ' + DATA_HELP,
+    inputSchema: { type: 'object', properties: {
+      title: { type: 'string', description: 'A short heading for the list. No figures.' },
+      data: { type: 'object', description: 'What to read: see the tool description.' }
+    }, required: ['data'], additionalProperties: false },
+    run: async ({ title, data }) => {
+      if (!data || typeof data !== 'object') return json({ error: 'Give "data": { source, ... }.' });
+      const t = readTable(who, data as DataSpec);
+      const heading = String(title || '').trim().slice(0, 120);
+      const text = tableText(t, heading);
+      if (who.sendText && t.rows.length <= TABLE_MAX_LINES && text.length <= TABLE_MAX_CHARS) {
+        const sent = await sendList(who, text, (heading || 'table') + ' (' + t.scope + '): ' + t.rows.length + ' lines');
+        return sent as string;
+      }
+      if (!who.sendFile) return json({ lines: t.rows.length, sent_to_chat: false, note: 'Too long to send here.' });
+      const b = await buildCustom(who, { title: heading || 'List', orientation: t.columns.length > 6 ? 'landscape' : 'portrait', blocks: [{ type: 'table', data }] }, chatKey);
+      const err = await who.sendFile(b.file, b.filename, b.caption);
+      if (err) return json({ error: 'The list could not be sent: ' + err });
+      (who.sent = who.sent || []).push('a PDF of ' + t.rows.length + ' lines (' + t.scope + ')');
+      return json({ sent_as_pdf: b.filename, lines: t.rows.length, covers: t.scope, note: 'Too long for chat messages, so it is in the chat as a PDF. Say so in one line; do not retype any of it.' });
+    }
+  }));
   tools.push(betaTool({
     name: 'make_report',
     description: 'Make a custom report file (PDF, or Excel) and send it into this chat: any mix of tables, charts, big figures, headings, text and pictures, with the person\'s own title, column headers, colours, fonts and logo. YOU NEVER TYPE A NUMBER: each table, chart and figure carries "data" saying what to read, and the server reads it when the file is made. ' +
-      'data = { source, ...filters, group_by, split_by, ... }. ' +
-      'source "slabs": the plant\'s slabs with their Q.C. and dispatch; filters exactly as count_slabs (qc, grade, from_day, to_day, shift, qc_day, qc_from_day, qc_to_day, design, size, dispatch, dispatch_from_day, dispatch_to_day, reached, not_reached); group_by any of [' + Object.keys(SLAB_DIMS).join(', ') + ']; the value is the slab count. ' +
-      'source = a form name ("Resin", "Bag", "Dispatch" ...): filters exactly as query_form (filters[], from_day, to_day, shift, date_column); group_by columns or "@day", "@week", "@month", "@shift"; value = row count, or "measure" (a number column) with "stat" sum | avg | min | max. ' +
-      'split_by: one more dimension across the top (e.g. group_by ["design"], split_by "grade"). rows: true gives the matching rows themselves (columns: [...]). No group_by and no rows = one number (for kpis and values). ' +
-      'Days: YYYY-MM-DD, or relative so the report stays current when made again: today, yesterday, today-7, this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start. ' +
+      DATA_HELP + ' Relative days keep a report current when it is made again. ' +
       'Returns what each block covered. On an error, fix the spec and call again. To change a report already made, send the whole spec again with the change.',
     inputSchema: { type: 'object', properties: {
       saved: { type: 'string', description: 'Instead of a spec: the name of a report saved with my_reports, made again with fresh data.' },

@@ -103,6 +103,17 @@ function fileSender(token: string, chatId: number, replyTo?: number) {
   };
 }
 
+/**
+ * Telegram's "typing…" lasts five seconds. A question that takes a minute must
+ * not look like silence, so it is renewed until the answer is ready.
+ */
+async function whileTyping<T>(token: string, chatId: number, work: () => Promise<T>): Promise<T> {
+  const tick = () => { void tg(token, 'sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => undefined); };
+  tick();
+  const timer = setInterval(tick, 4500);
+  try { return await work(); } finally { clearInterval(timer); }
+}
+
 /* One question at a time per chat, in the order asked. */
 const lanes = new Map<number, Promise<void>>();
 function inLane(chatId: number, job: () => Promise<void>): void {
@@ -155,9 +166,8 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     }
     if (!text) return;
     inLane(msg.chat.id, async () => {
-      void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
-      const a = await ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false, super: isSuper(linked.username),
-        sendFile: fileSender(token, msg.chat.id), sendText: (t) => reply(token, msg.chat.id, t) }, 'tg:' + msg.chat.id, 'Telegram', text);
+      const a = await whileTyping(token, msg.chat.id, () => ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false, super: isSuper(linked.username),
+        sendFile: fileSender(token, msg.chat.id), sendText: (t) => reply(token, msg.chat.id, t) }, 'tg:' + msg.chat.id, 'Telegram', text));
       if (a) await reply(token, msg.chat.id, a);
     });
     return;
@@ -188,11 +198,10 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
   }
   if (!q) return;
   inLane(msg.chat.id, async () => {
-    void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
     /* One conversation per person per group, so two people's threads don't mix. */
-    const a = await ask({ username: from.username, display: from.display || from.username, role: from.role, group: true, super: isSuper(from.username),
+    const a = await whileTyping(token, msg.chat.id, () => ask({ username: from.username, display: from.display || from.username, role: from.role, group: true, super: isSuper(from.username),
       sendFile: fileSender(token, msg.chat.id, msg.message_id), sendText: (t) => reply(token, msg.chat.id, t, msg.message_id) },
-      'tg:' + msg.chat.id + ':' + msg.from.id, 'Telegram', q);
+      'tg:' + msg.chat.id + ':' + msg.from.id, 'Telegram', q));
     if (a) await reply(token, msg.chat.id, a, msg.message_id);
   });
 }
