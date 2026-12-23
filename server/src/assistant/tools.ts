@@ -140,7 +140,7 @@ function pendingText(p: ReturnType<typeof pending>): string {
  * "pending" with no days given means what pending_qc counts: earlier
  * production days with no Q.C. Final entry (today's are still being made).
  */
-interface SlabFilter { qc?: string; grade?: string; from_day?: string; to_day?: string; qc_day?: string; design?: string; size?: string }
+interface SlabFilter { qc?: string; grade?: string; from_day?: string; to_day?: string; qc_day?: string; design?: string; size?: string; dispatch?: string }
 function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
   const today = currentShiftDay();
   const from = f.from_day ? dayOf(f.from_day) : '', to = f.to_day ? dayOf(f.to_day) : '';
@@ -148,6 +148,7 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
   const qc = String(f.qc || (f.grade || qcDay ? 'done' : 'any')).toLowerCase();
   const grade = String(f.grade || '').toUpperCase();
   const design = String(f.design || '').trim().toLowerCase(), size = String(f.size || '').replace(/\s+/g, '').toLowerCase();
+  const dispatch = String(f.dispatch || 'any').toLowerCase();
   const slabs = readSlabs().filter((s) => {
     if (from && s.day < from) return false;
     if (to && s.day > to) return false;
@@ -160,13 +161,16 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
     }
     if (design && !(s.design.toLowerCase().includes(design) || s.designName.toLowerCase().includes(design))) return false;
     if (size && !s.size.replace(/\s+/g, '').toLowerCase().includes(size)) return false;
+    if (dispatch === 'done' && !s.dispatch) return false;
+    if (dispatch === 'pending' && s.dispatch) return false;
     return true;
   });
   const said = [
     qc === 'pending' ? 'Q.C. pending' : qc === 'done' ? 'Q.C. done' : '',
     grade ? 'grade ' + grade : '', qcDay ? 'Q.C. on ' + dayLabel(qcDay) : '',
     from && to ? (from === to ? 'produced ' + dayLabel(from) : 'produced ' + dayLabel(from) + ' to ' + dayLabel(to)) : from ? 'produced from ' + dayLabel(from) : to ? 'produced up to ' + dayLabel(to) : '',
-    design ? 'design "' + f.design + '"' : '', size ? 'size "' + f.size + '"' : ''
+    design ? 'design "' + f.design + '"' : '', size ? 'size "' + f.size + '"' : '',
+    dispatch === 'done' ? 'dispatched' : dispatch === 'pending' ? 'not dispatched yet' : ''
   ].filter(Boolean).join(', ') || 'All slabs';
   return { slabs, said };
 }
@@ -186,7 +190,33 @@ function slabsText(f: SlabFilter): { text: string; count: number; said: string }
   });
   return { text: said + ' - ' + slabs.length + ' slabs\n\n' + blocks.join('\n\n') + '\n\nTotal: ' + slabs.length + ' slabs', count: slabs.length, said };
 }
-const MAX_IN_CHAT = 3000;                 // more than this goes as a PDF
+const MAX_IN_CHAT = 300;                  // more than this goes as a PDF, never as a wall of messages
+
+/** How many, for any filter: the totals people actually ask about, no slab numbers. */
+function countSlabs(f: SlabFilter) {
+  const { slabs, said } = pickSlabs(f);
+  const qc = { done: 0, pending: 0, A: 0, B: 0, C: 0, other: 0 };
+  let dispatched = 0;
+  for (const s of slabs) {
+    if (s.qc) { qc.done++; if (s.qc.abc) qc[s.qc.abc]++; else qc.other++; } else qc.pending++;
+    if (s.dispatch) dispatched++;
+  }
+  const byDesign = new Map<string, { slabs: number; dispatched: number; qc_pending: number }>();
+  for (const s of slabs) {
+    const k = s.designName + ' | ' + s.size, e = byDesign.get(k) || { slabs: 0, dispatched: 0, qc_pending: 0 };
+    e.slabs++; if (s.dispatch) e.dispatched++; if (!s.qc) e.qc_pending++;
+    byDesign.set(k, e);
+  }
+  const days = new Map<string, number>();
+  for (const s of slabs) days.set(s.day, (days.get(s.day) || 0) + 1);
+  return {
+    filter: said, slabs: slabs.length, qc, dispatched, not_dispatched: slabs.length - dispatched,
+    by_design_and_size: [...byDesign.entries()].sort((a, b) => b[1].slabs - a[1].slabs).slice(0, 40).map(([k, v]) => ({ design_and_size: k, ...v })),
+    production_days: days.size,
+    ...(days.size <= 62 ? { by_production_day: [...days.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, n]) => ({ day, slabs: n })) } : {}),
+    note: 'Counts only. Do not list slab numbers unless the person asks for the numbers.'
+  };
+}
 
 function listSlabs(f: SlabFilter) {
   const { slabs, said } = pickSlabs(f);
@@ -262,7 +292,8 @@ const FILTER_PROPS = {
   to_day: { type: 'string', description: 'Last production day. Same as from_day for a single day.' },
   qc_day: { type: 'string', description: 'Only slabs that had Q.C. Final on this day.' },
   design: { type: 'string', description: 'Part of a design code or name, e.g. "LQ-273" or "carrara".' },
-  size: { type: 'string', description: 'Part of a size, e.g. "3600*2080*36".' }
+  size: { type: 'string', description: 'Part of a size, e.g. "3600*2080*36".' },
+  dispatch: { type: 'string', enum: ['done', 'pending', 'any'], description: 'done = written in the Dispatch Form (gone out in a container); pending = not yet. Default any.' }
 } as const;
 
 /** The tools this person may use in this chat. */
@@ -296,13 +327,20 @@ export function toolsFor(who: Asker): Tool[] {
       }
     }),
     betaTool({
+      name: 'count_slabs',
+      description: 'HOW MANY slabs, for any filter: design (part of the code or name, as specific as the person said, e.g. "thassos white"), size, production day or range, Q.C. pending or done, grade, Q.C. day, dispatched or not. Returns totals with the Q.C. and grade split, dispatched / not dispatched, and a breakdown by design and size. Use this for every "kitne / how many / total" question, including over date ranges.',
+      inputSchema: { type: 'object', properties: FILTER_PROPS, additionalProperties: false },
+      run: async (f) => json(countSlabs(f))
+    }),
+    betaTool({
       name: 'list_slabs',
-      description: 'The slab NUMBERS themselves, grouped by production day and then by design and size, for any filter: Q.C. pending or done, grade, production day or range, Q.C. day, design, size. Use when someone wants the actual slab numbers, not just how many. Long lists are fine in chat: they are split into several messages.',
+      description: 'The slab NUMBERS themselves. ONLY when the person explicitly asks for slab numbers or a list of slabs ("slab numbers bhejo", "list do"); never for "how many" questions, which are count_slabs. Same filters as count_slabs. Up to 300 numbers are sent into the chat; more than that, offer a PDF.',
       inputSchema: { type: 'object', properties: FILTER_PROPS, additionalProperties: false },
       run: async (f) => {
         if (who.sendText) {
           const t = slabsText(f);
-          if (t.count > MAX_IN_CHAT) return json({ count: t.count, filter: t.said, note: 'Too many for chat: send them as a PDF with send_pdf (what = slab_list) and the same filters.' });
+          if (t.count > MAX_IN_CHAT) return json({ count: t.count, filter: t.said, sent_to_chat: false,
+            note: 'Too many to send in chat (' + t.count + '). Tell the count and ask whether they want the numbers as a PDF (send_pdf, what = slab_list, same filters). Do not list numbers.' });
           return (await sendList(who, t.text, 'slab numbers (' + t.said + '): ' + t.count + ' slabs')) as string;
         }
         return json(listSlabs(f));

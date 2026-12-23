@@ -22,6 +22,8 @@ export type Shift = 'Day' | 'Night';
 export type Grade = 'A' | 'B' | 'C';
 
 export interface QcRow { ts: Date; day: string; shift: Shift; grade: string; abc: Grade | null }
+/** A Dispatch Form row: one per slab, written when its container goes out. */
+export interface DispatchRow { ts: Date | null; day: string; container: string; grade: string }
 export interface Slab {
   slab: string;
   ts: Date;                 // batching time
@@ -31,6 +33,7 @@ export interface Slab {
   designName: string;
   size: string;
   qc: QcRow | null;
+  dispatch: DispatchRow | null;
 }
 
 const norm = (h: unknown) => String(h == null ? '' : h).replace(/\s+/g, ' ').trim();
@@ -123,6 +126,21 @@ export function readSlabs(): Slab[] {
     }
   }
 
+  /* Dispatch: the Dispatch Form tab, a row per slab (FORMS_DISPATCH in the forms logic). */
+  const dispatched = new Map<string, DispatchRow>();
+  const dt = tabBy(/^dispatch form$/i);
+  if (dt) {
+    const dSlab = col(dt, /^slab\s*(number|no\.?)$/i), dTs = col(dt, /^time\s*stamp$/i);
+    const dCont = col(dt, /^container/i), dGrade = col(dt, /^dispatched\s*grade$/i) || col(dt, /^grade$/i);
+    if (dSlab) for (let r = 2; r <= dt.rows.length; r++) {
+      const slab = String(dt.get(r, dSlab) || '').trim().toUpperCase();
+      if (!slab) continue;
+      const ts = dTs ? toDate(dt.get(r, dTs)) : null;
+      dispatched.set(slab, { ts, day: ts ? shiftOf(ts).day : '', container: String(dCont ? dt.get(r, dCont) || '' : '').trim(),
+        grade: String(dGrade ? dt.get(r, dGrade) || '' : '').trim() });
+    }
+  }
+
   /* A slab batched twice keeps its later row: a re-entry is a correction. */
   const by = new Map<string, Slab>();
   for (let r = 2; r <= bt.rows.length; r++) {
@@ -134,7 +152,8 @@ export function readSlabs(): Slab[] {
     by.set(slab.toUpperCase(), {
       slab, ts, ...shiftOf(ts), design, designName: designName(design),
       size: String(bt.get(r, bSize) || '').trim(),
-      qc: qc.get(slab.toUpperCase()) || null
+      qc: qc.get(slab.toUpperCase()) || null,
+      dispatch: dispatched.get(slab.toUpperCase()) || null
     });
   }
   out.push(...by.values());
