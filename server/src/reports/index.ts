@@ -19,6 +19,9 @@
 import { rt, wb, commit } from '../app.js';
 import { buildReport, qcProgress, type Built, type ReportKind } from './build.js';
 import { reportsToken, explainTelegram, TELEGRAM_API } from './bot.js';
+import { isPausedToken } from './pause.js';
+
+const PAUSED = 'not sent: Telegram notifications are paused (admin panel, Telegram & Reports)';
 import { readSlabs, currentShiftDay, addDays, isoDay } from './data.js';
 
 export const KINDS: ReportKind[] = ['polishing', 'production', 'pending', 'costing'];
@@ -112,6 +115,7 @@ export async function deliver(kind: ReportKind, day: string, by?: string): Promi
   const problems: string[] = [];
   try {
     if (!cfg.to.length) throw new Error('nobody is chosen to receive it');
+    if (isPausedToken(reportsToken())) throw new Error(PAUSED);
     const built = buildReport(kind, day);
     for (const u of cfg.to) {
       const p = all.find((x) => x.username.toLowerCase() === u.toLowerCase());
@@ -154,6 +158,8 @@ async function attempt(kind: ReportKind, day: string, done: () => void): Promise
     putState(s);
   });
   const e = await deliver(kind, day);
+  /* Paused: this one is lost, as the resume message tells everyone. Not retried. */
+  if (e.note === PAUSED) { await commit(() => { done(); }); return e; }
   if (e.ok || n >= MAX_TRIES) {
     await commit(() => { done(); });
     if (!e.ok) e.note = (e.note ? e.note + '; ' : '') + 'gave up after ' + MAX_TRIES + ' tries';

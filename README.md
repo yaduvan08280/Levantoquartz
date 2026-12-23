@@ -350,6 +350,20 @@ and × takes someone off. Only people who have connected Telegram can be added.
 on/off, the chatbot's settings, and bot tokens and the DeepSeek key once a whole one is
 pasted. The top right says *Saving…*, *All changes saved* or *Not saved* (with why).
 
+**Pausing for maintenance.** The *Maintenance* card pauses every bot at once; each bot's
+card also has its own **Pause notifications / Resume notifications**. Pausing first sends
+everyone that bot writes to a last message ("notifications are paused, as the app is in
+maintenance"), then nothing goes out from it: grade alerts, reports, Marketing's and the
+Tracker's alerts are dropped, not queued (a scheduled report falls in that time is logged
+as not sent and not retried). The help chatbot, paused, answers that it is in maintenance.
+Resuming sends "notifications are now live; some notifications were lost while they were
+paused, so please check the app once" and says how many were held back. Reading goes on
+while paused (people can still connect). The pause survives a restart
+(server/src/reports/pause.ts; the apps' own sends are stopped in gas/services.ts).
+
+The grade reporting bot now has **Remove** too: alerts stop, and people connect through
+the reports bot instead.
+
 **People connected to Telegram** lists everyone connected in any app, with the apps.
 **Disconnect** clears their connection in all of those apps (logged in the change log);
 connect-once does not put it back, and they can connect again themselves.

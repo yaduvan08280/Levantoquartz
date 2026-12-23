@@ -24,7 +24,8 @@ import { buildReport, type ReportKind } from '../reports/build.js';
 import { currentShiftDay, addDays } from '../reports/data.js';
 import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
 import { telegramPeople, disconnectPerson } from '../reports/connect.js';
-import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, startAlertChecking, resetGradeBot, appBotStatus, setAppBot, clearAppBot, type AppBot } from '../reports/bot.js';
+import { pauseStatus, setPaused, forgetPause } from '../reports/pause.js';
+import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, clearGradeBot, startAlertChecking, resetGradeBot, BOT_IDS, type BotId, appBotStatus, setAppBot, clearAppBot, type AppBot } from '../reports/bot.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -777,6 +778,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       people: people().filter((p) => p.active && !hidden.has(p.username.toLowerCase()))
         .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId })),
       connected: telegramPeople().filter((p) => !hidden.has(p.username.toLowerCase())),
+      pause: pauseStatus(),
       log: st.log.map((e) => ({ ...e, by: e.by && hidden.has(e.by.toLowerCase()) ? '' : e.by })),
       productionDays: productionDays()
     };
@@ -834,6 +836,24 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return reportsPage(me);
   });
 
+  /* Pause or resume one bot's notifications, or all of them (maintenance). */
+  app.post('/api/admin/telegram/pause', async (req) => {
+    const me = await requireSuper(req);
+    const b = (req.body || {}) as any;
+    const bot = String(b.bot || '');
+    if (bot !== 'all' && !BOT_IDS.includes(bot as BotId)) throw new HttpError(400, 'There is no bot called "' + bot + '".');
+    let done;
+    try { done = await setPaused(bot as BotId | 'all', b.paused !== false, me.username); } catch (e: any) { throw new HttpError(400, e.message); }
+    if (done.length) await audit(me.username, b.paused !== false ? 'telegram.pause' : 'telegram.resume', { detail: { bots: done.map((d) => d.bot), told: done.reduce((n, d) => n + d.sent, 0) } });
+    return { ...reportsPage(me), changed: done };
+  });
+  app.delete('/api/admin/telegram/grade-bot', async (req) => {
+    const me = await requireSuper(req);
+    await clearGradeBot(); await forgetPause('grade');
+    await audit(me.username, 'telegram.gradebot', { detail: { removed: true } });
+    return reportsPage(me);
+  });
+
   /* Disconnect someone's Telegram, in every app their row covers. */
   app.post('/api/admin/telegram/disconnect', async (req) => {
     const me = await requireSuper(req);
@@ -860,14 +880,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.delete('/api/admin/telegram/app-bot/:app', async (req) => {
     const me = await requireSuper(req);
     const id = appBotId((req.params as any).app);
-    await clearAppBot(id);
+    await clearAppBot(id); await forgetPause(id);
     await audit(me.username, 'telegram.appbot', { detail: { app: id, removed: true } });
     return reportsPage(me);
   });
 
   app.delete('/api/admin/reports/bot', async (req) => {
     const me = await requireSuper(req);
-    await clearReportsBot();
+    await clearReportsBot(); await forgetPause('reports');
     await audit(me.username, 'reports.bot', { detail: { set: false } });
     return reportsPage(me);
   });

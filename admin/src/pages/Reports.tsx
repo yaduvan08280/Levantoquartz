@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../api';
 
 type Kind = 'polishing' | 'production' | 'pending' | 'costing';
+type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker';
+const BOT_NAME: Record<BotId, string> = { grade: 'grade reporting bot', reports: 'reports bot', chat: 'help chatbot', marketing: 'Domestic Marketing bot', tracker: 'Container Tracker bot' };
 type Cfg = Record<Kind, { on: boolean; to: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
 interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; baseUrl: string; hourly: number; botSet: boolean; botUsername: string; models: string[] }
@@ -15,6 +17,7 @@ interface Page {
   assistant: Ai; assistantLog: AiLog[];
   people: { username: string; display: string; linked: boolean }[];
   connected: { id: string; username: string; name: string; apps: string[] }[];
+  pause: Record<BotId, { set: boolean; paused: { at: string; by: string } | null; reach: number }>;
   log: LogEntry[];
   productionDays: { day: string; total: number; done: number; sent: string }[];
 }
@@ -161,6 +164,43 @@ export function Reports() {
     try { take(await call()); setMsg({ kind: 'ok', text: done }); }
     catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
+  /* Pausing: a last message to everyone the bot writes to, then nothing until resumed. */
+  const pauseBot = async (bot: BotId | 'all', paused: boolean) => {
+    const ids = (bot === 'all' ? (Object.keys(page.pause) as BotId[]) : [bot]).filter((id) => page.pause[id].set && !!page.pause[id].paused !== paused);
+    if (!ids.length) return;
+    const reach = ids.reduce((n, id) => n + page.pause[id].reach, 0);
+    const what = bot === 'all' ? 'all bots' : 'the ' + BOT_NAME[bot];
+    const text = paused
+      ? 'Pause notifications from ' + what + '?\n\nFirst ' + reach + ' message' + (reach === 1 ? '' : 's') + ' go out: "Notifications are paused, as the app is in maintenance." ' +
+        'Then nothing is sent until you resume: whatever would have been sent meanwhile is lost.' + (ids.includes('chat') ? ' The help chatbot answers that it is in maintenance.' : '')
+      : 'Resume notifications from ' + what + '?\n\n' + reach + ' message' + (reach === 1 ? '' : 's') + ' go out: "Notifications are now live. Some notifications were lost while they were paused, so please check the app once."';
+    if (!confirm(text)) return;
+    setBusy('pause-' + bot); setMsg(null);
+    try {
+      const r = await api('/telegram/pause', { method: 'POST', json: { bot, paused } });
+      take(r);
+      const parts = (r.changed as { bot: BotId; label: string; sent: number; failed: number; lost?: number }[]).map((c) => c.bot === 'chat'
+        ? c.label + (paused ? ': answers that it is in maintenance' : ': answering again')
+        : c.label + ': told ' + c.sent + (c.failed ? ' (' + c.failed + ' could not be reached)' : '') + (c.lost ? ', ' + c.lost + ' notification' + (c.lost === 1 ? '' : 's') + ' were not sent while paused' : ''));
+      setMsg({ kind: 'ok', text: (paused ? 'Paused. ' : 'Live again. ') + parts.join('; ') + '.' });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
+  const pauseRow = (id: BotId) => {
+    const st = page.pause[id];
+    if (!st || !st.set) return null;
+    return (
+      <div className="toolbar" style={{ marginTop: 12 }}>
+        {st.paused
+          ? <span className="pill warn" style={{ textTransform: 'none' }}>Paused since {fmtAt(st.paused.at)}{st.paused.by ? ' by ' + st.paused.by : ''}</span>
+          : <span className="pill" style={{ textTransform: 'none' }}>Notifications live</span>}
+        <button className="btn" disabled={!!busy} onClick={() => pauseBot(id, !st.paused)}>
+          {busy === 'pause-' + id ? (st.paused ? 'Resuming…' : 'Pausing…') : st.paused ? 'Resume notifications' : 'Pause notifications'}</button>
+        {id !== 'chat' && <span className="muted">{st.reach} {st.reach === 1 ? 'person gets' : 'people get'} the {st.paused ? 'resume' : 'pause'} message.</span>}
+      </div>
+    );
+  };
+  const anyPaused = (Object.keys(page.pause) as BotId[]).some((id) => page.pause[id].set && page.pause[id].paused);
+  const anyLive = (Object.keys(page.pause) as BotId[]).some((id) => page.pause[id].set && !page.pause[id].paused);
   const tokenHint = (v: string) => v.trim() && !TOKEN.test(v.trim())
     ? <p className="muted" style={{ marginTop: 6 }}>Paste the whole token, as @BotFather sends it: it saves itself once complete.</p> : null;
   const sendNow = async (k: Kind) => {
@@ -183,6 +223,20 @@ export function Reports() {
       {!page.botReady && <div className="alert err">No Telegram bot is set up, so nothing can be sent. Add the reports bot below.</div>}
 
       <section className="card pad">
+        <h2>Maintenance</h2>
+        <p className="muted">
+          Pause every bot at once before working on the app. Each sends a last message, "notifications are paused, as the app is in maintenance", and then
+          nothing until you resume; on resume each says notifications are live again and that some were lost, so people check the app once.
+          Each bot below can also be paused on its own.
+        </p>
+        <div className="toolbar">
+          {anyPaused && <span className="pill warn" style={{ textTransform: 'none' }}>{(Object.keys(page.pause) as BotId[]).filter((id) => page.pause[id].paused).map((id) => BOT_NAME[id]).join(', ')} paused</span>}
+          <button className="btn primary" disabled={!!busy || !anyLive} onClick={() => pauseBot('all', true)}>{busy === 'pause-all' ? 'Working…' : 'Pause all notifications'}</button>
+          <button className="btn" disabled={!!busy || !anyPaused} onClick={() => pauseBot('all', false)}>Resume all</button>
+        </div>
+      </section>
+
+      <section className="card pad">
         <h2>Grade reporting bot</h2>
         <p className="muted">
           Tells supervisors and admins when Q.C. Final grades a slab {page.gradeBot.grades || 'B or C'}, with a link to the Grade Reporting form; and
@@ -194,8 +248,13 @@ export function Reports() {
         <div className="toolbar">
           <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={gradeTok} onChange={(e) => setGradeTok(e.target.value)}
             placeholder={page.gradeBot.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
+          {page.gradeBot.set && <button className="btn" disabled={!!busy} onClick={() => {
+            if (!confirm('Remove the grade reporting bot?\n\nB / C grade alerts stop being sent, and people connect through the reports bot instead. You can add a bot again at any time.')) return;
+            action('grade-remove', () => api('/telegram/grade-bot', { method: 'DELETE' }), 'Grade reporting bot removed: grade alerts are not sent until a bot is set again.');
+          }}>Remove</button>}
         </div>
         {tokenHint(gradeTok)}
+        {pauseRow('grade')}
         {page.gradeBot.set && <>
           <div className="sublabel" style={{ marginTop: 14 }}>Alert checking</div>
           {page.gradeBot.scanning
@@ -232,6 +291,7 @@ export function Reports() {
           {page.reportsBot.set && <button className="btn" disabled={!!busy} onClick={() => action('bot', () => api('/reports/bot', { method: 'DELETE' }), 'Reports bot removed: reports use the grade reporting bot again.')}>Remove</button>}
         </div>
         {tokenHint(botTok)}
+        {pauseRow('reports')}
       </section>
       {page.appBots.map((b) => (
         <section key={b.app} className="card pad">
@@ -250,6 +310,7 @@ export function Reports() {
             {b.set && <button className="btn" disabled={!!busy} onClick={() => action('app-' + b.app, () => api('/telegram/app-bot/' + b.app, { method: 'DELETE' }), b.label + ' bot removed: its messages stop until a new one is set.')}>Remove</button>}
           </div>
           {tokenHint(appTok[b.app] || '')}
+          {pauseRow(b.app)}
         </section>
       ))}
 
@@ -278,6 +339,7 @@ export function Reports() {
         <div className="toolbar" style={{ marginTop: 10 }}>
           {ai.on && (!page.assistant.botSet || !page.assistant.keySet) && <span className="muted">It starts once both the bot token and the DeepSeek key are saved.</span>}
         </div>
+        {pauseRow('chat')}
         <div className="sublabel" style={{ marginTop: 14 }}>Recent questions</div>
         {!page.assistantLog.length ? <p className="muted">None yet.</p> : (
           <table className="tbl"><thead><tr><th>When</th><th>Who</th><th>Question</th><th className="num">Tokens in / out</th><th>Problem</th></tr></thead>

@@ -16,6 +16,7 @@
  * may not write first to someone who has never opened it).
  */
 import { rt, wb, run, commit, apps } from '../app.js';
+import { isPausedToken } from './pause.js';
 
 const SCOPE = 'reports';
 /* Overridable for tests only, so a test run never messages real people. */
@@ -111,6 +112,14 @@ export async function setGradeBot(token: string): Promise<void> {
   try { await run('fTgEnsurePolling_', []); } catch { /* the minute poll is set up on its next use */ }
 }
 
+/** Take the grade reporting bot away: alerts stop, and connecting falls back to the reports bot. */
+export async function clearGradeBot(): Promise<void> {
+  await commit(() => {
+    const p = props();
+    for (const k of [TOKEN_PROP, BOT_PROP, HOOK_PROP, 'SLABWORKS_TG_OFFSET']) p.deleteProperty(k);
+  });
+}
+
 /** Create the alert tabs if missing and start the five-minute watch on Q.C. Final. */
 export async function startAlertChecking(): Promise<void> {
   try { await run('createAlertSheets', []); } catch { /* tabs exist */ }
@@ -155,7 +164,7 @@ export function installLinkHooks(): void {
   /* The forms logic is synchronous: the message is sent a moment later. */
   g.levLinkSend_ = (chatId: unknown, text: unknown): boolean => {
     const b = linkBot();
-    if (!b || !chatId) return false;
+    if (!b || !chatId || isPausedToken(b.token)) return false;
     void fetch(TELEGRAM_API + '/bot' + b.token + '/sendMessage', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: String(chatId), text: String(text || ''), disable_web_page_preview: true }), signal: AbortSignal.timeout(15000)
@@ -249,4 +258,15 @@ export async function clearAppBot(id: AppBot): Promise<void> {
     if (id === 'marketing') a.evalIn("(function () { var P = PropertiesService.getScriptProperties(); P.deleteProperty('TG_TOKEN'); P.deleteProperty('TG_BOT'); P.deleteProperty('TG_OFFSET'); })()");
     else a.evalIn("(function () { var P = PropertiesService.getScriptProperties(); P.deleteProperty('TG_TOKEN'); P.deleteProperty('TG_OFFSET'); var c = (loadCfg_() || {}).settings || {}; c.botUsername = ''; setCfg_('settings', c); try { bumpVersion_(); } catch (e) {} })()");
   });
+}
+
+/* ------------------------------------------------------- by bot id -- */
+export type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker';
+export const BOT_IDS: BotId[] = ['grade', 'reports', 'chat', 'marketing', 'tracker'];
+/** A bot's own token, '' when it is not set (the reports bot does not fall back here). */
+export function tokenOf(id: BotId): string {
+  if (id === 'grade') return formsToken();
+  if (id === 'reports') return saved().token;
+  if (id === 'chat') return chatbotToken();
+  return appToken(id);
 }

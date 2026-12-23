@@ -274,9 +274,23 @@ function safeHost(url: string): string {
   try { return new URL(url).host; } catch { return 'the server'; }
 }
 
+/*
+ * Paused bots (reports/pause.ts): what the apps try to send through them is
+ * dropped here and answered as if Telegram took it, so no app retries or
+ * reports an error. Reading (getUpdates, getMe, getChat) goes on as usual.
+ */
+let telegramGate: ((token: string, method: string) => boolean) | null = null;
+export function setTelegramGate(g: typeof telegramGate): void { telegramGate = g; }
+const TG_CALL = /^https:\/\/api\.telegram\.org\/bot([^/?]+)\/(\w+)/;
+
 export const UrlFetchApp = {
   fetch(url: string, opts?: any) {
     const o = opts || {};
+    const tg = telegramGate && TG_CALL.exec(url);
+    if (tg && telegramGate!(decodeURIComponent(tg[1]), tg[2])) {
+      const text = JSON.stringify({ ok: true, result: { message_id: 0 } });
+      return { getResponseCode: () => 200, getContentText: () => text, getAllHeaders: () => ({}), getHeaders: () => ({}) };
+    }
     /* Tests point every app's Telegram calls at a stand-in (as reports/bot.ts does). */
     if (process.env.TELEGRAM_API && url.startsWith('https://api.telegram.org/')) url = process.env.TELEGRAM_API.replace(/\/+$/, '') + url.slice(24);
     const r = fetchSync(url, o);

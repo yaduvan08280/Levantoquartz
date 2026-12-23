@@ -4,11 +4,13 @@ import { boot, wb } from './app.js';
 import { buildServer } from './server.js';
 import { startScheduler, stopScheduler } from './scheduler.js';
 import { installLinkHooks } from './reports/bot.js';
+import { installPauseGate } from './reports/pause.js';
 
 const t0 = Date.now();
 await migrate();
 await boot();
 installLinkHooks();                 // connecting works through the server's own bots too (reports/bot.ts)
+installPauseGate();                 // paused bots send nothing (reports/pause.ts)
 /* WhatsApp was tried and taken out again (Dec 2026). Its settings, a Meta
    access token among them, would otherwise sit in the database and in every
    full backup: remove whatever it left. */

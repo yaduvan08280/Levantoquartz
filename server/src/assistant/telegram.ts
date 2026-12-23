@@ -23,6 +23,7 @@
 import { rt, wb, run, commit } from '../app.js';
 import { TELEGRAM_API, ownReportsToken } from '../reports/bot.js';
 import { isSuper } from '../super.js';
+import { isPausedToken, CHAT_PAUSED_TEXT } from '../reports/pause.js';
 import { ask, aiReady, aiSettings, forget } from './index.js';
 
 type Kind = 'chat' | 'reports';
@@ -119,6 +120,7 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     const linked: any = text && !LINKING.test(text) ? rt.call('fUserByChatId_', [msg.chat.id]) : null;
     if (!linked || !linked.active) { await linkHere(k, token, msg.chat.id, text); return; }
     if (k === 'reports') { await reply(token, msg.chat.id, 'You are connected, ' + (linked.display || linked.username) + '. ' + HELLO.reports); return; }
+    if (isPausedToken(token)) { await reply(token, msg.chat.id, CHAT_PAUSED_TEXT); return; }
     if (/^\/(new|reset)\b/i.test(text)) { forget('tg:' + msg.chat.id); await reply(token, msg.chat.id, 'Starting fresh. ' + HELLO.chat); return; }
     inLane(msg.chat.id, async () => {
       void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
@@ -146,6 +148,7 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     return;
   }
   if (!q) return;
+  if (isPausedToken(token)) { await reply(token, msg.chat.id, CHAT_PAUSED_TEXT, msg.message_id); return; }
   inLane(msg.chat.id, async () => {
     void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
     /* One conversation per person per group, so two people's threads don't mix. */

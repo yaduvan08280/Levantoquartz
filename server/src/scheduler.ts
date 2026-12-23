@@ -8,6 +8,7 @@ import { listTriggers } from './gas/services.js';
 import { reportsTick } from './reports/index.js';
 import { tgEnsure } from './assistant/telegram.js';
 import { connectTick } from './reports/connect.js';
+import { refreshPaused } from './reports/pause.js';
 
 const lastRun = new Map<string, number>();
 let timer: NodeJS.Timeout | null = null;
@@ -43,6 +44,7 @@ async function tick(log: { warn: (o: any, m: string) => void }): Promise<void> {
   /* Telegram reports keep their own guard: a slow send must not hold up the
      jobs above, and the jobs above must not hold up an 08:30 report. */
   void reportsTick(log);
+  refreshPaused();                // a token changed while paused stays paused (reports/pause.ts)
   tgEnsure(log);
   void connectTick(log);          // connect once for all apps (reports/connect.ts)
 }
