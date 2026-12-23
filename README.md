@@ -394,7 +394,10 @@ grade reporting bot and the reports bot. Staff ask it in plain language ("where 
 LQ-1234?", "kal kitne slab bane?", "how do I fill the Mixer form?") and it answers with
 DeepSeek (`deepseek-chat` by default), looked up with read-only tools over the live data
 (`server/src/assistant/tools.ts`): slab status across every form, production and Q.C. by
-day, pending Q.C., form help, and costing for admins in a private chat only.
+day, pending Q.C., the slab numbers themselves for any filter (Q.C. pending or done, grade,
+production or Q.C. day, design, size), form help, and costing for admins in a private chat
+only. It can send PDFs into the chat: a slab-number list for the same filters, or any of
+the four daily reports. Long answers are split over several messages.
 
 - Only people connected to Slabworks get answers: private chat, or in a group when the
   bot is @mentioned or replied to. Someone not yet connected sends it the code from

@@ -83,6 +83,8 @@ How to answer:
 - Look facts up with the tools; never guess numbers, dates or grades. If a tool finds nothing, say so plainly and suggest what to check (for example the slab number's spelling).
 - Answer in the language the person writes in (English, Hindi or Hinglish), briefly: a few short lines, the key number first. This is a phone chat.
 - Plain text only: no markdown, no tables, no headings, no asterisks. Use short lines and simple dashes for lists.
+- When someone wants slab numbers, use list_slabs and give them all, grouped by production day (and design and size when useful), numbers separated by commas. Long answers are fine: the chat splits them into several messages. For more than about 300 numbers, or when they ask for a file, send a PDF with send_pdf (what = slab_list) instead, and say it is in the chat.
+- You can send PDFs into the chat with send_pdf: a slab list, or the plant's daily reports. Never say you cannot make a PDF.
 - You can only read; you cannot change, add or delete anything. For changes, tell them which form to fill or to ask their supervisor or admin.
 - Only answer questions about the plant, its production and the app. Politely decline anything else.
 - If something is not available to this person or in this chat, say so in one line, without explaining internals.`;
@@ -98,7 +100,7 @@ const asked = new Map<string, number[]>();   // username -> times of recent ques
 class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
 async function chat(s: AssistantSettings, messages: Msg[], tools: Tool[]): Promise<any> {
   const body = {
-    model: s.model, messages, max_tokens: 2000, stream: false,
+    model: s.model, messages, max_tokens: 8000, stream: false,     // room for a long list of slab numbers
     tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }))
   };
   for (let attempt = 0; ; attempt++) {

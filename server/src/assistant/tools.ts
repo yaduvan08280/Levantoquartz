@@ -10,9 +10,14 @@
 import { rt, wb } from '../app.js';
 import { readSlabs, currentShiftDay, addDays, toDate, type Slab } from '../reports/data.js';
 import { costDays } from '../reports/costing.js';
+import { slabListPdf, buildReport, dayLabel, type ReportKind } from '../reports/build.js';
 import { formatDate } from '../store/values.js';
 
-export interface Asker { username: string; display: string; role: string; group: boolean }
+export interface Asker {
+  username: string; display: string; role: string; group: boolean;
+  /** Send a file into the chat the question came from. Resolves to '' or what went wrong. */
+  sendFile?: (pdf: Buffer, filename: string, caption: string) => Promise<string>;
+}
 
 const MAX_ROWS = 60;
 const when = (d: Date | null) => (d ? formatDate(d, 'dd MMM yyyy HH:mm') : null);
@@ -100,6 +105,63 @@ function pending() {
   return { waiting_for_qc: waiting.length, by_production_day: days.map((x) => ({ day: x.k, slabs: x.n })) };
 }
 
+/* -------------------------------------------------------- slab lists -- */
+/*
+ * One filter for both the list in chat and the PDF, so they always agree.
+ * "pending" with no days given means what pending_qc counts: earlier
+ * production days with no Q.C. Final entry (today's are still being made).
+ */
+interface SlabFilter { qc?: string; grade?: string; from_day?: string; to_day?: string; qc_day?: string; design?: string; size?: string }
+function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
+  const today = currentShiftDay();
+  const from = f.from_day ? dayOf(f.from_day) : '', to = f.to_day ? dayOf(f.to_day) : '';
+  const qcDay = f.qc_day ? dayOf(f.qc_day) : '';
+  const qc = String(f.qc || (f.grade || qcDay ? 'done' : 'any')).toLowerCase();
+  const grade = String(f.grade || '').toUpperCase();
+  const design = String(f.design || '').trim().toLowerCase(), size = String(f.size || '').replace(/\s+/g, '').toLowerCase();
+  const slabs = readSlabs().filter((s) => {
+    if (from && s.day < from) return false;
+    if (to && s.day > to) return false;
+    if (qc === 'pending' && (s.qc || (!from && !to && s.day >= today))) return false;
+    if (qc === 'done' && !s.qc) return false;
+    if (qcDay && (!s.qc || s.qc.day !== qcDay)) return false;
+    if (grade) {
+      if (!s.qc) return false;
+      if (grade === 'OTHER' ? !!s.qc.abc : s.qc.grade.toUpperCase() !== grade) return false;
+    }
+    if (design && !(s.design.toLowerCase().includes(design) || s.designName.toLowerCase().includes(design))) return false;
+    if (size && !s.size.replace(/\s+/g, '').toLowerCase().includes(size)) return false;
+    return true;
+  });
+  const said = [
+    qc === 'pending' ? 'Q.C. pending' : qc === 'done' ? 'Q.C. done' : '',
+    grade ? 'grade ' + grade : '', qcDay ? 'Q.C. on ' + dayLabel(qcDay) : '',
+    from && to ? (from === to ? 'produced ' + dayLabel(from) : 'produced ' + dayLabel(from) + ' to ' + dayLabel(to)) : from ? 'produced from ' + dayLabel(from) : to ? 'produced up to ' + dayLabel(to) : '',
+    design ? 'design "' + f.design + '"' : '', size ? 'size "' + f.size + '"' : ''
+  ].filter(Boolean).join(', ') || 'All slabs';
+  return { slabs, said };
+}
+const MAX_LISTED = 1500;
+function listSlabs(f: SlabFilter) {
+  const { slabs, said } = pickSlabs(f);
+  const byDay = new Map<string, Map<string, string[]>>();
+  let shown = 0;
+  for (const s of [...slabs].sort((a, b) => a.day.localeCompare(b.day) || a.slab.localeCompare(b.slab, undefined, { numeric: true }))) {
+    if (shown >= MAX_LISTED) break;
+    const d = byDay.get(s.day) || new Map<string, string[]>();
+    const k = s.designName + ' | ' + s.size;
+    d.set(k, [...(d.get(k) || []), s.slab]);
+    byDay.set(s.day, d);
+    shown++;
+  }
+  return {
+    filter: said, count: slabs.length,
+    ...(shown < slabs.length ? { note: 'Only the first ' + shown + ' are listed. Offer send_pdf for the full list.' } : {}),
+    by_production_day: [...byDay.entries()].map(([day, m]) => ({ day, slabs: [...m.values()].reduce((n, l) => n + l.length, 0),
+      groups: [...m.entries()].map(([design_and_size, list]) => ({ design_and_size, slabs: list })) }))
+  };
+}
+
 /* ----------------------------------------------------------- costing -- */
 function costing(dayIn: unknown) {
   const day = dayOf(dayIn);
@@ -147,6 +209,15 @@ function formHelp(name: unknown) {
 export interface Tool { name: string; description: string; inputSchema: Record<string, any>; run: (args: any) => Promise<string> }
 const betaTool = (t: Tool): Tool => t;
 const DAY_PROP = { day: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday". Default today.' } } as const;
+const FILTER_PROPS = {
+  qc: { type: 'string', enum: ['pending', 'done', 'any'], description: 'pending = no Q.C. Final entry yet; done = has one. Default any (done when a grade or qc_day is given).' },
+  grade: { type: 'string', enum: ['A', 'B', 'C', 'A#', 'B#', 'C#', 'Sample', 'E', 'other'], description: 'Final grade; "other" = anything but A, B, C.' },
+  from_day: { type: 'string', description: 'First production day, YYYY-MM-DD, "today" or "yesterday".' },
+  to_day: { type: 'string', description: 'Last production day. Same as from_day for a single day.' },
+  qc_day: { type: 'string', description: 'Only slabs that had Q.C. Final on this day.' },
+  design: { type: 'string', description: 'Part of a design code or name, e.g. "LQ-273" or "carrara".' },
+  size: { type: 'string', description: 'Part of a size, e.g. "3600*2080*36".' }
+} as const;
 
 /** The tools this person may use in this chat. */
 export function toolsFor(who: Asker): Tool[] {
@@ -174,6 +245,37 @@ export function toolsFor(who: Asker): Tool[] {
       description: 'Slabs produced on earlier days that still have no Q.C. Final entry, by production day.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       run: async () => json(pending())
+    }),
+    betaTool({
+      name: 'list_slabs',
+      description: 'The slab NUMBERS themselves, grouped by production day and then by design and size, for any filter: Q.C. pending or done, grade, production day or range, Q.C. day, design, size. Use when someone wants the actual slab numbers, not just how many. Long lists are fine in chat: they are split into several messages.',
+      inputSchema: { type: 'object', properties: FILTER_PROPS, additionalProperties: false },
+      run: async (f) => json(listSlabs(f))
+    }),
+    betaTool({
+      name: 'send_pdf',
+      description: 'Make a PDF and send it into this chat. what = "slab_list": the slab numbers for the same filters as list_slabs, date-wise by design and size. Or one of the reports for a day: "polishing" (Q.C. done that day), "production" (A/B/C/pending of a production day), "pending" (all pending Q.C., no day needed)' +
+        (who.role === 'admin' && !who.group ? ', "costing" (cost vs formula and extras of a production day)' : '') + '.',
+      inputSchema: { type: 'object', properties: {
+        what: { type: 'string', enum: ['slab_list', 'polishing', 'production', 'pending', ...(who.role === 'admin' && !who.group ? ['costing'] : [])] },
+        day: { type: 'string', description: 'For the reports: YYYY-MM-DD, "today" or "yesterday". Default yesterday.' },
+        ...FILTER_PROPS
+      }, required: ['what'], additionalProperties: false },
+      run: async (a) => {
+        if (!who.sendFile) return json({ error: 'Files cannot be sent in this chat.' });
+        let b;
+        if (a.what === 'slab_list') {
+          const { slabs, said } = pickSlabs(a);
+          b = slabListPdf(a.qc === 'pending' ? 'Pending Q.C. slab list' : 'Slab list', said, slabs);
+        } else {
+          const kind = String(a.what) as ReportKind;
+          if (!['polishing', 'production', 'pending', 'costing'].includes(kind)) return json({ error: 'Unknown report.' });
+          if (kind === 'costing' && !(who.role === 'admin' && !who.group)) return json({ error: 'Costing is for admins, in a private chat.' });
+          b = buildReport(kind, a.day ? dayOf(a.day) : addDays(currentShiftDay(), -1));
+        }
+        const err = await who.sendFile(b.pdf, b.filename, b.caption);
+        return json(err ? { error: 'The PDF could not be sent: ' + err } : { sent: b.filename, note: 'The PDF is in the chat now; just say so briefly.' });
+      }
     }),
     betaTool({
       name: 'form_help',

@@ -41,11 +41,39 @@ const offsetScope = (k: Kind) => (k === 'chat' ? 'assistant' : 'reports');
 const getOffset = (k: Kind) => parseInt(wb.kvGet(offsetScope(k), 'botOffset') || '0', 10) || 0;
 const putOffset = (k: Kind, n: number) => commit(() => wb.kvSet(offsetScope(k), 'botOffset', String(n)));
 
+/** Telegram takes 4096 characters a message: a longer answer goes as several, split between lines. */
 async function reply(token: string, chatId: number, text: string, replyTo?: number): Promise<void> {
-  for (let i = 0; i < text.length; i += 4000) {
-    await tg(token, 'sendMessage', { chat_id: chatId, text: text.slice(i, i + 4000), disable_web_page_preview: true,
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > 4000) {
+    let cut = rest.lastIndexOf('\n', 4000);
+    if (cut < 2000) cut = rest.lastIndexOf(', ', 4000) + 1;          // one huge line: break after a comma
+    if (cut < 1) cut = 4000;
+    parts.push(rest.slice(0, cut).trimEnd());
+    rest = rest.slice(cut).replace(/^\s+/, '');
+  }
+  if (rest) parts.push(rest);
+  for (let i = 0; i < parts.length; i++) {
+    await tg(token, 'sendMessage', { chat_id: chatId, text: parts[i], disable_web_page_preview: true,
       ...(replyTo && i === 0 ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) });
   }
+}
+
+/** A PDF into a chat, from this bot. '' when it went, otherwise Telegram's reason. */
+function fileSender(token: string, chatId: number, replyTo?: number) {
+  return async (pdf: Buffer, filename: string, caption: string): Promise<string> => {
+    const fd = new FormData();
+    fd.append('chat_id', String(chatId));
+    fd.append('caption', caption.slice(0, 1000));
+    if (replyTo) fd.append('reply_parameters', JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
+    fd.append('document', new Blob([new Uint8Array(pdf)], { type: 'application/pdf' }), filename);
+    try {
+      void tg(token, 'sendChatAction', { chat_id: chatId, action: 'upload_document' }).catch(() => undefined);
+      const res = await fetch(TELEGRAM_API + '/bot' + token + '/sendDocument', { method: 'POST', body: fd, signal: AbortSignal.timeout(60000) });
+      const j: any = await res.json().catch(() => null);
+      return j && j.ok ? '' : String((j && j.description) || 'HTTP ' + res.status);
+    } catch (e: any) { return String(e && e.message || e); }
+  };
 }
 
 /* One question at a time per chat, in the order asked. */
@@ -93,7 +121,8 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     if (/^\/(new|reset)\b/i.test(text)) { forget('tg:' + msg.chat.id); await reply(token, msg.chat.id, 'Starting fresh. ' + HELLO.chat); return; }
     inLane(msg.chat.id, async () => {
       void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
-      const a = await ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false }, 'tg:' + msg.chat.id, 'Telegram', text);
+      const a = await ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false,
+        sendFile: fileSender(token, msg.chat.id) }, 'tg:' + msg.chat.id, 'Telegram', text);
       if (a) await reply(token, msg.chat.id, a);
     });
     return;
@@ -119,7 +148,8 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
   inLane(msg.chat.id, async () => {
     void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
     /* One conversation per person per group, so two people's threads don't mix. */
-    const a = await ask({ username: from.username, display: from.display || from.username, role: from.role, group: true },
+    const a = await ask({ username: from.username, display: from.display || from.username, role: from.role, group: true,
+      sendFile: fileSender(token, msg.chat.id, msg.message_id) },
       'tg:' + msg.chat.id + ':' + msg.from.id, 'Telegram', q);
     if (a) await reply(token, msg.chat.id, a, msg.message_id);
   });

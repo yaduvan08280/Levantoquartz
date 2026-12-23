@@ -263,3 +263,30 @@ export function buildReport(kind: ReportKind, day: string): Built {
   if (kind === 'pending') return pendingReport();
   return costingReport(day);
 }
+
+/* ---------------------------------------------------------- slab list -- */
+/**
+ * A list of slab numbers as a PDF, for the help chatbot: one block per
+ * production day, then by design and size, the numbers themselves in the last
+ * column (wrapped). `title` and `filters` say what was asked for.
+ */
+export function slabListPdf(title: string, filters: string, slabs: Slab[]): Built {
+  const doc = newDoc(title, [filters, n0(slabs.length) + (slabs.length === 1 ? ' slab' : ' slabs') + '. Days are production days (when the slab was batched).']);
+  const byDay = [...groupBy(slabs, (s) => s.day).entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  if (!byDay.length) line(doc, 'No slabs match.');
+  const body: Row[] = [];
+  for (const [d, list] of byDay) {
+    const groups = [...groupBy(list, (s) => s.designName + '\u0000' + s.size).values()]
+      .map((g) => ({ designName: g[0].designName, size: g[0].size, slabs: g.map((s) => s.slab).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) }))
+      .sort(byDesign);
+    groups.forEach((g, i) => body.push([
+      i ? '' : { content: dayLabel(d) + '\n' + n0(list.length) + ' slabs', styles: { fontStyle: 'bold' } },
+      g.designName, g.size, n0(g.slabs.length), g.slabs.join(', ')
+    ]));
+  }
+  if (body.length) table(doc, ['Production date', 'Design name', 'Size', 'Slabs', 'Slab numbers'], body,
+    { right: [3], widths: { 0: 78, 1: 100, 2: 92, 3: 36 }, totals: ['Total', '', '', n0(slabs.length), ''] });
+  const stamp = new Date();
+  const day = stamp.getFullYear() + '-' + String(stamp.getMonth() + 1).padStart(2, '0') + '-' + String(stamp.getDate()).padStart(2, '0');
+  return { kind: 'pending', day, pdf: out(doc), filename: title.replace(/[^\w .-]+/g, '') + ' ' + day + '.pdf', caption: title + ' - ' + slabs.length + ' slabs' };
+}
