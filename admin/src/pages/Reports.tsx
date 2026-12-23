@@ -111,12 +111,13 @@ export function Reports() {
         : what === 'alerts' ? 'Q.C. Final is being watched now.' : 'Reset. The bot is checked every minute again.' });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
+  /* Send now goes to the people ticked on screen: unsaved ticks are saved first. */
   const sendNow = async (k: Kind) => {
     setBusy('send-' + k); setMsg(null);
     try {
+      if (dirty) take(await api('/reports', { method: 'PUT', json: { config: cfg } }));
       const r = await api('/reports/send', { method: 'POST', json: { kind: k, day: day[k] } });
       take(r.page);
-      setCfg(cfg);                 // keep any unsaved ticks
       setMsg({ kind: 'ok', text: TITLE[k] + ' sent to ' + r.sent.to.join(', ') + '.' + (r.sent.note ? ' Not to: ' + r.sent.note + '.' : '') });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
@@ -236,13 +237,24 @@ export function Reports() {
           <div className="toolbar" style={{ marginTop: 12 }}>
             {DAY_BASED[k] && <label>{k === 'polishing' ? 'Q.C. day ' : 'Production day '}<input type="date" value={day[k]} max={page.yesterday} onChange={(e) => setDay({ ...day, [k]: e.target.value })} /></label>}
             <button className="btn" disabled={!!busy} onClick={() => preview(k)}>{busy === 'pdf-' + k ? 'Making…' : 'Preview PDF'}</button>
-            <button className="btn" disabled={!!busy || !page.botReady || !page.config[k].to.length} onClick={() => sendNow(k)}
-              title={!page.config[k].to.length ? 'Choose people and save first' : ''}>{busy === 'send-' + k ? 'Sending…' : 'Send now'}</button>
+            <button className="btn" disabled={!!busy || !page.botReady || !cfg[k].to.length} onClick={() => sendNow(k)}>
+              {busy === 'send-' + k ? 'Sending…' : cfg[k].to.length && JSON.stringify(cfg[k]) !== JSON.stringify(page.config[k]) ? 'Save and send now' : 'Send now'}</button>
           </div>
+          {!page.botReady
+            ? <p className="muted">Send now needs a bot to send from: add the reports bot at the top of this page.</p>
+            : !cfg[k].to.length
+              ? <p className="muted">Tick at least one person to send it to (only people who have connected Telegram can be ticked).</p>
+              : JSON.stringify(cfg[k]) !== JSON.stringify(page.config[k])
+                ? <p className="muted">Changes to this report are not saved yet: use <b>Save changes</b> at the bottom, or <b>Save and send now</b>.</p>
+                : null}
         </section>
       ))}
 
-      <div className="toolbar"><button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button></div>
+      {/* Pinned to the bottom of the window while there is something to save, so it cannot be missed. */}
+      <div className="toolbar" style={dirty ? { position: 'sticky', bottom: 0, zIndex: 5, padding: '12px 0', background: 'linear-gradient(transparent, var(--bg, #f4f1e8) 30%)' } : undefined}>
+        <button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button>
+        {dirty && <span className="muted">You have unsaved changes to the reports.</span>}
+      </div>
 
       <section className="card pad">
         <h2>Production days and their Q.C.</h2>
