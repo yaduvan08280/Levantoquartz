@@ -337,11 +337,11 @@ apps' own sign-in screens are no longer shown.
 - On shared plant tablets, people should press Sign out when they hand the
   device over.
 
-## Reports and alerts on Telegram and WhatsApp
+## Telegram reports
 
-Admin panel → **Reports & alerts**. Four reports, each a PDF, sent to the people ticked
-for it on Telegram (the forms app's bot; only people who have connected it), on
-WhatsApp (only people with a number saved), or both.
+Admin panel → **Telegram reports**. Four reports, each a PDF sent by the forms app's
+Telegram bot to the people ticked for it. Only people who have connected Telegram
+(forms app: Menu → Notifications → Connect to Telegram) can be ticked.
 
 | Report | When | What |
 |---|---|---|
@@ -362,49 +362,22 @@ WhatsApp (only people with a number saved), or both.
   listed on the page. A report is marked as sent before it goes out, so a restart can
   never send it twice.
 
-### WhatsApp
+## The assistant (Claude) on Telegram
 
-Through Meta's WhatsApp Cloud API, from the business number. On the same page: the
-**Phone number ID** (WhatsApp Manager → Phone numbers), a System User's permanent
-**access token** (kept on the server, never shown again), each person's WhatsApp number,
-and who gets B / C grade alerts on WhatsApp. **Send test** sends Meta's `hello_world`.
-
-Everything the app starts on WhatsApp must be an approved template, category Utility,
-named as on the page (defaults below, language `en`):
-
-| Template | Header | Body | Button |
-|---|---|---|---|
-| `daily_report` | Document | `{{1}} for {{2}} is attached.` | – |
-| `grade_alert` | – | `Grade {{1}} – slab {{2}}. Q.C. Final has graded this slab {{1}}. Please inspect it and file a Grade Reporting form within {{3}} hours.` | Visit website, dynamic: `<PUBLIC_URL>/exec?app=forms&form=gradeReport&{{1}}` |
-| `grade_handled` | – | `{{1}} (grade {{2}}) has been reported by {{3}}. Nothing more needed.` | – |
-
-Grade alerts: the forms logic calls `levWhatsApp_` (server/src/reports/whatsapp.ts) when
-it raises or closes an alert, whatever state Telegram is in; the alert row's note says
-how many WhatsApp messages were queued. Each WhatsApp message is charged from the
-WhatsApp balance.
-
-## The assistant (Claude) on Telegram and WhatsApp
-
-Admin panel → **Reports & alerts → Assistant**. Staff ask in plain language ("where is
-slab LQ-1234?", "how many slabs yesterday?", "how do I fill the Mixer form?") and get
-an answer from Claude, looked up with read-only tools over the live data
+Admin panel → **Telegram reports → Assistant**. Staff ask the bot in plain language
+("where is slab LQ-1234?", "how many slabs yesterday?", "how do I fill the Mixer form?")
+and Claude answers, looked up with read-only tools over the live data
 (`server/src/assistant/tools.ts`): slab status across every form, production and Q.C.
 by day, pending Q.C., form help, and costing for admins in a private chat only.
 
-- **Who gets answers:** only people known to Slabworks: connected on Telegram, or with
-  their WhatsApp number saved on the same page. Anyone else is told how to get added.
-- **Telegram:** private chat, or in a group when the bot is @mentioned or replied to.
-  While the assistant is on, the server listens to the bot continuously (answers in
+- Only people who have connected Telegram get answers; private chat, or in a group when
+  the bot is @mentioned or replied to. `/new` starts a fresh conversation.
+- While the assistant is on, the server listens to the bot continuously (answers in
   seconds) instead of the forms logic's once-a-minute poll; linking codes work as before.
-  `/new` starts a fresh conversation.
-- **WhatsApp:** one-to-one. In the Meta app, WhatsApp → Configuration → Webhook: the
-  callback URL `<PUBLIC_URL>/webhooks/whatsapp` and the verify token shown on the page,
-  subscribed to `messages`; the **App secret** (App settings → Basic) goes on the page,
-  and calls without a valid signature are refused.
-- **Settings:** Anthropic API key (kept on the server, never shown again), model (Claude
-  Opus 5.6 by default; Sonnet 5.6 or Haiku 5.5 cost less), effort, and a per-person
-  hourly limit. Each question is logged with its token use. Conversations are remembered
-  for 3 hours per chat, in memory (a restart forgets them).
+- Settings: Anthropic API key (kept on the server, never shown again), model (Claude
+  Opus 5.6 by default; Sonnet 5.6 or Haiku 5.5 cost less), effort, and a per-person hourly
+  limit. Each question is logged with its token use. Conversations are remembered for
+  3 hours per chat, in memory (a restart forgets them).
 - The server must be able to reach `api.anthropic.com`.
 
 ## Timestamps saved as text

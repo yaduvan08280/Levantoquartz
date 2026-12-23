@@ -3,12 +3,17 @@ import { migrate, pool } from './db.js';
 import { boot, wb } from './app.js';
 import { buildServer } from './server.js';
 import { startScheduler, stopScheduler } from './scheduler.js';
-import { installWhatsAppHook } from './reports/whatsapp.js';
 
 const t0 = Date.now();
 await migrate();
 await boot();
-installWhatsAppHook();             // grade alerts reach WhatsApp too (reports/whatsapp.ts)
+/* WhatsApp was tried and taken out again (Dec 2026). Its settings, a Meta
+   access token among them, would otherwise sit in the database and in every
+   full backup: remove whatever it left. */
+{
+  const left = Object.keys(wb.kvAll('whatsapp'));
+  if (left.length) { for (const k of left) wb.kvDelete('whatsapp', k); await wb.flush(); }
+}
 const app = await buildServer();
 await app.listen({ port: config.port, host: config.host });
 app.log.info({ tabs: wb.tabs.length, ms: Date.now() - t0 }, 'data loaded');

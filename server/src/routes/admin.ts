@@ -22,9 +22,7 @@ import { planTextDates, applyTextDates } from '../importer/textdates.js';
 import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people, botReady, deliver, productionDays, type Config } from '../reports/index.js';
 import { buildReport, type ReportKind } from '../reports/build.js';
 import { currentShiftDay, addDays } from '../reports/data.js';
-import { waPublic, waSave, waSettings, waNumbers, waSetNumbers, normalNumber, waTest } from '../reports/whatsapp.js';
 import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
-import { config as appConfig } from '../config.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -764,19 +762,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   const reportsPage = (me: Admin) => {
     const hidden = hiddenFrom(me);
     const cfg = getConfig();
-    const seen = (u: string) => !hidden.has(u.toLowerCase());
-    for (const k of KINDS) { cfg[k].to = cfg[k].to.filter(seen); cfg[k].wa = cfg[k].wa.filter(seen); }
+    for (const k of KINDS) cfg[k].to = cfg[k].to.filter((u) => !hidden.has(u.toLowerCase()));
     const st = getState();
-    const nums = waNumbers();
-    const wa = waPublic();
     return {
       ok: true, config: cfg, botReady: botReady(), sendAt: SEND_AT, threshold: PROD_THRESHOLD,
-      whatsapp: { ...wa, alertTo: wa.alertTo.filter(seen), webhookUrl: (appConfig.publicUrl || '') + '/webhooks/whatsapp' },
       assistant: aiPublic(),
-      assistantLog: aiLog().filter((e) => seen(e.who)),
+      assistantLog: aiLog().filter((e) => !hidden.has(e.who.toLowerCase())),
       yesterday: addDays(currentShiftDay(), -1),
       people: people().filter((p) => p.active && !hidden.has(p.username.toLowerCase()))
-        .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId, whatsapp: nums[p.username.toLowerCase()] || '' })),
+        .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId })),
       log: st.log.map((e) => ({ ...e, by: e.by && hidden.has(e.by.toLowerCase()) ? '' : e.by })),
       productionDays: productionDays()
     };
@@ -794,65 +788,24 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const b = body[k] || {};
       const to = (Array.isArray(b.to) ? b.to : []).map((u: unknown) => known.get(String(u).toLowerCase()))
         .filter((u: string | undefined): u is string => !!u && !hidden.has(u.toLowerCase()));
-      const pick = (list: unknown) => (Array.isArray(list) ? list : []).map((u: unknown) => known.get(String(u).toLowerCase()))
-        .filter((u: string | undefined): u is string => !!u && !hidden.has(u.toLowerCase()));
-      const keep = (list: string[]) => list.filter((u) => hidden.has(u.toLowerCase()));
-      next[k] = { on: !!b.on, to: [...new Set([...to, ...keep(was[k].to)])], wa: [...new Set([...pick(b.wa), ...keep(was[k].wa)])] };
+      const kept = was[k].to.filter((u) => hidden.has(u.toLowerCase()));
+      next[k] = { on: !!b.on, to: [...new Set([...to, ...kept])] };
     }
     await setConfig(next);
-    await audit(me.username, 'reports.config', { detail: Object.fromEntries(KINDS.map((k) => [k, { on: next[k].on,
-      to: next[k].to.filter((u) => !hidden.has(u.toLowerCase())), wa: next[k].wa.filter((u) => !hidden.has(u.toLowerCase())) }])) });
+    await audit(me.username, 'reports.config', { detail: Object.fromEntries(KINDS.map((k) => [k, { on: next[k].on, to: next[k].to.filter((u) => !hidden.has(u.toLowerCase())) }])) });
     return reportsPage(me);
   });
 
-  /* WhatsApp: the Cloud API settings, who gets grade alerts there, and each
-     person's number. The token is write-only: an empty box keeps the saved one. */
-  app.put('/api/admin/whatsapp', async (req) => {
-    const me = await requireAdmin(req);
-    const b = (req.body || {}) as any;
-    const hidden = hiddenFrom(me);
-    const known = new Map(people().map((p) => [p.username.toLowerCase(), p.username]));
-    const was = waSettings();
-    const s = b.settings || {};
-    const alertTo = (Array.isArray(s.alertTo) ? s.alertTo : []).map((u: unknown) => known.get(String(u).toLowerCase()))
-      .filter((u: string | undefined): u is string => !!u && !hidden.has(u.toLowerCase()));
-    await waSave({ ...s, alertTo: [...new Set([...alertTo, ...was.alertTo.filter((u) => hidden.has(u.toLowerCase()))])] });
-    if (b.numbers && typeof b.numbers === 'object') {
-      const bad: string[] = [];
-      const nums: Record<string, string> = {};
-      for (const [u, n] of Object.entries(waNumbers())) if (hidden.has(u)) nums[u] = n;      // not theirs to change
-      for (const [u, n] of Object.entries(b.numbers as Record<string, string>)) {
-        const name = known.get(u.toLowerCase());
-        if (!name || hidden.has(u.toLowerCase()) || !String(n || '').trim()) continue;
-        const d = normalNumber(n);
-        if (d) nums[name.toLowerCase()] = d; else bad.push(name + ' (' + n + ')');
-      }
-      if (bad.length) throw new HttpError(400, 'Not saved: these are not phone numbers: ' + bad.join(', ') + '.');
-      await waSetNumbers(nums);
-    }
-    await audit(me.username, 'whatsapp.config', { detail: { phoneId: waSettings().phoneId, tokenChanged: !!(s.token && String(s.token).trim()), alertTo: alertTo.length,
-      numbers: Object.keys(waNumbers()).filter((u) => !hidden.has(u)).length } });
-    return reportsPage(me);
-  });
-
-  /* The assistant (Claude) that answers staff on Telegram and WhatsApp. The
-     API key is write-only, like the WhatsApp token. */
+  /* The assistant (Claude) that answers staff on Telegram. The API key is
+     write-only: an empty box keeps the saved one. */
   app.put('/api/admin/assistant', async (req) => {
     const me = await requireAdmin(req);
     const b = ((req.body || {}) as any).settings || {};
     await aiSave(b);
     const a = aiPublic();
-    await audit(me.username, 'assistant.config', { detail: { on: a.on, model: a.model, effort: a.effort, telegram: a.telegram, whatsapp: a.whatsapp,
+    await audit(me.username, 'assistant.config', { detail: { on: a.on, model: a.model, effort: a.effort, telegram: a.telegram,
       hourly: a.hourly, keyChanged: !!(b.apiKey && String(b.apiKey).trim()) } });
     return reportsPage(me);
-  });
-
-  app.post('/api/admin/whatsapp/test', async (req) => {
-    const me = await requireAdmin(req);
-    const u = String(((req.body || {}) as any).username || '');
-    if (!u || hiddenFrom(me).has(u.toLowerCase())) throw new HttpError(400, 'Choose who to send the test to.');
-    try { await waTest(u); } catch (e: any) { throw new HttpError(400, 'WhatsApp did not send it: ' + e.message); }
-    return { ok: true };
   });
 
   /* The PDF itself, for a look before (or instead of) sending. */

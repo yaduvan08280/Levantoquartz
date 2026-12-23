@@ -1,5 +1,5 @@
 /**
- * The plant assistant: answers staff questions on Telegram and WhatsApp with
+ * The plant assistant: answers staff questions on Telegram with
  * Claude, looking things up through read-only tools (tools.ts).
  *
  * Settings live in the kv store (scope "assistant"), the API key with them,
@@ -20,9 +20,9 @@ export const EFFORTS = ['low', 'medium', 'high'] as const;
 
 export interface AssistantSettings {
   on: boolean; apiKey: string; model: string; effort: string;
-  telegram: boolean; whatsapp: boolean; hourly: number;
+  telegram: boolean; hourly: number;
 }
-const DEFAULTS: AssistantSettings = { on: false, apiKey: '', model: 'claude-opus-5-6', effort: 'medium', telegram: true, whatsapp: true, hourly: 30 };
+const DEFAULTS: AssistantSettings = { on: false, apiKey: '', model: 'claude-opus-5-6', effort: 'medium', telegram: true, hourly: 30 };
 
 export function aiSettings(): AssistantSettings {
   try { const v = wb.kvGet(SCOPE, 'settings'); return v ? { ...DEFAULTS, ...JSON.parse(v) } : { ...DEFAULTS }; } catch { return { ...DEFAULTS }; }
@@ -39,7 +39,6 @@ export async function aiSave(next: Partial<AssistantSettings>): Promise<void> {
     model: (MODELS as readonly string[]).includes(String(next.model)) ? String(next.model) : was.model,
     effort: (EFFORTS as readonly string[]).includes(String(next.effort)) ? String(next.effort) : was.effort,
     telegram: next.telegram === undefined ? was.telegram : !!next.telegram,
-    whatsapp: next.whatsapp === undefined ? was.whatsapp : !!next.whatsapp,
     hourly: Math.max(1, Math.min(500, Number(next.hourly ?? was.hourly) || DEFAULTS.hourly))
   };
   await commit(() => wb.kvSet(SCOPE, 'settings', JSON.stringify(s)));
@@ -56,7 +55,7 @@ async function logIt(e: AiLog): Promise<void> {
 
 /* ------------------------------------------------------------ prompt -- */
 /* Stable, so it is cached: nothing that changes per request goes in here. */
-const SYSTEM = `You are the assistant for Levanto Quartz, a quartz slab factory in Jaipur, inside the Slabworks production control app. Plant staff (operators, supervisors, admins) ask you about production, slabs, Q.C. and how to fill the app's forms, by Telegram or WhatsApp.
+const SYSTEM = `You are the assistant for Levanto Quartz, a quartz slab factory in Jaipur, inside the Slabworks production control app. Plant staff (operators, supervisors, admins) ask you about production, slabs, Q.C. and how to fill the app's forms, on Telegram.
 
 How the plant works:
 - A slab moves through stages, each recorded on its own form: Batching (line A or B, design code, size, grit and filler bags) -> Resin -> Mixer -> Pressing -> Oven In -> Oven Out -> Trolley -> Calibration -> Q.C. Final (quality Perfect/Defect, defects, final grade) -> Dispatch.
@@ -87,7 +86,7 @@ function api(s: AssistantSettings): Anthropic {
 
 /**
  * One question, one answer. `chat` identifies the conversation (a Telegram
- * chat, a WhatsApp number). Never throws: a failure becomes a short apology
+ * private chat, or one person in a group). Never throws: a failure becomes a short apology
  * the person can read, and the detail goes in the log.
  */
 export async function ask(who: Asker, chat: string, channel: string, question: string): Promise<string> {

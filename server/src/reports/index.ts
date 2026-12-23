@@ -17,9 +17,7 @@
  */
 import { rt, wb, commit } from '../app.js';
 import { buildReport, qcProgress, type Built, type ReportKind } from './build.js';
-import { readSlabs, currentShiftDay, addDays, isoDay, people } from './data.js';
-import { waSendReport } from './whatsapp.js';
-import { REPORT_TITLES, dayLabel } from './build.js';
+import { readSlabs, currentShiftDay, addDays, isoDay } from './data.js';
 
 export const KINDS: ReportKind[] = ['polishing', 'production', 'pending', 'costing'];
 const DAILY: ReportKind[] = ['polishing', 'pending', 'costing'];
@@ -30,8 +28,7 @@ const PROD_LOOKBACK_DAYS = 7;
 const PROD_EVERY_MS = 10 * 60 * 1000;
 const LOG_KEEP = 60;
 
-/** `to`: usernames who get it on Telegram; `wa`: on WhatsApp. */
-export interface ReportConfig { on: boolean; to: string[]; wa: string[] }
+export interface ReportConfig { on: boolean; to: string[] }
 export type Config = Record<ReportKind, ReportConfig>;
 export interface LogEntry { at: string; kind: ReportKind; day: string; to: string[]; ok: boolean; note: string; by?: string }
 interface State { daily: Partial<Record<ReportKind, string>>; prodSince: string; prodSent: Record<string, string>; log: LogEntry[] }
@@ -42,8 +39,7 @@ function readJson<T>(key: string, dflt: T): T {
 export function getConfig(): Config {
   const c = readJson<any>('config', {});
   const out = {} as Config;
-  const list = (v: any) => (Array.isArray(v) ? v.map(String) : []);
-  for (const k of KINDS) out[k] = { on: !!(c[k] && c[k].on), to: list(c[k] && c[k].to), wa: list(c[k] && c[k].wa) };
+  for (const k of KINDS) out[k] = { on: !!(c[k] && c[k].on), to: Array.isArray(c[k] && c[k].to) ? c[k].to.map(String) : [] };
   return out;
 }
 export function getState(): State {
@@ -65,7 +61,24 @@ export async function setConfig(next: Config): Promise<Config> {
   return getConfig();
 }
 
-export { people, type Person } from './data.js';
+/* ------------------------------------------------------------ people -- */
+export interface Person { username: string; display: string; chatId: string; active: boolean }
+export function people(): Person[] {
+  const name = String((rt.global('FORMS_CFG') || {}).USERS_TAB || 'App Users');
+  const t = wb.tab(name);
+  if (!t) return [];
+  const head = (t.rows[0] || []).map((h) => String(h == null ? '' : h).trim());
+  const chatCol = head.indexOf('Telegram Chat ID') + 1;
+  const out: Person[] = [];
+  for (let r = 2; r <= t.lastRow(); r++) {
+    const username = String(t.get(r, 1) || '').trim();
+    if (!username) continue;
+    out.push({ username, display: String(t.get(r, 2) || username).trim(),
+      chatId: chatCol ? String(t.get(r, chatCol) || '').trim() : '',
+      active: String(t.get(r, 6) || '').trim().toUpperCase() !== 'NO' });
+  }
+  return out;
+}
 
 /* ---------------------------------------------------------- telegram -- */
 /* Overridable for tests only, so a test run never messages real people. */
@@ -94,7 +107,7 @@ export async function deliver(kind: ReportKind, day: string, by?: string): Promi
   const entry: LogEntry = { at: new Date().toISOString(), kind, day, to: [], ok: false, note: '', ...(by ? { by } : {}) };
   const problems: string[] = [];
   try {
-    if (!cfg.to.length && !cfg.wa.length) throw new Error('nobody is chosen to receive it');
+    if (!cfg.to.length) throw new Error('nobody is chosen to receive it');
     const built = buildReport(kind, day);
     for (const u of cfg.to) {
       const p = all.find((x) => x.username.toLowerCase() === u.toLowerCase());
@@ -103,9 +116,6 @@ export async function deliver(kind: ReportKind, day: string, by?: string): Promi
       const err = await sendPdf(p.chatId, built);
       if (err) problems.push(p.display + ': ' + err); else entry.to.push(p.display);
     }
-    const wa = await waSendReport(cfg.wa, REPORT_TITLES[kind], dayLabel(built.day), built.pdf, built.filename);
-    entry.to.push(...wa.to);
-    problems.push(...wa.problems);
     entry.ok = entry.to.length > 0;
   } catch (e: any) {
     problems.push(String(e && e.message || e));

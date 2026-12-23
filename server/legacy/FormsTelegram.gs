@@ -322,21 +322,6 @@ function fReportLink_(alertId, slab) {
  * came in.
  */
 function fNotifyAlert_(a) {
-  var link = fReportLink_(a.id, a.slab);
-  /* WhatsApp is sent by the server (server/src/reports/whatsapp.ts), to the
-     people chosen there, whatever state Telegram is in. It only queues here. */
-  var wa = '';
-  if (typeof levWhatsApp_ === 'function') {
-    try {
-      wa = levWhatsApp_('alert', { id: a.id, slab: a.slab, grade: a.grade,
-                                   hours: FORMS_ALERT.HOURS, link: link }) || '';
-    } catch (e) { wa = 'WhatsApp failed'; }
-  }
-  var tg = fNotifyAlertTelegram_(a, link);
-  return wa ? tg + ' · ' + wa : tg;
-}
-
-function fNotifyAlertTelegram_(a, link) {
   if (!FORMS_ALERT.TELEGRAM_ENABLED) return 'telegram off';
   if (!fTelegramToken_()) return 'no token';
 
@@ -344,6 +329,7 @@ function fNotifyAlertTelegram_(a, link) {
   var linked = sup.filter(function (u) { return u.chatId; });
   if (!linked.length) return 'nobody linked (' + sup.length + ' eligible)';
 
+  var link = fReportLink_(a.id, a.slab);
   var text = '⚠ Grade ' + a.grade + '  —  ' + a.slab + '\n\n' +
              'Q.C. Final has graded this slab ' + a.grade + '. Please inspect it and ' +
              'file a Grade Reporting form within ' + FORMS_ALERT.HOURS + ' hours.\n' +
@@ -358,9 +344,6 @@ function fNotifyAlertTelegram_(a, link) {
 
 /** Once someone files, tell the others so nobody photographs the same slab. */
 function fNotifyHandled_(a, who) {
-  if (typeof levWhatsApp_ === 'function') {
-    try { levWhatsApp_('handled', { slab: a.slab, grade: a.grade, who: who }); } catch (e) {}
-  }
   if (!FORMS_ALERT.TELEGRAM_ENABLED || !fTelegramToken_()) return;
   var linked = fAlertAudience_().filter(function (u) { return u.chatId; });
   var text = '✔ ' + a.slab + ' (grade ' + a.grade + ') has been reported by ' +
