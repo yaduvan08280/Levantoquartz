@@ -163,7 +163,8 @@ export function Reports() {
       <section className="card pad">
         <h2>Reports bot</h2>
         <p className="muted">
-          The bot the four report PDFs come from: a separate bot from the grade reporting bot above. It only sends.
+          The bot the four report PDFs come from: a separate bot from the grade reporting bot above. People can also connect through it
+          (Start, or their code from Menu &rarr; Notifications), which is how they connect while there is no grade reporting bot.
         </p>
         {page.reportsBot.set
           ? <p><b>@{page.reportsBot.username}</b> <span className="muted">(token ends in …{page.reportsBot.tokenEnd})</span>.

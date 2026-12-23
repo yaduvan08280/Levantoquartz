@@ -566,12 +566,20 @@ function fTgSelfStatus_(username, isAdmin) {
     ok: true, eligible: true, admin: !!isAdmin, enabled: !!FORMS_ALERT.TELEGRAM_ENABLED,
     configured: false, linked: false, bot: '', code: '', link: '',
     grades: FORMS_ALERT.GRADES.join(' or '), hours: FORMS_ALERT.HOURS,
-    polling: false, scanning: false, error: ''
+    polling: false, scanning: false, error: '', via: 'grade'
   };
   if (!out.enabled) return out;
 
-  if (!fTelegramToken_()) return out;
-  var bot = fTgBotName_();
+  /* No grade bot yet: people can still connect, through one of the server's
+     own bots (reports bot, or the help chatbot), which read the same code and
+     save the same chat id. See server/src/reports/bot.ts, linkBot(). */
+  var alt = '';
+  if (!fTelegramToken_()) {
+    alt = (typeof levLinkBot_ === 'function') ? String(levLinkBot_() || '') : '';
+    if (!alt) return out;
+    out.via = 'server';
+  }
+  var bot = alt || fTgBotName_();
   if (!bot) {
     bot = fTgBotName_(true);
     if (!bot) {
@@ -582,7 +590,7 @@ function fTgSelfStatus_(username, isAdmin) {
   }
   out.configured = true;
   out.bot = bot;
-  out.polling = !!fTgEnsurePolling_();
+  out.polling = alt ? true : !!fTgEnsurePolling_();      // the server listens to its own bots all the time
 
   fEnsureUserCols_();
   var u = fFindUser_(username);

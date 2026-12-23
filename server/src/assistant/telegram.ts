@@ -1,41 +1,49 @@
 /**
- * The help chatbot's Telegram side, on its own bot (set on the admin panel's
- * Telegram page): never the grade reporting bot or the reports bot, whose
- * messages it does not read.
+ * The server's own Telegram bots, listened to continuously (long polling):
  *
- *   private chat, linked person    -> the chatbot answers
- *   private chat, anyone else      -> linking: the six-character code from the
- *                                     forms app (Menu > Notifications), saved as
- *                                     the same chat id the grade bot uses (a
- *                                     person's chat id is the same for every bot)
- *   group, bot mentioned or replied to, linked person -> the chatbot answers
+ *   help chatbot bot   connecting, and the chatbot's answers
+ *   reports bot        connecting only (the report PDFs are sent from it)
+ *
+ * The grade reporting bot is not read here: the forms logic polls it itself,
+ * once a minute, with its own linking.
+ *
+ * Connecting is the same everywhere: /start with the code (the forms app's
+ * Connect button opens the bot with it), /link CODE, or the six-character code
+ * from Menu > Notifications sent on its own. It is saved as the person's
+ * Telegram chat id, which is the same for every bot, so connecting through any
+ * one of the three bots connects them for all.
+ *
+ *   private chat, connected person -> chatbot: the answer; reports bot: "you are connected"
+ *   private chat, anyone else      -> connecting
+ *   group (chatbot only), bot mentioned or replied to, connected person -> the answer
  *   group, anything else           -> ignored
  *
- * The server listens continuously (long polling), so answers come in seconds.
- * The bot keeps its own update offset.
+ * Each bot keeps its own update offset.
  */
 import { rt, wb, run, commit } from '../app.js';
-import { TELEGRAM_API } from '../reports/bot.js';
+import { TELEGRAM_API, ownReportsToken } from '../reports/bot.js';
 import { ask, aiReady, aiSettings, forget } from './index.js';
 
-let running = false, stopAsked = false;
-let me: { id: number; username: string } | null = null;
-let botToken = '';                                // the bot this loop was started for
+type Kind = 'chat' | 'reports';
+interface Loop { running: boolean; token: string; me: { id: number; username: string } | null }
+const loops: Record<Kind, Loop> = { chat: { running: false, token: '', me: null }, reports: { running: false, token: '', me: null } };
+let stopAsked = false;
 
-async function tg(method: string, body: object, timeoutMs = 15000): Promise<any> {
-  const res = await fetch(TELEGRAM_API + '/bot' + botToken + '/' + method, {
+const wantedToken = (k: Kind): string => k === 'chat' ? (aiReady(aiSettings()) ? aiSettings().botToken : '') : ownReportsToken();
+
+async function tg(token: string, method: string, body: object, timeoutMs = 15000): Promise<any> {
+  const res = await fetch(TELEGRAM_API + '/bot' + token + '/' + method, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs)
   });
   return res.json().catch(() => null);
 }
-const getOffset = () => parseInt(wb.kvGet('assistant', 'botOffset') || '0', 10) || 0;
-const putOffset = (n: number) => commit(() => wb.kvSet('assistant', 'botOffset', String(n)));
+const offsetScope = (k: Kind) => (k === 'chat' ? 'assistant' : 'reports');
+const getOffset = (k: Kind) => parseInt(wb.kvGet(offsetScope(k), 'botOffset') || '0', 10) || 0;
+const putOffset = (k: Kind, n: number) => commit(() => wb.kvSet(offsetScope(k), 'botOffset', String(n)));
 
-export function tgWanted(): boolean { return aiReady(aiSettings()); }
-
-async function reply(chatId: number, text: string, replyTo?: number): Promise<void> {
+async function reply(token: string, chatId: number, text: string, replyTo?: number): Promise<void> {
   for (let i = 0; i < text.length; i += 4000) {
-    await tg('sendMessage', { chat_id: chatId, text: text.slice(i, i + 4000), disable_web_page_preview: true,
+    await tg(token, 'sendMessage', { chat_id: chatId, text: text.slice(i, i + 4000), disable_web_page_preview: true,
       ...(replyTo && i === 0 ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) });
   }
 }
@@ -49,23 +57,30 @@ function inLane(chatId: number, job: () => Promise<void>): void {
 
 const LINKING = /^\/(?:start|link)(?:@\w+)?(?:\s+\S+)?$|^[A-Za-z0-9]{6}$/i;
 const told = new Map<number, number>();         // person -> last "connect first" time
-const HELLO = 'Ask me about production, slabs, Q.C. or how to fill a form. Send /new to start a fresh conversation.';
+const HELLO: Record<Kind, string> = {
+  chat: 'Ask me about production, slabs, Q.C. or how to fill a form. Send /new to start a fresh conversation.',
+  reports: 'The reports you are set up for will arrive here.'
+};
 
-/** Linking: the same six-character code as on the grade bot, saved as the same chat id. */
-async function linkHere(chatId: number, text: string): Promise<void> {
+/** Connecting: the six-character code from Menu > Notifications, saved as this chat id. */
+async function linkHere(k: Kind, token: string, chatId: number, text: string): Promise<void> {
   const already: any = rt.call('fUserByChatId_', [chatId]);
   const m = text.match(/^\/(?:start|link)(?:@\w+)?(?:\s+(\S+))?$/i);
   const code = m ? String(m[1] || '').trim() : /^[A-Za-z0-9]{6}$/.test(text) ? text : '';
-  if (already && already.active) { await reply(chatId, 'You are connected, ' + (already.display || already.username) + '. ' + HELLO); return; }
-  if (!code) { await reply(chatId, 'Send me your six-character code to connect. It is in Slabworks under Menu > Notifications (tap Copy code).'); return; }
+  if (already && already.active) { await reply(token, chatId, 'You are connected, ' + (already.display || already.username) + '. ' + HELLO[k]); return; }
+  if (!code) {
+    await reply(token, chatId, 'To connect, open Slabworks (the forms app), go to Menu > Notifications and tap Connect to Telegram. ' +
+      'Or copy the six-character code shown there and send it to me here as a message.');
+    return;
+  }
   const u: any = rt.call('fUserByTelegramCode_', [code]);
-  if (!u) { await reply(chatId, 'That code is not recognised, or it has already been used. Open Slabworks > Menu > Notifications for a fresh one.'); return; }
+  if (!u) { await reply(token, chatId, 'That code is not recognised, or it has already been used. Open Slabworks > Menu > Notifications for a fresh one.'); return; }
   await run('fSetChatId_', [u.row, chatId]);
   try { await run('fSetTelegramCode_', [u.row, '']); } catch { /* the code is spent either way */ }
-  await reply(chatId, 'Connected. You are ' + (u.display || u.username) + '. ' + HELLO);
+  await reply(token, chatId, 'Connected. You are ' + (u.display || u.username) + '. ' + HELLO[k]);
 }
 
-async function handle(u: any): Promise<void> {
+async function handle(k: Kind, token: string, u: any): Promise<void> {
   const msg = u && u.message;
   if (!msg || !msg.chat) return;
   const text = String(msg.text || '').trim();
@@ -73,18 +88,20 @@ async function handle(u: any): Promise<void> {
 
   if (!group) {
     const linked: any = text && !LINKING.test(text) ? rt.call('fUserByChatId_', [msg.chat.id]) : null;
-    if (!linked || !linked.active) { await linkHere(msg.chat.id, text); return; }
-    if (/^\/(new|reset)\b/i.test(text)) { forget('tg:' + msg.chat.id); await reply(msg.chat.id, 'Starting fresh. ' + HELLO); return; }
+    if (!linked || !linked.active) { await linkHere(k, token, msg.chat.id, text); return; }
+    if (k === 'reports') { await reply(token, msg.chat.id, 'You are connected, ' + (linked.display || linked.username) + '. ' + HELLO.reports); return; }
+    if (/^\/(new|reset)\b/i.test(text)) { forget('tg:' + msg.chat.id); await reply(token, msg.chat.id, 'Starting fresh. ' + HELLO.chat); return; }
     inLane(msg.chat.id, async () => {
-      void tg('sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
+      void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
       const a = await ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false }, 'tg:' + msg.chat.id, 'Telegram', text);
-      if (a) await reply(msg.chat.id, a);
+      if (a) await reply(token, msg.chat.id, a);
     });
     return;
   }
 
-  /* A group: only when the bot is addressed. */
-  if (!text || !me) return;
+  /* A group: the chatbot only, and only when it is addressed. */
+  const me = loops[k].me;
+  if (k !== 'chat' || !text || !me) return;
   const mention = '@' + me.username.toLowerCase();
   const toBot = text.toLowerCase().includes(mention) || (msg.reply_to_message && msg.reply_to_message.from && msg.reply_to_message.from.id === me.id);
   if (!toBot) return;
@@ -94,54 +111,57 @@ async function handle(u: any): Promise<void> {
     const at = told.get(msg.from && msg.from.id) || 0;
     if (Date.now() - at > 6 * 3600_000) {
       told.set(msg.from && msg.from.id, Date.now());
-      await reply(msg.chat.id, 'I only answer people connected to Slabworks: open the forms app, Menu > Notifications, copy your code and send it to me in a private chat.', msg.message_id);
+      await reply(token, msg.chat.id, 'I only answer people connected to Slabworks: open the forms app, Menu > Notifications, and tap Connect to Telegram.', msg.message_id);
     }
     return;
   }
   if (!q) return;
   inLane(msg.chat.id, async () => {
-    void tg('sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
+    void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
     /* One conversation per person per group, so two people's threads don't mix. */
     const a = await ask({ username: from.username, display: from.display || from.username, role: from.role, group: true },
       'tg:' + msg.chat.id + ':' + msg.from.id, 'Telegram', q);
-    if (a) await reply(msg.chat.id, a, msg.message_id);
+    if (a) await reply(token, msg.chat.id, a, msg.message_id);
   });
 }
 
-/** The listening loop. Starts when wanted, stops by itself when not or when the bot changes. */
-async function loop(log: { warn: (o: any, m: string) => void }): Promise<void> {
-  running = true;
-  botToken = aiSettings().botToken;
-  me = null;
+/** One bot's listening loop. Ends by itself when the bot is switched off or changed. */
+async function loop(k: Kind, log: { warn: (o: any, m: string) => void }): Promise<void> {
+  const L = loops[k];
+  L.running = true;
+  L.token = wantedToken(k);
+  L.me = null;
   let fails = 0;
   try {
-    while (!stopAsked && tgWanted() && aiSettings().botToken === botToken) {
-      if (!me) {
-        const r = await tg('getMe', {}).catch(() => null);
-        if (r && r.ok) me = { id: r.result.id, username: r.result.username };
+    while (!stopAsked && L.token && wantedToken(k) === L.token) {
+      if (!L.me) {
+        const r = await tg(L.token, 'getMe', {}).catch(() => null);
+        if (r && r.ok) L.me = { id: r.result.id, username: r.result.username };
       }
-      let offset = getOffset();
+      let offset = getOffset(k);
       let r: any = null;
-      try { r = await tg('getUpdates', { offset, timeout: 25, limit: 50, allowed_updates: ['message'] }, 40000); }
+      try { r = await tg(L.token, 'getUpdates', { offset, timeout: 25, limit: 50, allowed_updates: ['message'] }, 40000); }
       catch { r = null; }
       if (!r || !r.ok) {
-        if (++fails % 10 === 1) log.warn({ err: r && r.description }, 'help chatbot: telegram');
+        /* 409 Conflict: another server reads this same bot (the same token used
+           twice). Each takes the other's messages, so it is worth saying. */
+        if (++fails % 10 === 1) log.warn({ bot: k, err: r && r.description }, 'telegram listening');
         await new Promise((res) => setTimeout(res, Math.min(30000, 2000 * fails)));
         continue;
       }
       fails = 0;
       for (const u of r.result || []) {
         if (u && u.update_id >= offset) offset = u.update_id + 1;
-        try { await handle(u); } catch (e: any) { log.warn({ err: String(e && e.message || e) }, 'help chatbot: message'); }
+        try { await handle(k, L.token, u); } catch (e: any) { log.warn({ bot: k, err: String(e && e.message || e) }, 'telegram message'); }
       }
-      if ((r.result || []).length) await putOffset(offset);
+      if ((r.result || []).length) await putOffset(k, offset);
     }
-  } finally { running = false; }
+  } finally { L.running = false; }
 }
 
-/** Called by the scheduler every few seconds: keeps the loop running when it should be. */
+/** Called by the scheduler every few seconds: keeps each bot's loop running when it should be. */
 export function tgEnsure(log: { warn: (o: any, m: string) => void }): void {
   stopAsked = false;
-  if (!running && tgWanted()) void loop(log);
+  for (const k of ['chat', 'reports'] as Kind[]) if (!loops[k].running && wantedToken(k)) void loop(k, log);
 }
 export function tgStop(): void { stopAsked = true; }

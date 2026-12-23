@@ -375,6 +375,13 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
   set, reports use the grade reporting bot.
 - **Help chatbot bot**: a third, below.
 
+**Connecting** (forms app, Menu → Notifications → Connect to Telegram, or the code sent
+as a message) works through whichever bot is set up: the grade reporting bot if there
+is one, otherwise the reports bot, otherwise the help chatbot. The server listens to its
+own two bots continuously, so they answer in seconds. Use each bot on **one server
+only**: two servers reading the same bot (say the live server and a test copy) take
+each other's messages.
+
 A person's chat id is the same for every bot, so whoever connected through the grade
 bot can get reports from the reports bot too, once they have opened it and pressed
 **Start** (a bot cannot write first). A report that cannot reach someone says why on the

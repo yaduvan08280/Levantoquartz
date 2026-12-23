@@ -4117,7 +4117,11 @@ function renderNotify() {
   if (st.linked) {
     var okc = ntCard([
       ntState('on', 'Connected'),
-      ntP('You will get a Telegram message the moment Q.C. Final grades a slab <b>' +
+      st.via === 'server'
+        ? ntP('You are connected through <b>@' + esc(st.bot) + '</b>. Reports and messages meant ' +
+              'for you arrive on Telegram. Grade alerts (a slab graded <b>' + esc(st.grades) +
+              '</b>) start once an administrator sets up the grade reporting bot.')
+        : ntP('You will get a Telegram message the moment Q.C. Final grades a slab <b>' +
           esc(st.grades) + '</b>, with a link that opens Grade Reporting with the ' +
           'slab already filled in. Alerts stay live for ' + esc(String(st.hours)) +
           ' hours.')
@@ -4150,8 +4154,8 @@ function renderNotify() {
   var c = ntCard([
     ntState('wait', 'Not connected'),
     ntP('Tap the button. Telegram opens with your code already in the message — ' +
-        'press <b>START</b> and you are done. The bot answers within a minute ' +
-        'and this page turns green by itself.')
+        'press <b>START</b> and you are done. The bot answers within ' +
+        (st.via === 'server' ? 'a few seconds' : 'a minute') + ' and this page turns green by itself.')
   ]);
 
   if (st.link) {
@@ -4184,9 +4188,12 @@ function renderNotify() {
     cp.onclick = function () { copyText(st.code, cp); };
     line.appendChild(cp);
     c2.appendChild(line);
-    c2.appendChild(ntP('Nothing else — just the six characters. The bot checks for ' +
-                       'messages once a minute, so give it up to that long to ' +
-                       'answer; this page turns green by itself when it does.'));
+    c2.appendChild(ntP(st.via === 'server'
+      ? 'Nothing else — just the six characters. The bot answers within a few seconds; ' +
+        'this page turns green by itself when it does.'
+      : 'Nothing else — just the six characters. The bot checks for ' +
+        'messages once a minute, so give it up to that long to ' +
+        'answer; this page turns green by itself when it does.'));
     wrap.appendChild(c2);
   } else {
     c.appendChild(ntP(esc(st.error || 'No link could be made.')));

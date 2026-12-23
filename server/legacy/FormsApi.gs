@@ -930,9 +930,15 @@ function api_telegramTest(token) {
   if (!fNotifyEligible_(s)) throw new Error('Notifications are for supervisors.');
   var u = fFindUser_(s.username);
   if (!u || !u.chatId) return { ok: false, error: 'You are not connected yet.' };
-  var ok = fTgSend_(u.chatId,
-    'Test from Slabworks. Alerts will reach you here — one message per slab ' +
-    'Q.C. Final grades ' + FORMS_ALERT.GRADES.join(' or ') + '.');
+  var ok;
+  if (!fTelegramToken_() && typeof levLinkSend_ === 'function') {
+    /* No grade bot yet: the test comes from the bot they connected through. */
+    ok = levLinkSend_(u.chatId, 'Test from Slabworks. You are connected; messages meant for you will reach you on Telegram.');
+  } else {
+    ok = fTgSend_(u.chatId,
+      'Test from Slabworks. Alerts will reach you here — one message per slab ' +
+      'Q.C. Final grades ' + FORMS_ALERT.GRADES.join(' or ') + '.');
+  }
   return ok ? { ok: true } : { ok: false, error: 'Telegram refused the message.' };
 }
 

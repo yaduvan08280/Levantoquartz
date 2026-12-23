@@ -5,9 +5,9 @@
  *                         codes, B/C grade alerts. Its token is the forms
  *                         logic's setting and is not touched here.
  *   reports bot           a second bot, set on the admin panel's Telegram
- *                         page: the four report PDFs, sent only (nothing it
- *                         is sent is read). Until one is set, reports use the
- *                         grade bot.
+ *                         page: the four report PDFs; it also reads connecting
+ *                         codes (assistant/telegram.ts). Until one is set,
+ *                         reports use the grade bot.
  *   help chatbot bot      a third, set with the chatbot (assistant/index.ts).
  *
  * A person's private chat id is their Telegram user id, the same for every
@@ -123,4 +123,44 @@ export async function startAlertChecking(): Promise<void> {
 export async function resetGradeBot(): Promise<void> {
   await run('telegramDropPending', []);
   await run('fTgEnsurePolling_', []);
+}
+
+/* ------------------------------------------------- connecting people -- */
+/** The reports bot's own token, not falling back to the grade bot. */
+export function ownReportsToken(): string { return saved().token; }
+
+/*
+ * Connecting (forms app, Menu > Notifications) needs a bot that reads the
+ * code. The grade bot does, through the forms logic. Until it is set up, the
+ * server's own bots take the code instead (assistant/telegram.ts): the reports
+ * bot first, then the help chatbot's. The forms logic asks through these two
+ * functions, installed at start-up.
+ */
+function chatbotBot(): { token: string; username: string; on: boolean } {
+  try {
+    const s = JSON.parse(wb.kvGet('assistant', 'settings') || '{}');
+    return { token: String(s.botToken || ''), username: String(s.botUsername || ''), on: !!(s.on && s.apiKey && s.botToken) };
+  } catch { return { token: '', username: '', on: false }; }
+}
+/** The bot to connect through when there is no grade bot: its username and token, or nothing. */
+export function linkBot(): { token: string; username: string } | null {
+  const r = saved();
+  if (r.token && r.username) return { token: r.token, username: r.username };
+  const c = chatbotBot();
+  if (c.on && c.username) return { token: c.token, username: c.username };   // the chatbot listens only while on
+  return null;
+}
+export function installLinkHooks(): void {
+  const g = globalThis as any;
+  g.levLinkBot_ = (): string => (linkBot() || { username: '' }).username;
+  /* The forms logic is synchronous: the message is sent a moment later. */
+  g.levLinkSend_ = (chatId: unknown, text: unknown): boolean => {
+    const b = linkBot();
+    if (!b || !chatId) return false;
+    void fetch(TELEGRAM_API + '/bot' + b.token + '/sendMessage', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: String(chatId), text: String(text || ''), disable_web_page_preview: true }), signal: AbortSignal.timeout(15000)
+    }).catch(() => undefined);
+    return true;
+  };
 }
