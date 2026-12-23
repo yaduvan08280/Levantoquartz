@@ -448,7 +448,7 @@ average, min or max; or return the rows. What it may read depends on who asks:
 | Who | Reads |
 |---|---|
 | **Super admin, private chat** | Everything: every tab of every workbook (the users list, Marketing and Container Tracker included), money and costing, and the admin change log |
-| Admin, private chat | The forms and Grade Alerts, money and costing |
+| Admin, private chat | The forms and Grade Alerts, money and costing; and the other apps' working data (Domestic Marketing, Container Tracker, any app added later), but not those apps' users, logs or settings |
 | Everyone else, and **everyone in a group** (super admin too) | The forms and Grade Alerts, without money, costing, users or the change log |
 
 Never, to anyone: password hashes, salts, the set-password column, Telegram linking codes,
@@ -457,6 +457,120 @@ exist nowhere to be read; the chatbot says so and points to Users in the admin p
 told to answer exactly what was asked, say what period and filter it used, and ask back
 when a question can be read two ways. It can send PDFs into the chat: a slab-number list for the same filters, or any of
 the four daily reports. Long answers are split over several messages.
+
+### Custom reports, in the chat
+
+Anyone connected can ask the chatbot for a report made their way, there and then: *"last
+week's grades by design as a table and a pie chart, blue header, our logo on top"*,
+*"resin drawn per supplier this month, landscape, in Excel"*. It arrives in the chat as a
+PDF (or an Excel workbook). They can ask for changes (*"make the header maroon"*, *"add a
+line chart"*) and it is made again.
+
+- **The figures are never the chatbot's.** It writes only a layout: the title, the look and,
+  for each table, chart and figure, *what to read* (a source, filters, grouping). The
+  server reads the numbers when the file is made (`server/src/assistant/reportdata.ts`),
+  with the same slab filter and form query the chat answers use and under the asker's own
+  access (no money columns for a non-admin or in a group). A typed number is refused: a
+  text block may not contain digits at all, and a sentence that needs a figure names one
+  (`{produced}`) that is read the same way. A filter the server does not understand is an
+  error, never ignored. Under every table and chart the report prints, in small type, what
+  it covers as the server ran it (the dates resolved), and the footer says when the
+  figures were read.
+- **What can be asked for** (`server/src/reports/custom.ts`): tables (totals, share-%
+  column, renamed column headers, cells highlighted by rule), charts (bar, horizontal bar,
+  stacked, line, pie, donut), big figures, headings, text, pictures; a theme
+  (`classic`, `ocean`, `forest`, `sunset`, `royal`, `rose`, `slate`, `gold`, `mono`) or any
+  colours of their own for the header, text, page, rows and chart series; fonts
+  (helvetica, times, courier, and the TrueType families in `server/extras/fonts`: Lora,
+  Montserrat, Open Sans, Playfair Display, Poppins, Roboto; drop in
+  `Family-Regular.ttf` + `Family-Bold.ttf` to add one); portrait or landscape, A4, A3 or
+  Letter; a logo (the company's, or a picture sent to the bot) and their own header and
+  footer text. A picture is sent to the bot as a photo or a JPEG / PNG file and then
+  named in the request.
+- **Sources.** `slabs`: every batched slab with its Q.C. and dispatch, filtered like
+  `count_slabs`, grouped by day, week, month, shift, design, size, grade, Q.C. status / day
+  / month / shift, dispatch status / day / month or container, optionally with one more
+  dimension across the top. `bags`: the bag ledger (below). Or any form by name: grouped by its columns or by day, week,
+  month or shift, counting rows or summing / averaging a number column; or the rows.
+- **Days** may be written relatively (`yesterday`, `today-7`, `this_week_start`,
+  `last_month_start`, `last_month_end` ...), so a report made again covers the right period.
+- **Saved layouts.** *"Save this as weekly quality"* keeps the layout (with its pictures)
+  for that person; *"send me weekly quality"* makes it again with fresh data. Up to 25 each.
+- **On a clock.** A report can be sent to chosen people every day, on given weekdays or
+  on a day of the month, at a time (India time). This is set up only in a private chat by
+  an account that may open **Telegram & Reports** in the admin panel; that page lists the
+  schedules (send now, pause, remove). Everyone else, admins included, gets any report at
+  once on request but cannot schedule one: the chatbot says recurring reports are set up
+  centrally and offers to send or save it instead. A scheduled report is read with the
+  access of whoever scheduled it, goes out from the reports bot (or the chatbot's own
+  bot, to someone who never opened the reports bot), is retried up to three times 15
+  minutes apart when it reaches nobody, and is not sent while notifications are paused.
+- The chatbot is never told that any role above admin exists, the column that marks such
+  accounts cannot be queried by anyone, and the phrase is filtered out of whatever a tool
+  returns and of the chatbot's own words.
+- Not possible: text in scripts other than Latin inside the PDF (Hindi words in the data
+  print as `?` with the built-in fonts), and charts inside the Excel file (their figures
+  are there as tables).
+
+### Bags, full lists, and answers that are not sent
+
+- **Bag consumption** (`server/src/reports/bags.ts`): every grit and filler bag in the Bag
+  Form with what the Batching Form drew from it, joined exactly as the dashboard's
+  Material → Bags page joins them (material + bag number + supplier, the latest bag of
+  that number that had arrived; the same tolerance; unused / partially / fully / extra
+  consumed; draws that name no bag counted apart). The chatbot's `bags` tool answers
+  "kitne bags khali ho chuke", "kitne 10% se kam consume hue", "bag 7004 ka kitna use hua"
+  from it, and `bags` is a source for lists and reports.
+- **Full lists in the chat** (`send_table`): any table or list of rows, from any source,
+  goes into the chat as text straight from the data, every row, over as many messages as
+  it takes (up to 600 lines; longer goes as a PDF). The chatbot does not retype lists and
+  is told never to split one by hand or to send people to an export instead.
+- **An answer with figures no tool returned is not sent.** Every figure of three digits or
+  more in a draft answer is checked against what the tools returned in the conversation
+  (a tool's figure, rounded, passes; percentages are the chatbot's arithmetic). With four
+  or more that rest on nothing, the draft is held back and the chatbot is told to get them
+  from a tool; if it does it again the person gets a short "could not back those figures"
+  instead of the invention. Shown as a problem in the question log.
+- **Tool calls written out as text** (DeepSeek's `<｜DSML｜invoke …>` markup, which now and
+  then arrives as the message instead of as a call) are run as the calls they are, or,
+  when cut off, asked for again; the markup never reaches the chat. At most 12 calls run
+  in one step: more is the chatbot querying item by item, and it is told to group instead.
+- The bot shows "typing…" for as long as a question is being worked on.
+
+### Anything else: the chatbot's own queries
+
+The tools above answer what is asked every day. For the rest (a relation nobody wired up,
+such as which supplier's bags went into the slabs graded C; another app's data; a tab or
+form added next month) the chatbot looks at what there is (`data_schema`) and writes one
+read-only query over it (`sql_query`, `server/src/assistant/sql.ts`).
+
+- **What it can reach** is exactly what the asker may read elsewhere in the chat: the same
+  tabs and the same columns (no money for a non-admin, no secrets for anyone), each as a
+  table. A new form, tab or app therefore shows up by itself, under the same rules. An
+  admin in a private chat reads the Domestic Marketing and Container Tracker data too
+  (customers, visits, orders, containers ...); those apps' own users, logs and settings,
+  the users list and the change log are read only by a full-access account in a private
+  chat. Supervisors, operators and every group chat get the forms only.
+- **Ready tables** `slabs` and `bags` carry the plant's own rules (the latest Q.C. row
+  counts, shift days, re-used bag numbers), so the chatbot is told to build on them.
+  Every table with a Timestamp also has `_day` (the shift day) and `_shift`.
+- **Read-only by construction.** The query runs on a copy of those tables made in memory
+  for that one question (SQLite, built into Node 22.13+), in a bare child process with no
+  database password or tokens, killed after 12 seconds. Only a single `SELECT` is
+  accepted; the copy is thrown away afterwards. Nothing can be written to the real data.
+- **A query's result** can be read by the chatbot (100 rows), sent into the chat in full
+  (`send_table`) or drawn in a report as a table or chart (`source: "sql"`), with what it
+  works out printed under it. Days written `{yesterday}`, `{today-7}`,
+  `{this_month_start}` are filled in when it runs, so a saved or scheduled report built
+  on a query stays current.
+- **What is and is not guaranteed.** The figures are real and the query really ran. *How*
+  the tables were related is the chatbot's own reading, and a wrong join gives a wrong
+  figure that looks right. So: the chatbot is told to say which columns it matched, to
+  check a join that comes back empty or odd, and every query it writes is kept with its
+  question under Telegram & Reports → Help chatbot → Recent questions. For figures that
+  matter and are asked for often, a ready tool (like `bags`) is still the safer thing.
+
+`server/test/custom-reports.ts` runs all of this end to end on an empty database.
 
 - Only people connected to Slabworks get answers: private chat, or in a group when the
   bot is @mentioned or replied to. Someone not yet connected sends it the code from

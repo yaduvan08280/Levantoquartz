@@ -78,6 +78,41 @@ export function addDays(day: string, n: number): string {
   const [y, m, d] = day.split('-').map(Number);
   return isoDay(new Date(y, m - 1, d + n));
 }
+/**
+ * A day as people and saved reports name it, as a shift day: "today",
+ * "yesterday", "2026-12-21", and the relative ones a saved or scheduled report
+ * needs so it stays current each time it runs: "today-7" (7 days back),
+ * "this_week_start" / "last_week_start" / "last_week_end" (weeks start on
+ * Monday), "this_month_start" / "last_month_start" / "last_month_end",
+ * "this_year_start".
+ */
+export function resolveDay(v: unknown, today = currentShiftDay()): string {
+  const s = String(v == null ? '' : v).trim().toLowerCase().replace(/[\s-]+(?=[a-z])/g, '_');
+  if (!s || s === 'today') return today;
+  if (s === 'yesterday') return addDays(today, -1);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const rel = /^today\s*([+-])\s*(\d{1,4})$/.exec(s);
+  if (rel) return addDays(today, (rel[1] === '-' ? -1 : 1) * Number(rel[2]));
+  const [y, m, d] = today.split('-').map(Number);
+  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7;          // Monday = 0
+  switch (s) {
+    case 'this_week_start': return addDays(today, -dow);
+    case 'last_week_start': return addDays(today, -dow - 7);
+    case 'last_week_end': return addDays(today, -dow - 1);
+    case 'this_month_start': return isoDay(new Date(y, m - 1, 1));
+    case 'last_month_start': return isoDay(new Date(y, m - 2, 1));
+    case 'last_month_end': return isoDay(new Date(y, m - 1, 0));
+    case 'this_year_start': return isoDay(new Date(y, 0, 1));
+  }
+  throw new Error('Give a day as YYYY-MM-DD, "today", "yesterday", "today-7", or one of this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start.');
+}
+/** Whether a day is written relative to today (so a saved report moves with the calendar). */
+export const isRelativeDay = (v: unknown) => !/^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim());
+/** The Monday of a day's week. */
+export function weekStart(day: string): string {
+  const [y, m, d] = day.split('-').map(Number);
+  return addDays(day, -((new Date(y, m - 1, d).getDay() + 6) % 7));
+}
 export function shiftOf(d: Date): { day: string; shift: Shift } {
   const h = d.getHours();
   if (h >= 8 && h < 20) return { day: isoDay(d), shift: 'Day' };

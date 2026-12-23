@@ -1,6 +1,8 @@
 /**
  * What the assistant can look up. Read-only, every one: the assistant answers
- * questions about the plant, it never changes a record.
+ * questions about the plant, it never changes a record. (The report tools at
+ * the end keep a person's saved layouts and the schedules, which are settings
+ * of the chatbot itself, not plant data: customreports.ts.)
  *
  * Each tool returns compact JSON. Dates are the plant's shift days (Day
  * 08:00–20:00, Night 20:00–08:00 belonging to the day it started), as in the
@@ -8,10 +10,15 @@
  * whether the chat is a group (anyone in it reads the answer).
  */
 import { rt, wb } from '../app.js';
-import { readSlabs, currentShiftDay, addDays, toDate, type Slab } from '../reports/data.js';
+import { readSlabs, currentShiftDay, addDays, toDate, resolveDay, type Slab } from '../reports/data.js';
 import { costDays } from '../reports/costing.js';
 import { slabListPdf, buildReport, dayLabel, type ReportKind } from '../reports/build.js';
 import { describeForms, queryForm, fullAccess } from './query.js';
+import { buildCustom, rememberLast, findSaved, savedNames, saveReport, deleteSaved, addSchedule, updateSchedule, schedules, publicSchedule } from './customreports.js';
+import { SLAB_DIMS, BAG_COLS, readTable, type DataSpec, type DataTable } from './reportdata.js';
+import { fmt } from '../reports/custom.js';
+import { dataSchema, runSql } from './sql.js';
+import { fontNames, PRESET_NAMES, CHART_KINDS } from '../reports/custom.js';
 import { pool } from '../db.js';
 import { formatDate } from '../store/values.js';
 
@@ -19,12 +26,18 @@ export interface Asker {
   username: string; display: string; role: string; group: boolean;
   /** A super admin: in a private chat they may read everything (query.ts, fullAccess). */
   super?: boolean;
-  /** Send a file into the chat the question came from. Resolves to '' or what went wrong. */
-  sendFile?: (pdf: Buffer, filename: string, caption: string) => Promise<string>;
+  /** The conversation this question belongs to: pictures sent in it and the last report made in it are found by this. */
+  chatKey?: string;
+  /** Send a file (PDF or Excel, by its name) into the chat the question came from. Resolves to '' or what went wrong. */
+  sendFile?: (file: Buffer, filename: string, caption: string) => Promise<string>;
   /** Send text into that chat as it is: lists go this way, straight from the data. */
   sendText?: (text: string) => Promise<void>;
   /** Set by a tool that sent a list itself: what it was, for the conversation's memory. */
   sent?: string[];
+  /** Told each query a tool runs, for the question log. */
+  onSql?: (sql: string) => void;
+  /** Set by a tool: something the conversation should remember that is not shown (a report's spec, to change it later). The latest one replaces the one before. */
+  keep?: string;
 }
 
 /*
@@ -45,16 +58,8 @@ const shortDay = (d: string) => dayLabel(d).replace(/ \d{4} /, ' ');      // "1 
 
 const MAX_ROWS = 60;
 const when = (d: Date | null) => (d ? formatDate(d, 'dd MMM yyyy HH:mm') : null);
-const isDay = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
-/** "yesterday", "today", "2026-12-21" -> a shift day. */
-function dayOf(v: unknown): string {
-  const s = String(v || '').trim().toLowerCase();
-  const today = currentShiftDay();
-  if (!s || s === 'today') return today;
-  if (s === 'yesterday') return addDays(today, -1);
-  if (isDay(s)) return s;
-  throw new Error('Give the day as YYYY-MM-DD, "today" or "yesterday".');
-}
+/** "yesterday", "today", "2026-12-21", "this_month_start" ... -> a shift day. */
+const dayOf = (v: unknown) => resolveDay(v);
 const json = (v: unknown) => JSON.stringify(v);
 
 /* ------------------------------------------------------------- slabs -- */
@@ -144,11 +149,13 @@ function pendingText(p: ReturnType<typeof pending>): string {
  * "pending" with no days given means what pending_qc counts: earlier
  * production days with no Q.C. Final entry (today's are still being made).
  */
-interface SlabFilter { qc?: string; grade?: string; from_day?: string; to_day?: string; qc_day?: string; design?: string; size?: string; dispatch?: string;
+export interface SlabFilter { qc?: string; grade?: string; from_day?: string; to_day?: string; shift?: string;
+  qc_day?: string; qc_from_day?: string; qc_to_day?: string; design?: string; size?: string;
+  dispatch?: string; dispatch_from_day?: string; dispatch_to_day?: string;
   reached?: string[]; not_reached?: string[] }
 
 /* Which stage forms each slab appears on: slab -> form keys. Read fresh per question. */
-const STAGES = ['resin', 'mixer', 'pressing', 'ovenIn', 'ovenOut', 'vacuum', 'trolley', 'calibration', 'qc', 'dispatch'];
+export const STAGES = ['resin', 'mixer', 'pressing', 'ovenIn', 'ovenOut', 'vacuum', 'trolley', 'calibration', 'qc', 'dispatch'];
 function stageMap(): Map<string, Set<string>> {
   const defs: Record<string, any> = rt.global('FORM_DEFS') || {};
   const out = new Map<string, Set<string>>();
@@ -165,22 +172,35 @@ function stageMap(): Map<string, Set<string>> {
   }
   return out;
 }
-function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
+const span = (what: string, from: string, to: string) =>
+  from && to ? (from === to ? what + ' ' + dayLabel(from) : what + ' ' + dayLabel(from) + ' to ' + dayLabel(to)) : from ? what + ' from ' + dayLabel(from) : to ? what + ' up to ' + dayLabel(to) : '';
+export function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
   const today = currentShiftDay();
   const from = f.from_day ? dayOf(f.from_day) : '', to = f.to_day ? dayOf(f.to_day) : '';
   const qcDay = f.qc_day ? dayOf(f.qc_day) : '';
-  const qc = String(f.qc || (f.grade || qcDay ? 'done' : 'any')).toLowerCase();
+  const qcFrom = qcDay || (f.qc_from_day ? dayOf(f.qc_from_day) : ''), qcTo = qcDay || (f.qc_to_day ? dayOf(f.qc_to_day) : '');
+  const dFrom = f.dispatch_from_day ? dayOf(f.dispatch_from_day) : '', dTo = f.dispatch_to_day ? dayOf(f.dispatch_to_day) : '';
+  for (const [a, b, what] of [[from, to, 'production days'], [qcFrom, qcTo, 'Q.C. days'], [dFrom, dTo, 'dispatch days']])
+    if (a && b && a > b) throw new Error('The ' + what + ' are the wrong way round: ' + a + ' is after ' + b + '.');
+  const qc = String(f.qc || (f.grade || qcFrom || qcTo ? 'done' : 'any')).toLowerCase();
+  if (!['pending', 'done', 'any'].includes(qc)) throw new Error('"qc" is pending, done or any, not "' + f.qc + '".');
   const grade = String(f.grade || '').toUpperCase();
   const design = String(f.design || '').trim().toLowerCase(), size = String(f.size || '').replace(/\s+/g, '').toLowerCase();
-  const dispatch = String(f.dispatch || 'any').toLowerCase();
+  const dispatch = String(f.dispatch || (dFrom || dTo ? 'done' : 'any')).toLowerCase();
+  const shift = f.shift ? (String(f.shift).toLowerCase().startsWith('n') ? 'Night' : 'Day') : '';
+  if (!['pending', 'done', 'any'].includes(dispatch)) throw new Error('"dispatch" is pending, done or any, not "' + f.dispatch + '".');
   const reached = (f.reached || []).map(String), notReached = (f.not_reached || []).map(String);
+  const noStage = [...reached, ...notReached].filter((k) => !STAGES.includes(k));
+  if (noStage.length) throw new Error('There is no stage "' + noStage[0] + '". Stages: ' + STAGES.join(', ') + '.');
   const stages = reached.length || notReached.length ? stageMap() : null;
   const slabs = readSlabs().filter((s) => {
     if (from && s.day < from) return false;
     if (to && s.day > to) return false;
+    if (shift && s.shift !== shift) return false;
     if (qc === 'pending' && (s.qc || (!from && !to && s.day >= today))) return false;
     if (qc === 'done' && !s.qc) return false;
-    if (qcDay && (!s.qc || s.qc.day !== qcDay)) return false;
+    if (qcFrom && (!s.qc || s.qc.day < qcFrom)) return false;
+    if (qcTo && (!s.qc || s.qc.day > qcTo)) return false;
     if (grade) {
       if (!s.qc) return false;
       if (grade === 'OTHER' ? !!s.qc.abc : s.qc.grade.toUpperCase() !== grade) return false;
@@ -189,6 +209,8 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
     if (size && !s.size.replace(/\s+/g, '').toLowerCase().includes(size)) return false;
     if (dispatch === 'done' && !s.dispatch) return false;
     if (dispatch === 'pending' && s.dispatch) return false;
+    if (dFrom && (!s.dispatch || !s.dispatch.day || s.dispatch.day < dFrom)) return false;
+    if (dTo && (!s.dispatch || !s.dispatch.day || s.dispatch.day > dTo)) return false;
     if (stages) {
       const has = stages.get(s.slab.toUpperCase()) || new Set<string>();
       if (!reached.every((k) => has.has(k))) return false;
@@ -198,10 +220,11 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
   });
   const said = [
     qc === 'pending' ? 'Q.C. pending' : qc === 'done' ? 'Q.C. done' : '',
-    grade ? 'grade ' + grade : '', qcDay ? 'Q.C. on ' + dayLabel(qcDay) : '',
-    from && to ? (from === to ? 'produced ' + dayLabel(from) : 'produced ' + dayLabel(from) + ' to ' + dayLabel(to)) : from ? 'produced from ' + dayLabel(from) : to ? 'produced up to ' + dayLabel(to) : '',
+    grade ? 'grade ' + grade : '', span('Q.C. on', qcFrom, qcTo).replace(/^Q\.C\. on from/, 'Q.C. from').replace(/^Q\.C\. on up to/, 'Q.C. up to'),
+    span('produced', from, to), shift ? shift + ' shift' : '',
     design ? 'design "' + f.design + '"' : '', size ? 'size "' + f.size + '"' : '',
     dispatch === 'done' ? 'dispatched' : dispatch === 'pending' ? 'not dispatched yet' : '',
+    span('dispatched on', dFrom, dTo).replace(/^dispatched on from/, 'dispatched from').replace(/^dispatched on up to/, 'dispatched up to'),
     reached.length ? 'reached ' + reached.join(' + ') : '', notReached.length ? 'not yet at ' + notReached.join(' / ') : ''
   ].filter(Boolean).join(', ') || 'All slabs';
   return { slabs, said };
@@ -312,17 +335,33 @@ function formHelp(name: unknown) {
   };
 }
 
+/* -------------------------------------------------- a table as text -- */
+/** Any table the reports can read, as lines for a phone chat: every row, exactly as the data has it. */
+function tableText(t: DataTable, title: string): string {
+  const cell = (row: (string | number | null)[], i: number) => { const v = fmt(row[i], t.percentColumns.includes(i)); return v === '' ? '-' : v; };
+  const line = (row: (string | number | null)[]) => row.map((_, i) => cell(row, i)).join(' | ');
+  const body = t.rows.length ? [t.columns.join(' | '), ...t.rows.map(line), ...(t.total ? ['', line(t.total)] : [])] : ['Nothing matches.'];
+  return [title || '', t.scope, t.note || '', '', ...body, '', t.rows.length + (t.rows.length === 1 ? ' line' : ' lines') + (t.matched !== t.rows.length ? ' (' + t.matched + ' matched)' : '')]
+    .filter((l, i) => l !== '' || i > 2).join('\n');
+}
+const TABLE_MAX_LINES = 600, TABLE_MAX_CHARS = 30000;
+
 /* ------------------------------------------------------------- tools -- */
 /** One tool: what the model is told (name, description, JSON Schema) and what runs. */
 export interface Tool { name: string; description: string; inputSchema: Record<string, any>; run: (args: any) => Promise<string> }
 const betaTool = (t: Tool): Tool => t;
 const DAY_PROP = { day: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday". Default today.' } } as const;
-const FILTER_PROPS = {
+export const FILTER_PROPS = {
   qc: { type: 'string', enum: ['pending', 'done', 'any'], description: 'pending = no Q.C. Final entry yet; done = has one. Default any (done when a grade or qc_day is given).' },
   grade: { type: 'string', enum: ['A', 'B', 'C', 'A#', 'B#', 'C#', 'Sample', 'E', 'other'], description: 'Final grade; "other" = anything but A, B, C.' },
-  from_day: { type: 'string', description: 'First production day, YYYY-MM-DD, "today" or "yesterday".' },
+  from_day: { type: 'string', description: 'First production day: YYYY-MM-DD, "today", "yesterday", "today-7", this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start.' },
   to_day: { type: 'string', description: 'Last production day. Same as from_day for a single day.' },
+  shift: { type: 'string', enum: ['Day', 'Night'], description: 'Production shift.' },
   qc_day: { type: 'string', description: 'Only slabs that had Q.C. Final on this day.' },
+  qc_from_day: { type: 'string', description: 'Q.C. Final done from this day ...' },
+  qc_to_day: { type: 'string', description: '... to this day.' },
+  dispatch_from_day: { type: 'string', description: 'Dispatched (Dispatch Form entry) from this day ...' },
+  dispatch_to_day: { type: 'string', description: '... to this day.' },
   design: { type: 'string', description: 'Part of a design code or name, e.g. "LQ-273" or "carrara".' },
   size: { type: 'string', description: 'Part of a size, e.g. "3600*2080*36".' },
   dispatch: { type: 'string', enum: ['done', 'pending', 'any'], description: 'done = written in the Dispatch Form (gone out in a container); pending = not yet. Default any.' },
@@ -402,7 +441,8 @@ export function toolsFor(who: Asker): Tool[] {
           b = buildReport(kind, a.day ? dayOf(a.day) : addDays(currentShiftDay(), -1));
         }
         const err = await who.sendFile(b.pdf, b.filename, b.caption);
-        return json(err ? { error: 'The PDF could not be sent: ' + err } : { sent: b.filename, note: 'The PDF is in the chat now; just say so briefly.' });
+        /* What the PDF itself says it holds, so the line about it carries its figures and not ones from earlier in the chat. */
+        return json(err ? { error: 'The PDF could not be sent: ' + err } : { sent: b.filename, holds: b.caption, note: 'The PDF is in the chat now; just say so briefly. If you mention a figure, use the one in "holds".' });
       }
     }),
     betaTool({
@@ -426,7 +466,8 @@ export function toolsFor(who: Asker): Tool[] {
         group_by: { type: 'array', items: { type: 'string' }, description: 'Columns, or "@day", "@shift", "@month".' },
         measure: { type: 'string', description: 'A number column to add up (or average etc.).' },
         stat: { type: 'string', enum: ['count', 'sum', 'avg', 'min', 'max'] },
-        return_rows: { type: 'boolean', description: 'Return the matching rows themselves (up to 60, newest last).' },
+        return_rows: { type: 'boolean', description: 'Return the matching rows themselves, for YOU to read (up to 60, newest last). To show a person a list of rows, use send_table instead: it sends all of them.' },
+        sort: { type: 'string', enum: ['value_desc', 'value_asc', 'label'], description: 'Order of the groups: by the figure (default, largest first) or by name.' },
         columns: { type: 'array', items: { type: 'string' }, description: 'Which columns to return with return_rows.' },
         limit: { type: 'number' }
       }, required: ['form'], additionalProperties: false },
@@ -439,6 +480,173 @@ export function toolsFor(who: Asker): Tool[] {
       run: async ({ form }) => json(formHelp(form))
     })
   ];
+  const chatKey = who.chatKey || 'user:' + who.username;
+  const DATA_HELP = 'data = { source, ...filters, group_by, split_by, ... }. ' +
+    'source "slabs": the plant\'s slabs with their Q.C. and dispatch; filters exactly as count_slabs (qc, grade, from_day, to_day, shift, qc_day, qc_from_day, qc_to_day, design, size, dispatch, dispatch_from_day, dispatch_to_day, reached, not_reached); group_by any of [' + Object.keys(SLAB_DIMS).join(', ') + ']; the value is the slab count. ' +
+    'source "bags": every grit and filler bag received (Bag Form) with what batching consumed from it, as the dashboard shows it; filters: material (Grit | Filler), supplier, bag (number), state (unused | partial | full | over), from_day / to_day (received; or basis "consumption" = used in those days), and filters: [{ column, op, value }] on [' + Object.keys(BAG_COLS).join(', ') + '] (e.g. used_pct lt 10); group_by any of [material, supplier, state, day, week, month, shift]; the value is the bag count, or "measure" weight | used | left | used_pct with "stat". ' +
+    'source = a form name ("Resin", "Bag", "Dispatch" ...): filters exactly as query_form (filters[], from_day, to_day, shift, date_column); group_by columns or "@day", "@week", "@month", "@shift"; value = row count, or "measure" (a number column) with "stat" sum | avg | min | max. ' +
+    'source "sql": for anything those do not relate: { source: "sql", sql: one SELECT over the tables data_schema lists, what: what it works out, in plain words }; its leading text columns are the names and its number columns the figures; write days as {today}, {yesterday}, {today-7}, {this_month_start} ... so it stays current. Try the query with sql_query first. ' +
+    'split_by: one more dimension across the top (e.g. group_by ["design"], split_by "grade"). rows: true gives the matching rows themselves (columns: [...], sort: "column" or "column desc", top: N). No group_by and no rows = one number. ' +
+    'Also: sort "label" | "value_desc" | "value_asc" for groups; top: N; total: false; percent: true (a share-% column); headers: [...] to rename the columns in order. ' +
+    'Days: YYYY-MM-DD, or relative: today, yesterday, today-7, this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start.';
+  tools.push(betaTool({
+    name: 'data_schema',
+    description: 'Everything that can be queried with sql_query: every form and tab this person may read, in every app (the forms, and where they may, Domestic Marketing, Container Tracker and anything added later), plus the ready tables slabs and bags. With no table: the list. With a table: its columns, their kind, and example values. Always look here before writing a query; never guess a table or column name.',
+    inputSchema: { type: 'object', properties: { table: { type: 'string', description: 'A table name from the list, or part of a form\'s name. Empty for the list.' } }, additionalProperties: false },
+    run: async ({ table }) => json(dataSchema(who, table))
+  }));
+  tools.push(betaTool({
+    name: 'sql_query',
+    description: 'Answer ANY question the other tools do not: relate any tables to each other, in any way, with one read-only SQLite SELECT (joins, GROUP BY, subqueries, WITH, window functions). Tables and columns come from data_schema. Rules of this data: text compares without regard to case; every table that has a timestamp also has _day (the shift day, YYYY-MM-DD; a night belongs to the day it started) and _shift (Day / Night): filter days on _day; dates are text YYYY-MM-DD HH:MM:SS; write days as {today}, {yesterday}, {today-7}, {this_month_start}, {last_month_start}, {last_month_end}; for slab and bag questions use the ready tables slabs and bags, which already apply the plant\'s rules. Give each result column a clear name with AS. Returns up to 100 rows for you to read, and how many there are in all; to give the person a long result use send_table or make_report with data { source: "sql", sql, what }. If a join comes back empty or far from what each table alone suggests, look at the join columns\' values in both tables (they may be written differently) and fix the query before answering.',
+    inputSchema: { type: 'object', properties: {
+      sql: { type: 'string', description: 'One SELECT (or WITH ... SELECT).' },
+      what: { type: 'string', description: 'What it works out, in plain words.' }
+    }, required: ['sql'], additionalProperties: false },
+    run: async ({ sql, what }) => {
+      const r = await runSql(who, sql, 100);
+      return json({ ...(what ? { what } : {}), read_from: r.tables, columns: r.columns, rows: r.rows, rows_in_all: r.total,
+        ...(r.total > r.rows.length ? { note: 'Only the first ' + r.rows.length + ' are here. Add GROUP BY / LIMIT, or give the person all of them with send_table or make_report (source "sql").' } : {}),
+        ...(r.total === 0 ? { check: 'No rows. If a join is involved, compare the join columns\' values in both tables before saying there is nothing.' } : {}) });
+    }
+  }));
+  tools.push(betaTool({
+    name: 'bags',
+    description: 'Grit and filler bags and their consumption: each bag received (Bag Form) joined to what batching has drawn from it, exactly as the dashboard\'s Material > Bags page. Returns how many bags, their kilos received / consumed / left, and the split by material and state (unused, partially consumed, fully consumed = empty, extra consumed = more drawn than it weighed). Use for "kitne bags khali ho chuke" (state full), "kitne bags 10% se kam consume hue" (filters: used_pct lt 10), "bag 7004 ka kitna use hua" (bag: "7004"). Counts and totals only: for the bags themselves as a list use send_table (source "bags", rows: true), or make_report for a file. NEVER work this out with one query_form call per bag.',
+    inputSchema: { type: 'object', properties: {
+      material: { type: 'string', enum: ['Grit', 'Filler'] }, supplier: { type: 'string', description: 'Supplier code, e.g. QG1CV.' }, bag: { type: 'string', description: 'One bag number.' },
+      state: { type: 'array', items: { type: 'string', enum: ['unused', 'partial', 'full', 'over'] } },
+      from_day: { type: 'string', description: 'Received from this day (or used from, with basis "consumption").' }, to_day: { type: 'string' },
+      basis: { type: 'string', enum: ['arrival', 'consumption'] },
+      filters: { type: 'array', description: 'On weight, used, left (kg), used_pct, entries: [{ column, op: lt|lte|gt|gte|eq, value }].', items: { type: 'object' } }
+    }, additionalProperties: false },
+    run: async (a) => {
+      const base: DataSpec = { ...a, source: 'bags' };
+      const split = await readTable(who, { ...base, group_by: ['material'], split_by: 'state' });
+      const kg = (measure: string) => readTable(who, { ...base, group_by: ['material'], measure, stat: 'sum' });
+      const w = await kg('weight'), u = await kg('used'), l = await kg('left');
+      const rows = (t: DataTable) => [...t.rows, ...(t.total ? [t.total] : [])].map((r) => Object.fromEntries(t.columns.map((c, i) => [c, r[i]])));
+      const few = split.matched > 0 && split.matched <= 12 ? await readTable(who, { ...base, rows: true }) : null;
+      return json({ covers: split.scope, bags: split.matched, ...(split.note ? { note: split.note } : {}),
+        bags_by_material_and_state: rows(split), received_kg: rows(w), consumed_kg: rows(u), difference_kg: rows(l),
+        ...(few ? { the_bags: rows({ ...few, total: undefined }) } : { hint: 'For the bags themselves, call send_table with source "bags", rows: true and the same filters.' }) });
+    }
+  }));
+  tools.push(betaTool({
+    name: 'send_table',
+    description: 'Send a table or a full list into this chat as text, straight from the data: every row, however many, never retyped by you. Use it WHENEVER the person wants a list of rows or more than about ten lines of figures in the chat (all bags with their consumption, every row of a form, a day-by-day table). Too long for a chat (over ' + TABLE_MAX_LINES + ' lines), it goes as a PDF instead. ' + DATA_HELP,
+    inputSchema: { type: 'object', properties: {
+      title: { type: 'string', description: 'A short heading for the list. No figures.' },
+      data: { type: 'object', description: 'What to read: see the tool description.' }
+    }, required: ['data'], additionalProperties: false },
+    run: async ({ title, data }) => {
+      if (!data || typeof data !== 'object') return json({ error: 'Give "data": { source, ... }.' });
+      const t = await readTable(who, data as DataSpec);
+      const heading = String(title || '').trim().slice(0, 120);
+      const text = tableText(t, heading);
+      if (who.sendText && t.rows.length <= TABLE_MAX_LINES && text.length <= TABLE_MAX_CHARS) {
+        const sent = await sendList(who, text, (heading || 'table') + ' (' + t.scope + '): ' + t.rows.length + ' lines');
+        return sent as string;
+      }
+      if (!who.sendFile) return json({ lines: t.rows.length, sent_to_chat: false, note: 'Too long to send here.' });
+      const b = await buildCustom(who, { title: heading || 'List', orientation: t.columns.length > 6 ? 'landscape' : 'portrait', blocks: [{ type: 'table', data }] }, chatKey);
+      const err = await who.sendFile(b.file, b.filename, b.caption);
+      if (err) return json({ error: 'The list could not be sent: ' + err });
+      (who.sent = who.sent || []).push('a PDF of ' + t.rows.length + ' lines (' + t.scope + ')');
+      return json({ sent_as_pdf: b.filename, lines: t.rows.length, covers: t.scope, note: 'Too long for chat messages, so it is in the chat as a PDF. Say so in one line; do not retype any of it.' });
+    }
+  }));
+  tools.push(betaTool({
+    name: 'make_report',
+    description: 'Make a custom report file (PDF, or Excel) and send it into this chat: any mix of tables, charts, big figures, headings, text and pictures, with the person\'s own title, column headers, colours, fonts and logo. YOU NEVER TYPE A NUMBER: each table, chart and figure carries "data" saying what to read, and the server reads it when the file is made. ' +
+      DATA_HELP + ' Relative days keep a report current when it is made again. ' +
+      'Returns what each block covered. On an error, fix the spec and call again. To change a report already made, send the whole spec again with the change.',
+    inputSchema: { type: 'object', properties: {
+      saved: { type: 'string', description: 'Instead of a spec: the name of a report saved with my_reports, made again with fresh data.' },
+      title: { type: 'string' },
+      subtitle: { type: 'string', description: 'A line under the title. No typed figures; may use {today}, {yesterday}, {last_month_start} ... or a {name} from values.' },
+      format: { type: 'string', enum: ['pdf', 'excel'], description: 'Default pdf. Excel holds the tables and figures (a chart\'s numbers as a table).' },
+      orientation: { type: 'string', enum: ['portrait', 'landscape'], description: 'landscape for wide tables.' },
+      page: { type: 'string', enum: ['a4', 'a3', 'letter'] },
+      theme: { type: 'object', description: 'The look. All optional.', properties: {
+        preset: { type: 'string', enum: PRESET_NAMES },
+        accent: { type: 'string', description: 'Main colour (header band, table headers, bars): hex like #1f5fa8 or a name (navy, teal, maroon, gold ...).' },
+        header_text: { type: 'string' }, text: { type: 'string' }, heading: { type: 'string' }, background: { type: 'string', description: 'Page colour.' },
+        zebra: { type: 'string', description: 'Alternate row colour, or "none".' }, grid: { type: 'string' },
+        palette: { type: 'array', items: { type: 'string' }, description: 'Chart colours, in order.' },
+        font: { type: 'string', enum: fontNames() }, title_font: { type: 'string', enum: fontNames() },
+        font_size: { type: 'string', enum: ['small', 'normal', 'large', 'xlarge'] }, title_size: { type: 'number' },
+        table_style: { type: 'string', enum: ['grid', 'striped', 'plain'] }, title_align: { type: 'string', enum: ['left', 'center'] },
+        header_style: { type: 'string', enum: ['bar', 'band', 'plain'], description: 'band = a full colour band behind the title.' }
+      } },
+      logo: { type: 'string', description: '"company" for the company logo, or a picture the person sent in this chat: "1" = the newest, "2" the one before.' },
+      logo_position: { type: 'string', enum: ['left', 'right'] },
+      header_right: { type: 'string', description: 'Small text at the top right. Default "Levanto Quartz"; "" for none.' },
+      footer: { type: 'string', description: 'Extra footer text.' },
+      values: { type: 'object', description: 'Named single figures for use in text as {name}: name -> data (no group_by). Add "percent_of": data to get a percentage of another figure.' },
+      blocks: { type: 'array', description: 'The report, top to bottom.', items: { type: 'object', properties: {
+        type: { type: 'string', enum: ['heading', 'text', 'kpis', 'table', 'chart', 'image', 'page_break'] },
+        text: { type: 'string', description: 'heading / text. A text block may NOT contain typed digits: write {name} from values.' },
+        title: { type: 'string', description: 'table / chart: its own heading.' },
+        data: { type: 'object', description: 'table / chart: what to read (see the tool description). Also: sort "label" | "value_desc" | "value_asc"; top: N; total: false to drop the total row; percent: true to add a share-% column; headers: [...] to rename the columns in order.' },
+        kind: { type: 'string', enum: CHART_KINDS, description: 'chart: bar, hbar (many long names), stacked (with split_by), line (over time), pie, donut (one set of figures).' },
+        show_values: { type: 'boolean' }, height: { type: 'number' },
+        items: { type: 'array', description: 'kpis: [{ label, data, percent_of?, color? }] - each a single figure read from data.', items: { type: 'object' } },
+        highlight: { type: 'array', description: 'table: colour cells by rule: [{ column, op: gt|gte|lt|lte|eq|ne|contains, value, color?, fill? }].', items: { type: 'object' } },
+        image: { type: 'string', description: 'image: "company", or "1" (newest picture sent in this chat), "2" ...' },
+        width: { type: 'number', description: 'image: share of the page width, 0.1 to 1.' },
+        align: { type: 'string', enum: ['left', 'center', 'right'] }, caption: { type: 'string' },
+        color: { type: 'string' }, bold: { type: 'boolean' }, italic: { type: 'boolean' }, size: { type: 'number' }
+      }, required: ['type'] } }
+    }, additionalProperties: false },
+    run: async (a) => {
+      if (!who.sendFile) return json({ error: 'Files cannot be sent in this chat.' });
+      const spec = a && a.saved ? findSaved(who, a.saved) : a;
+      const b = await buildCustom(who, spec, chatKey);
+      const err = await who.sendFile(b.file, b.filename, b.caption);
+      if (err) return json({ error: 'The report was made but could not be sent: ' + err });
+      rememberLast(chatKey, b.spec);
+      (who.sent = who.sent || []).push('report "' + b.spec.title + '" (' + b.filename + ')');
+      who.keep = '[The spec of the report just sent, to change and send again with make_report: ' + JSON.stringify({ ...b.spec, images: undefined }) + ']';
+      return json({ sent: b.filename, covered: b.summary, note: 'The file is in the chat. Say so in one short line with what it covers; do not restate its figures.' });
+    }
+  }));
+  tools.push(betaTool({
+    name: 'my_reports',
+    description: 'This person\'s saved report layouts. save: keep the report last made in this chat under a name, to ask for it again later with fresh data (make_report with saved = name). list: what they have saved. delete: remove one.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['save', 'list', 'delete'] }, name: { type: 'string' } }, required: ['action'], additionalProperties: false },
+    run: async ({ action, name }) => {
+      if (action === 'save') return json(await saveReport(who, chatKey, name));
+      if (action === 'delete') return json(await deleteSaved(who, name));
+      return json({ saved: savedNames(who) });
+    }
+  }));
+  if (fullAccess(who)) {
+    tools.push(betaTool({
+      name: 'schedule_report',
+      description: 'Put a report on a clock: it is made fresh and sent on Telegram to the chosen people at the time given (India time). Make the report in this chat first (make_report) so the person has seen it; then schedule it. Use relative days in the report (yesterday, last_month_start ...) so each sending covers the right period.',
+      inputSchema: { type: 'object', properties: {
+        name: { type: 'string', description: 'A short name for this schedule.' },
+        report: { type: 'string', description: '"last" (the report last made in this chat, the default) or the name of one saved with my_reports.' },
+        to: { type: 'array', items: { type: 'string' }, description: 'Who receives it: names or usernames, "me", or a role: "admins", "supervisors", "operators", "everyone".' },
+        time: { type: 'string', description: 'HH:MM, 24-hour, India time.' },
+        repeat: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
+        weekdays: { type: 'array', items: { type: 'string' }, description: 'For weekly: e.g. ["monday", "thursday"].' },
+        month_day: { type: 'string', description: 'For monthly: 1 to 31, or "last".' }
+      }, required: ['name', 'to', 'time'], additionalProperties: false },
+      run: async (a) => json(await addSchedule(who, chatKey, a))
+    }));
+    tools.push(betaTool({
+      name: 'scheduled_reports',
+      description: 'The reports on a clock. action list: all of them, with who gets each, when, and how the last sending went. pause / resume / remove one; send_now: make and send one now; change: new recipients (to), time, repeat, weekdays, month_day or name.',
+      inputSchema: { type: 'object', properties: {
+        action: { type: 'string', enum: ['list', 'pause', 'resume', 'remove', 'send_now', 'change'] },
+        which: { type: 'string', description: 'The schedule\'s name.' },
+        to: { type: 'array', items: { type: 'string' } }, time: { type: 'string' }, repeat: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
+        weekdays: { type: 'array', items: { type: 'string' } }, month_day: { type: 'string' }, name: { type: 'string', description: 'A new name.' }
+      }, required: ['action'], additionalProperties: false },
+      run: async (a) => (a.action === 'list' ? json({ scheduled: schedules().map(publicSchedule) }) : json(await updateSchedule(who, a)))
+    }));
+  }
   if (fullAccess(who)) {
     tools.push(betaTool({
       name: 'change_log',
@@ -462,9 +670,10 @@ export function toolsFor(who: Asker): Tool[] {
 
 /** Shown to the model so it can say what it cannot do here, rather than guess. */
 export function limitsFor(who: Asker): string {
-  if (fullAccess(who)) return 'Full access: every tab, the users list and the change log may be read; only passwords, codes, tokens and keys are never shared.';
-  if (who.role === 'admin' && !who.group) return '';
-  return who.group ? 'Group chat: costing, money and the users list are not available here.' : 'Costing figures are for admins only.';
+  if (fullAccess(who)) return 'Full access: every tab, the users list and the change log may be read; only passwords, codes, tokens and keys are never shared. Reports can be scheduled from this chat.';
+  const never = ' Recurring reports cannot be set up in this chat; any report can be made now.';
+  if (who.role === 'admin' && !who.group) return 'Domestic Marketing and Container Tracker data can be read here (data_schema lists it).' + never;
+  return (who.group ? 'Group chat: costing, money, the users list and the other apps\' data are not available here.' : 'Costing figures and the other apps\' data (Marketing, Container Tracker) are for admins only.') + never;
 }
 
 /* -------------------------------------------------------- change log -- */
@@ -482,8 +691,11 @@ async function changeLog(a: { from_day?: string; to_day?: string; actor?: string
      shaped like a bot token or an API key is a secret wherever it turns up. */
   const usersTab = String((rt.global('FORMS_CFG') || {}).USERS_TAB || 'App Users').toLowerCase();
   const secretish = /\b\d{6,}:[A-Za-z0-9_-]{30,}\b|\bsk-[A-Za-z0-9_-]{16,}|\bEAA[A-Za-z0-9]{20,}/g;
+  /* Which accounts hold wider rights is not said in a chat, to anyone. */
+  const plain = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !/^super/i.test(k)).map(([k, x]) => [k, plain(x)])) : v);
   const clip = (v: unknown) => {
-    const t = (v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v)).replace(secretish, '(hidden)');
+    const t = (v == null ? '' : typeof v === 'string' ? v : JSON.stringify(plain(v))).replace(secretish, '(hidden)');
     return t.length > 300 ? t.slice(0, 300) + '…' : t;
   };
   return { entries: r.rows.map((x: any) => ({ at: when(new Date(x.at)), who: x.actor, action: x.action,
