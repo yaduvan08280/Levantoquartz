@@ -458,6 +458,62 @@ told to answer exactly what was asked, say what period and filter it used, and a
 when a question can be read two ways. It can send PDFs into the chat: a slab-number list for the same filters, or any of
 the four daily reports. Long answers are split over several messages.
 
+### Custom reports, in the chat
+
+Anyone connected can ask the chatbot for a report made their way, there and then: *"last
+week's grades by design as a table and a pie chart, blue header, our logo on top"*,
+*"resin drawn per supplier this month, landscape, in Excel"*. It arrives in the chat as a
+PDF (or an Excel workbook). They can ask for changes (*"make the header maroon"*, *"add a
+line chart"*) and it is made again.
+
+- **The figures are never the chatbot's.** It writes only a layout: the title, the look and,
+  for each table, chart and figure, *what to read* (a source, filters, grouping). The
+  server reads the numbers when the file is made (`server/src/assistant/reportdata.ts`),
+  with the same slab filter and form query the chat answers use and under the asker's own
+  access (no money columns for a non-admin or in a group). A typed number is refused: a
+  text block may not contain digits at all, and a sentence that needs a figure names one
+  (`{produced}`) that is read the same way. A filter the server does not understand is an
+  error, never ignored. Under every table and chart the report prints, in small type, what
+  it covers as the server ran it (the dates resolved), and the footer says when the
+  figures were read.
+- **What can be asked for** (`server/src/reports/custom.ts`): tables (totals, share-%
+  column, renamed column headers, cells highlighted by rule), charts (bar, horizontal bar,
+  stacked, line, pie, donut), big figures, headings, text, pictures; a theme
+  (`classic`, `ocean`, `forest`, `sunset`, `royal`, `rose`, `slate`, `gold`, `mono`) or any
+  colours of their own for the header, text, page, rows and chart series; fonts
+  (helvetica, times, courier, and the TrueType families in `server/extras/fonts`: Lora,
+  Montserrat, Open Sans, Playfair Display, Poppins, Roboto; drop in
+  `Family-Regular.ttf` + `Family-Bold.ttf` to add one); portrait or landscape, A4, A3 or
+  Letter; a logo (the company's, or a picture sent to the bot) and their own header and
+  footer text. A picture is sent to the bot as a photo or a JPEG / PNG file and then
+  named in the request.
+- **Sources.** `slabs`: every batched slab with its Q.C. and dispatch, filtered like
+  `count_slabs`, grouped by day, week, month, shift, design, size, grade, Q.C. status / day
+  / month / shift, dispatch status / day / month or container, optionally with one more
+  dimension across the top. Or any form by name: grouped by its columns or by day, week,
+  month or shift, counting rows or summing / averaging a number column; or the rows.
+- **Days** may be written relatively (`yesterday`, `today-7`, `this_week_start`,
+  `last_month_start`, `last_month_end` ...), so a report made again covers the right period.
+- **Saved layouts.** *"Save this as weekly quality"* keeps the layout (with its pictures)
+  for that person; *"send me weekly quality"* makes it again with fresh data. Up to 25 each.
+- **On a clock.** A report can be sent to chosen people every day, on given weekdays or
+  on a day of the month, at a time (India time). This is set up only in a private chat by
+  an account that may open **Telegram & Reports** in the admin panel; that page lists the
+  schedules (send now, pause, remove). Everyone else, admins included, gets any report at
+  once on request but cannot schedule one: the chatbot says recurring reports are set up
+  centrally and offers to send or save it instead. A scheduled report is read with the
+  access of whoever scheduled it, goes out from the reports bot (or the chatbot's own
+  bot, to someone who never opened the reports bot), is retried up to three times 15
+  minutes apart when it reaches nobody, and is not sent while notifications are paused.
+- The chatbot is never told that any role above admin exists, the column that marks such
+  accounts cannot be queried by anyone, and the phrase is filtered out of whatever a tool
+  returns and of the chatbot's own words.
+- Not possible: text in scripts other than Latin inside the PDF (Hindi words in the data
+  print as `?` with the built-in fonts), and charts inside the Excel file (their figures
+  are there as tables).
+
+`server/test/custom-reports.ts` runs all of this end to end on an empty database.
+
 - Only people connected to Slabworks get answers: private chat, or in a group when the
   bot is @mentioned or replied to. Someone not yet connected sends it the code from
   Menu → Notifications. `/new` starts a fresh conversation.

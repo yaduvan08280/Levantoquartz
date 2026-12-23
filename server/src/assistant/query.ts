@@ -22,13 +22,15 @@
  */
 import { rt, wb } from '../app.js';
 import type { Tab } from '../store/workbook.js';
-import { toDate, shiftOf, currentShiftDay, addDays } from '../reports/data.js';
+import { toDate, shiftOf, resolveDay, weekStart } from '../reports/data.js';
 import type { Asker } from './tools.js';
 
 const MONEY = /price|rate\b|amount|cost|value|₹|\brs\b|invoice\s*total/i;
 const SECRET = /pass|hash|salt|token|secret|api\s*key|telegram\s*code|\btg\s*code|link\s*code|tg\s*link/i;
 /** The super admin, in a private chat: everything but SECRET. */
 export const fullAccess = (who: Asker) => !!who.super && !who.group;
+/* A column that is not there for anyone, in any chat: not listed, not queryable. */
+const UNLISTED = /super\s*admin/i;
 const MAX_ROWS = 60, MAX_GROUPS = 120;
 const norm = (h: unknown) => String(h == null ? '' : h).replace(/\s+/g, ' ').trim();
 
@@ -62,15 +64,15 @@ function findForm(who: Asker, name: unknown): FormInfo {
   return f;
 }
 const moneyOk = (who: Asker) => (who.role === 'admin' || !!who.super) && !who.group;
-const allowed = (who: Asker, h: string) => !!h && !SECRET.test(h) && (moneyOk(who) || !MONEY.test(h));
+const allowed = (who: Asker, h: string) => !!h && !SECRET.test(h) && !UNLISTED.test(h) && (moneyOk(who) || !MONEY.test(h));
 function columns(f: FormInfo, who: Asker): string[] {
   return (f.tab.rows[0] || []).map(norm).filter((h) => allowed(who, h));
 }
 function colIndex(f: FormInfo, who: Asker, name: unknown): number {
   const want = norm(name).toLowerCase();
   const head = (f.tab.rows[0] || []).map(norm);
-  let i = head.findIndex((h) => h.toLowerCase() === want);
-  if (i < 0) i = head.findIndex((h) => h.toLowerCase().includes(want));
+  let i = head.findIndex((h) => h.toLowerCase() === want && !UNLISTED.test(h));
+  if (i < 0) i = head.findIndex((h) => h.toLowerCase().includes(want) && !UNLISTED.test(h));
   if (i < 0) throw new Error('"' + f.title + '" has no column "' + name + '". Columns: ' + columns(f, who).join(', '));
   if (SECRET.test(head[i])) throw new Error('That column is never shared: passwords are stored one-way (nobody can read them; reset one under Users in the admin panel), and codes, tokens and keys stay on the server.');
   if (!moneyOk(who) && MONEY.test(head[i])) throw new Error('That column is for admins, in a private chat.');
@@ -109,14 +111,7 @@ export interface QueryArgs {
   measure?: string; stat?: string;
   return_rows?: boolean; columns?: string[]; limit?: number;
 }
-function dayOf(v: unknown): string {
-  const s = String(v || '').trim().toLowerCase();
-  const today = currentShiftDay();
-  if (!s || s === 'today') return today;
-  if (s === 'yesterday') return addDays(today, -1);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  throw new Error('Give days as YYYY-MM-DD, "today" or "yesterday".');
-}
+const dayOf = (v: unknown) => resolveDay(v);
 function test(op: string, cell: string, value: unknown): boolean {
   const a = cell.trim().toLowerCase();
   const vals = (Array.isArray(value) ? value : [value]).map((x) => String(x == null ? '' : x).trim().toLowerCase());
@@ -138,7 +133,20 @@ function test(op: string, cell: string, value: unknown): boolean {
   }
 }
 
-export function queryForm(who: Asker, q: QueryArgs) {
+/** The rows a query matches, and how to read them: shared by the chat answer and the custom reports, so they always agree. */
+export interface Selection {
+  title: string;
+  /** What was run, in words, with the dates as resolved. */
+  said: string;
+  rows: number[];
+  /** A grouping key: a column, or "@day", "@shift", "@week", "@month" of the row's date. */
+  keyer: (g: string) => { label: string; key: (r: number) => string; time: boolean };
+  /** A column's cell as shown, and as a number. Both check the asker may read the column. */
+  text: (column: string) => { label: string; get: (r: number) => string };
+  number: (column: string) => { label: string; get: (r: number) => number | null };
+  defaultColumns: string[];
+}
+export function select(who: Asker, q: QueryArgs): Selection {
   const f = findForm(who, q.form);
   const t = f.tab;
   const head = (t.rows[0] || []).map(norm);
@@ -146,6 +154,7 @@ export function queryForm(who: Asker, q: QueryArgs) {
   const from = q.from_day ? dayOf(q.from_day) : '', to = q.to_day ? dayOf(q.to_day) : '';
   const shift = q.shift ? String(q.shift).toLowerCase().startsWith('n') ? 'Night' : 'Day' : '';
   if ((from || to || shift) && !dateCol) throw new Error('"' + f.title + '" has no Timestamp; name a date_column.');
+  if (from && to && from > to) throw new Error('from_day (' + from + ') is after to_day (' + to + ').');
   const filters = (q.filters || []).map((x) => ({ c: colIndex(f, who, x.column), op: String(x.op || 'eq').toLowerCase(), value: x.value, name: x.column }));
 
   const rows: number[] = [];
@@ -170,8 +179,33 @@ export function queryForm(who: Asker, q: QueryArgs) {
     f.title,
     from && to ? (from === to ? 'on ' + from : from + ' to ' + to) : from ? 'from ' + from : to ? 'up to ' + to : '',
     shift ? shift + ' shift' : '',
-    ...filters.map((x) => x.name + ' ' + x.op + (x.value !== undefined ? ' ' + JSON.stringify(x.value) : ''))
+    ...filters.map((x) => head[x.c - 1] + ' ' + x.op + (x.value !== undefined ? ' ' + JSON.stringify(x.value) : ''))
   ].filter(Boolean).join(', ');
+
+  const dayKey = (r: number) => (dayOfRow.get(r) || { day: '' }).day;
+  return {
+    title: f.title, said, rows,
+    keyer: (g) => {
+      const k = String(g).toLowerCase().replace(/^@/, '');
+      if (k === 'day') return { label: 'Day', key: dayKey, time: true };
+      if (k === 'shift') return { label: 'Shift', key: (r) => (dayOfRow.get(r) || { shift: '' }).shift, time: false };
+      if (k === 'week') return { label: 'Week starting', key: (r) => { const d = dayKey(r); return d ? weekStart(d) : ''; }, time: true };
+      if (k === 'month') return { label: 'Month', key: (r) => dayKey(r).slice(0, 7), time: true };
+      const c = colIndex(f, who, g);
+      return { label: head[c - 1], key: (r) => cellText(t, r, c), time: /date|time/i.test(head[c - 1]) };
+    },
+    text: (column) => { const c = colIndex(f, who, column); return { label: head[c - 1], get: (r) => cellText(t, r, c) }; },
+    number: (column) => { const c = colIndex(f, who, column); return { label: head[c - 1], get: (r) => num(t.get(r, c)) }; },
+    defaultColumns: columns(f, who).slice(0, 8)
+  };
+}
+
+export function queryForm(who: Asker, q: QueryArgs) {
+  const f = findForm(who, q.form);
+  const t = f.tab;
+  const head = (t.rows[0] || []).map(norm);
+  const sel = select(who, q);
+  const { rows, said } = sel;
 
   const measureCol = q.measure ? colIndex(f, who, q.measure) : 0;
   const stat = String(q.stat || (measureCol ? 'sum' : 'count')).toLowerCase();
@@ -187,14 +221,7 @@ export function queryForm(who: Asker, q: QueryArgs) {
   const out: any = { query: said, rows_matched: rows.length, ...agg(rows) };
 
   if (q.group_by && q.group_by.length) {
-    const keyers = q.group_by.map((g) => {
-      const k = String(g).toLowerCase();
-      if (k === '@day' || k === 'day') return (r: number) => (dayOfRow.get(r) || { day: '' }).day;
-      if (k === '@shift' || k === 'shift') return (r: number) => (dayOfRow.get(r) || { shift: '' }).shift;
-      if (k === '@month' || k === 'month') return (r: number) => ((dayOfRow.get(r) || { day: '' }).day || '').slice(0, 7);
-      const c = colIndex(f, who, g);
-      return (r: number) => cellText(t, r, c);
-    });
+    const keyers = q.group_by.map((g) => sel.keyer(g).key);
     const groups = new Map<string, number[]>();
     for (const r of rows) {
       const k = JSON.stringify(keyers.map((fn) => fn(r) || '(blank)'));

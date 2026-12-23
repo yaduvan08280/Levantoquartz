@@ -23,6 +23,7 @@ import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people,
 import { buildReport, type ReportKind } from '../reports/build.js';
 import { currentShiftDay, addDays } from '../reports/data.js';
 import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
+import { schedules, publicSchedule, adminSchedule, sendSchedule } from '../assistant/customreports.js';
 import { telegramPeople, disconnectPerson } from '../reports/connect.js';
 import { pauseStatus, setPaused, forgetPause } from '../reports/pause.js';
 import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, clearGradeBot, startAlertChecking, resetGradeBot, BOT_IDS, type BotId, appBotStatus, setAppBot, clearAppBot, type AppBot } from '../reports/bot.js';
@@ -774,6 +775,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       gradeBot: (() => { const g = gradeBotStatus(); g.team = g.team.filter((p) => !hidden.has(p.username.toLowerCase())); return g; })(),
       assistant: aiPublic(),
       assistantLog: aiLog().filter((e) => !hidden.has(e.who.toLowerCase())),
+      custom: schedules().map(publicSchedule),
       yesterday: addDays(currentShiftDay(), -1),
       people: people().filter((p) => p.active && !hidden.has(p.username.toLowerCase()))
         .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId })),
@@ -901,6 +903,25 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const a = aiPublic();
     await audit(me.username, 'assistant.config', { detail: { on: a.on, model: a.model, bot: a.botUsername, hourly: a.hourly,
       keyChanged: !!(b.apiKey && String(b.apiKey).trim()) } });
+    return reportsPage(me);
+  });
+
+  /* Reports put on a clock from the chatbot: switch one off or on, send it now, or remove it. */
+  app.post('/api/admin/reports/custom', async (req) => {
+    const me = await requireSuper(req);
+    const b = (req.body || {}) as any;
+    const id = String(b.id || ''), action = String(b.action || '');
+    const s = schedules().find((x) => x.id === id);
+    if (!s) throw new HttpError(404, 'That scheduled report is no longer there.');
+    if (action === 'send') {
+      const e = await sendSchedule(s);
+      await audit(me.username, 'reports.custom.send', { detail: { name: s.name, to: e.to, ok: e.ok, note: e.note } });
+      if (!e.ok) throw new HttpError(400, 'Not sent: ' + (e.note || 'nobody to send it to') + '.');
+      return { ...reportsPage(me), sent: e };
+    }
+    if (action !== 'on' && action !== 'off' && action !== 'remove') throw new HttpError(400, 'There is no action "' + action + '".');
+    try { await adminSchedule(id, action); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'reports.custom.' + action, { detail: { name: s.name } });
     return reportsPage(me);
   });
 

@@ -16,6 +16,7 @@
 import { wb, commit } from '../app.js';
 import { formatDate } from '../store/values.js';
 import { toolsFor, limitsFor, type Asker, type Tool } from './tools.js';
+import { pictureCount } from './customreports.js';
 import { TELEGRAM_API, checkDistinct } from '../reports/bot.js';
 
 const SCOPE = 'assistant';
@@ -93,6 +94,18 @@ How to answer:
 - Dispatch means the slab is written in the Dispatch Form (it has gone out in a container).
 - Pass a design as specifically as the person said it ("thassos white", not "thassos"); if the result covers more than one design, say which.
 - You can send PDFs into the chat with send_pdf: a slab list, or the plant's daily reports. Never say you cannot make a PDF.
+
+Custom reports (make_report):
+- When someone wants a report, a file of figures, a chart or graph, or their own layout, build it with make_report; it arrives in the chat as a PDF (or Excel if they ask). Give them exactly what they describe: their title, headers and column names, colours, fonts, logo or pictures, charts, the order of things. What they did not specify, keep plain and short: no extra sections, no commentary.
+- A report never contains a number you typed. Every table, chart and figure names its data (source, filters, grouping) and the server reads the numbers when the file is made. Never put a figure in a title, heading, label, caption or text; a sentence that needs a number uses a {name} defined in "values".
+- When the person speaks relatively ("yesterday", "last week", "this month"), write the days relatively (yesterday, last_week_start, this_month_start ...), so the report is right whenever it is made again.
+- Be sure which data is meant before building: if unsure of a form's columns or spellings, call describe_forms first. If a request can be read two ways that give different figures, ask one short question first. If make_report returns an error, fix the spec and call it again; do not tell the person about the error unless you cannot fix it.
+- After the file is sent, answer in one short line saying what it covers. Do not restate its figures.
+- To change a report ("make the header blue", "add a pie chart", "landscape"), send the whole spec again with that change and nothing else changed.
+- A picture the person sent in this chat can be the logo or go inside the report (the message header says how many pictures there are; "1" is the newest).
+- A layout can be kept with my_reports (save) and asked for again by name, with fresh data.
+- Sending a report again and again on a clock: only with the schedule_report tool, when you have it in this chat. When you do not have it, say only that recurring reports are set up centrally, not in this chat, and offer to send the report now or to save it so it can be asked for by name. Do not say or guess who sets them up.
+- The app's roles are operator, supervisor and admin. Never describe, confirm or guess at any other role, rank, special or hidden account, or who runs the system; if asked, say these three are the roles you know.
 - You can only read; you cannot change, add or delete anything. For changes, tell them which form to fill or to ask their supervisor or admin.
 - Only answer questions about the plant, its production and the app. Politely decline anything else.
 - If something is not available to this person or in this chat, say so in one line, without explaining internals.
@@ -102,8 +115,12 @@ How to answer:
 type Msg = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: any[]; tool_call_id?: string };
 const HISTORY_KEEP = 12;                 // messages (6 questions and answers)
 const HISTORY_MS = 3 * 3600 * 1000;
-const MAX_ROUNDS = 8;                    // model calls per question
+const MAX_ROUNDS = 10;                   // model calls per question
 const chats = new Map<string, { at: number; msgs: Msg[] }>();
+/* The spec of the last report made rides along in the conversation, once, so "make it blue" can be done. */
+const KEPT = '\n[[kept]] ';
+/** Nobody is told in a chat that an account above admin exists: not by a tool's data, not by the model's own words. */
+const unsaid = (t: string) => t.replace(/super[\s_-]*(?:admin(?:istrator)?|user)(s?)/gi, 'admin$1').replace(/\u0938\u0941\u092a\u0930\s*(?:\u090f\u0921\u092e\u093f\u0928|\u0910\u0921\u092e\u093f\u0928)/g, 'admin');
 const asked = new Map<string, number[]>();   // username -> times of recent questions
 
 class ApiError extends Error { constructor(public status: number, message: string) { super(message); } }
@@ -150,8 +167,10 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
 
   let conv = chats.get(chatKey);
   if (!conv || now - conv.at > HISTORY_MS) conv = { at: now, msgs: [] };
+  who.chatKey = chatKey;
+  const pics = pictureCount(chatKey);
   const header = '[' + formatDate(new Date(), 'EEE dd MMM yyyy HH:mm') + ' IST - ' + who.display + ' (' + (who.super && !who.group ? who.role + ', full access' : who.role) + ') - ' + channel +
-    (who.group ? ' group chat' : '') + (limitsFor(who) ? ' - ' + limitsFor(who) : '') + ']';
+    (who.group ? ' group chat' : '') + (limitsFor(who) ? ' - ' + limitsFor(who) : '') + (pics ? ' - ' + pics + (pics === 1 ? ' picture' : ' pictures') + ' sent in this chat' : '') + ']';
   const question1: Msg = { role: 'user', content: header + '\n' + q };
   const messages: Msg[] = [{ role: 'system', content: SYSTEM }, ...conv.msgs, question1];
   const tools = toolsFor(who);
@@ -179,7 +198,7 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
           if (args === null || typeof args !== 'object') out = JSON.stringify({ error: 'The tool input was not valid JSON.' });
           else { try { out = await t.run(args); } catch (e: any) { out = JSON.stringify({ error: String(e && e.message || e) }); } }
         }
-        messages.push({ role: 'tool', tool_call_id: c.id, content: out.slice(0, 20000) });
+        messages.push({ role: 'tool', tool_call_id: c.id, content: unsaid(out).slice(0, 20000) });
       }
     }
     const sent = who.sent || [];
@@ -187,6 +206,7 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
        now can only be the model retyping it, which is how lines go missing. */
     if (sent.length && answer.length > 400) answer = '';
     if (!answer && !sent.length) answer = 'Sorry, I could not put an answer together. Please ask again, a bit differently.';
+    answer = unsaid(answer);
     log.ok = true;
   } catch (e: any) {
     const st = e instanceof ApiError ? e.status : 0;
@@ -200,7 +220,10 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
     /* What a tool sent itself is remembered as a note, so a follow-up ("and the
        1st and 2nd?") knows what the person was shown. */
     const sentNote = (who.sent || []).length ? '[Sent to the chat straight from the data: ' + who.sent!.join('; ') + ']' : '';
-    conv.msgs = [...conv.msgs, question1, { role: 'assistant' as const, content: [answer, sentNote].filter(Boolean).join('\n') }].slice(-HISTORY_KEEP);
+    const kept = who.keep ? KEPT + who.keep : '';
+    /* One spec at a time: a newer one replaces the older, which only costs tokens. */
+    const earlier = kept ? conv.msgs.map((m) => (m.role === 'assistant' && m.content && m.content.includes(KEPT) ? { ...m, content: m.content.slice(0, m.content.indexOf(KEPT)) } : m)) : conv.msgs;
+    conv.msgs = [...earlier, question1, { role: 'assistant' as const, content: [answer, sentNote].filter(Boolean).join('\n') + kept }].slice(-HISTORY_KEEP);
     while (conv.msgs.length && conv.msgs[0].role !== 'user') conv.msgs.shift();
     conv.at = now;
     chats.set(chatKey, conv);

@@ -25,6 +25,7 @@ import { TELEGRAM_API, ownReportsToken } from '../reports/bot.js';
 import { isSuper } from '../super.js';
 import { isPausedToken, CHAT_PAUSED_TEXT } from '../reports/pause.js';
 import { ask, aiReady, aiSettings, forget } from './index.js';
+import { addPicture, PIC_MAX_BYTES } from './customreports.js';
 
 type Kind = 'chat' | 'reports';
 interface Loop { running: boolean; token: string; me: { id: number; username: string } | null }
@@ -61,14 +62,38 @@ async function reply(token: string, chatId: number, text: string, replyTo?: numb
   }
 }
 
-/** A PDF into a chat, from this bot. '' when it went, otherwise Telegram's reason. */
+/**
+ * A picture someone sent to the chatbot (a photo, or a JPEG/PNG sent as a
+ * file), kept for that conversation so a report can carry it as a logo or an
+ * illustration. Returns what to tell them when it cannot be used.
+ */
+async function takePicture(token: string, msg: any, chatKey: string): Promise<{ ok: boolean; count: number; why?: string } | null> {
+  const doc = msg.document && /^image\/(jpeg|png)$/i.test(String(msg.document.mime_type || '')) ? msg.document : null;
+  if (msg.document && !doc && !msg.photo) return /^image\//i.test(String(msg.document.mime_type || '')) ? { ok: false, count: 0, why: 'I can use JPEG and PNG pictures only.' } : null;
+  /* A photo comes in several sizes: the largest that is still a sensible size for a page. */
+  const photo = Array.isArray(msg.photo) && msg.photo.length
+    ? [...msg.photo].sort((a: any, b: any) => (b.width || 0) - (a.width || 0)).find((p: any) => (p.width || 0) <= 1600) || msg.photo[msg.photo.length - 1] : null;
+  const f = doc || photo;
+  if (!f) return null;
+  if ((f.file_size || 0) > PIC_MAX_BYTES) return { ok: false, count: 0, why: 'That picture is too large; send one under 4 MB.' };
+  try {
+    const info = await tg(token, 'getFile', { file_id: f.file_id });
+    if (!info || !info.ok || !info.result.file_path) return { ok: false, count: 0, why: 'Telegram did not hand over that picture. Please send it again.' };
+    const res = await fetch(TELEGRAM_API + '/file/bot' + token + '/' + info.result.file_path, { signal: AbortSignal.timeout(30000) });
+    if (!res.ok) return { ok: false, count: 0, why: 'That picture could not be downloaded. Please send it again.' };
+    return addPicture(chatKey, Buffer.from(await res.arrayBuffer()));
+  } catch { return { ok: false, count: 0, why: 'That picture could not be downloaded. Please send it again.' }; }
+}
+const GOT_PICTURE = 'Got the picture. Tell me which report to put it in, and where: as the logo at the top, or inside the report.';
+
+/** A file (PDF or Excel) into a chat, from this bot. '' when it went, otherwise Telegram's reason. */
 function fileSender(token: string, chatId: number, replyTo?: number) {
   return async (pdf: Buffer, filename: string, caption: string): Promise<string> => {
     const fd = new FormData();
     fd.append('chat_id', String(chatId));
     fd.append('caption', caption.slice(0, 1000));
     if (replyTo) fd.append('reply_parameters', JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
-    fd.append('document', new Blob([new Uint8Array(pdf)], { type: 'application/pdf' }), filename);
+    fd.append('document', new Blob([new Uint8Array(pdf)], { type: /\.xlsx$/i.test(filename) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf' }), filename);
     try {
       void tg(token, 'sendChatAction', { chat_id: chatId, action: 'upload_document' }).catch(() => undefined);
       const res = await fetch(TELEGRAM_API + '/bot' + token + '/sendDocument', { method: 'POST', body: fd, signal: AbortSignal.timeout(60000) });
@@ -88,7 +113,7 @@ function inLane(chatId: number, job: () => Promise<void>): void {
 const LINKING = /^\/(?:start|link)(?:@\w+)?(?:\s+\S+)?$|^[A-Za-z0-9]{6}$/i;
 const told = new Map<number, number>();         // person -> last "connect first" time
 const HELLO: Record<Kind, string> = {
-  chat: 'Ask me about production, slabs, Q.C. or how to fill a form. Send /new to start a fresh conversation.',
+  chat: 'Ask me about production, slabs, Q.C. or how to fill a form, or ask for a report made your way: tables, charts, your own headers and colours. Send /new to start a fresh conversation.',
   reports: 'The reports you are set up for will arrive here.'
 };
 
@@ -113,15 +138,22 @@ async function linkHere(k: Kind, token: string, chatId: number, text: string): P
 async function handle(k: Kind, token: string, u: any): Promise<void> {
   const msg = u && u.message;
   if (!msg || !msg.chat) return;
-  const text = String(msg.text || '').trim();
+  const text = String(msg.text || msg.caption || '').trim();
   const group = msg.chat.type === 'group' || msg.chat.type === 'supergroup';
+  const hasPicture = !!(msg.photo || msg.document);
 
   if (!group) {
-    const linked: any = text && !LINKING.test(text) ? rt.call('fUserByChatId_', [msg.chat.id]) : null;
+    const linked: any = (text || hasPicture) && !LINKING.test(text) ? rt.call('fUserByChatId_', [msg.chat.id]) : null;
     if (!linked || !linked.active) { await linkHere(k, token, msg.chat.id, text); return; }
     if (k === 'reports') { await reply(token, msg.chat.id, 'You are connected, ' + (linked.display || linked.username) + '. ' + HELLO.reports); return; }
     if (isPausedToken(token)) { await reply(token, msg.chat.id, CHAT_PAUSED_TEXT); return; }
     if (/^\/(new|reset)\b/i.test(text)) { forget('tg:' + msg.chat.id); await reply(token, msg.chat.id, 'Starting fresh. ' + HELLO.chat); return; }
+    if (hasPicture) {
+      const got = await takePicture(token, msg, 'tg:' + msg.chat.id);
+      if (got && !got.ok) { await reply(token, msg.chat.id, got.why || 'That picture cannot be used.'); return; }
+      if (!text) { if (got) await reply(token, msg.chat.id, GOT_PICTURE); return; }
+    }
+    if (!text) return;
     inLane(msg.chat.id, async () => {
       void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
       const a = await ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false, super: isSuper(linked.username),
@@ -133,7 +165,7 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
 
   /* A group: the chatbot only, and only when it is addressed. */
   const me = loops[k].me;
-  if (k !== 'chat' || !text || !me) return;
+  if (k !== 'chat' || (!text && !hasPicture) || !me) return;
   const mention = '@' + me.username.toLowerCase();
   const toBot = text.toLowerCase().includes(mention) || (msg.reply_to_message && msg.reply_to_message.from && msg.reply_to_message.from.id === me.id);
   if (!toBot) return;
@@ -147,8 +179,14 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     }
     return;
   }
-  if (!q) return;
+  if (!q && !hasPicture) return;
   if (isPausedToken(token)) { await reply(token, msg.chat.id, CHAT_PAUSED_TEXT, msg.message_id); return; }
+  if (hasPicture) {
+    const got = await takePicture(token, msg, 'tg:' + msg.chat.id + ':' + msg.from.id);
+    if (got && !got.ok) { await reply(token, msg.chat.id, got.why || 'That picture cannot be used.', msg.message_id); return; }
+    if (!q) { if (got) await reply(token, msg.chat.id, GOT_PICTURE, msg.message_id); return; }
+  }
+  if (!q) return;
   inLane(msg.chat.id, async () => {
     void tg(token, 'sendChatAction', { chat_id: msg.chat.id, action: 'typing' }).catch(() => undefined);
     /* One conversation per person per group, so two people's threads don't mix. */

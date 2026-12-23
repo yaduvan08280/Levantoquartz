@@ -15,6 +15,8 @@ interface Page {
   gradeBot: { set: boolean; username: string; tokenEnd: string; polling: boolean; scanning: boolean; grades: string;
     team: { username: string; name: string; role: string; linked: boolean }[] };
   assistant: Ai; assistantLog: AiLog[];
+  custom: { id: string; name: string; report: string; format: string; to: string[]; when: string; on: boolean; next: string;
+    last?: { at: string; ok: boolean; reached: string[]; note?: string } }[];
   people: { username: string; display: string; linked: boolean }[];
   connected: { id: string; username: string; name: string; apps: string[] }[];
   pause: Record<BotId, { set: boolean; paused: { at: string; by: string } | null; reach: number }>;
@@ -203,6 +205,16 @@ export function Reports() {
   const anyLive = (Object.keys(page.pause) as BotId[]).some((id) => page.pause[id].set && !page.pause[id].paused);
   const tokenHint = (v: string) => v.trim() && !TOKEN.test(v.trim())
     ? <p className="muted" style={{ marginTop: 6 }}>Paste the whole token, as @BotFather sends it: it saves itself once complete.</p> : null;
+  const customAct = async (c: Page['custom'][number], what: 'on' | 'off' | 'remove' | 'send') => {
+    if (what === 'remove' && !confirm('Remove the scheduled report "' + c.name + '"?\n\nIt stops going out. The people who got it are not told.')) return;
+    setBusy('custom-' + what + '-' + c.id); setMsg(null);
+    try {
+      const r = await api('/reports/custom', { method: 'POST', json: { id: c.id, action: what } });
+      take(r);
+      setMsg({ kind: 'ok', text: what === 'send' ? '"' + c.name + '" sent to ' + r.sent.to.join(', ') + '.' + (r.sent.note ? ' Not to: ' + r.sent.note + '.' : '')
+        : '"' + c.name + '" ' + (what === 'remove' ? 'removed.' : what === 'on' ? 'is on again.' : 'is paused.') });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
   const sendNow = async (k: Kind) => {
     setBusy('send-' + k); setMsg(null);
     try {
@@ -319,7 +331,8 @@ export function Reports() {
         <p className="muted">
           A third bot of its own, apart from the two above. Staff ask it questions in a private chat, or in a group by mentioning it or replying to it, and
           it answers with DeepSeek. It can only <b>read</b>: slab status, production and Q.C. by day, pending Q.C., how to fill each form, and, for admins
-          in a private chat, costing. Only people connected to Slabworks get answers; someone not yet connected can send it their code from Menu &rarr;
+          in a private chat, costing. Anyone can also ask it for a report made their way (tables, charts, their own headers, colours, fonts and pictures,
+          as a PDF or Excel file): every figure in it is read from the data when the file is made, never typed by the chatbot. Only people connected to Slabworks get answers; someone not yet connected can send it their code from Menu &rarr;
           Notifications. Each answer costs a little from your DeepSeek balance; the table below shows what each one used.
         </p>
         {page.assistant.botSet
@@ -347,6 +360,32 @@ export function Reports() {
               <tr key={i}><td>{fmtAt(e.at)}</td><td>{e.who}<i className="hint"> {e.channel}</i></td><td>{e.q}</td>
                 <td className="num">{e.tokens ? e.tokens.in.toLocaleString('en-IN') + ' / ' + e.tokens.out.toLocaleString('en-IN') + (e.tokens.cached ? ' (' + e.tokens.cached.toLocaleString('en-IN') + ' cached)' : '') : '—'}</td>
                 <td className={e.ok ? 'muted' : ''}>{e.note || ''}</td></tr>
+            ))}</tbody></table>
+        )}
+      </section>
+
+      <section className="card pad">
+        <h2>Reports scheduled from the chatbot</h2>
+        <p className="muted">
+          Custom reports put on a clock by asking the help chatbot in a private chat, for example <i>&ldquo;send this to Ramesh and the supervisors every
+          day at 9&rdquo;</i>. Each is made fresh at its time and sent from the reports bot (or the help chatbot's bot, to someone who has not opened
+          the reports bot). Other people can ask the chatbot for any report at once, but cannot put one on a clock.
+        </p>
+        {!page.custom.length ? <p className="muted">None yet.</p> : (
+          <table className="tbl"><thead><tr><th>Name</th><th>Report</th><th>To</th><th>When</th><th>Last sent</th><th></th></tr></thead>
+            <tbody>{page.custom.map((c) => (
+              <tr key={c.id}>
+                <td>{c.name}{!c.on && <> <span className="pill warn" style={{ textTransform: 'none' }}>Paused</span></>}</td>
+                <td>{c.report} <i className="hint">{c.format === 'excel' ? 'Excel' : 'PDF'}</i></td>
+                <td>{c.to.join(', ')}</td>
+                <td>{c.when}{c.on && c.next ? <i className="hint"> next {c.next}</i> : null}</td>
+                <td className={c.last && !c.last.ok ? '' : 'muted'}>{c.last ? fmtAt(c.last.at) + (c.last.ok ? ' to ' + c.last.reached.join(', ') : ' not sent') + (c.last.note ? ' (' + c.last.note + ')' : '') : 'not yet'}</td>
+                <td className="num" style={{ whiteSpace: 'nowrap' }}>
+                  <button className="btn sm" disabled={!!busy} onClick={() => customAct(c, 'send')}>{busy === 'custom-send-' + c.id ? 'Sending…' : 'Send now'}</button>{' '}
+                  <button className="btn sm" disabled={!!busy} onClick={() => customAct(c, c.on ? 'off' : 'on')}>{c.on ? 'Pause' : 'Resume'}</button>{' '}
+                  <button className="btn sm" disabled={!!busy} onClick={() => customAct(c, 'remove')}>Remove</button>
+                </td>
+              </tr>
             ))}</tbody></table>
         )}
       </section>
