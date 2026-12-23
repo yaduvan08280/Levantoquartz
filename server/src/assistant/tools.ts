@@ -672,8 +672,8 @@ export function toolsFor(who: Asker): Tool[] {
 export function limitsFor(who: Asker): string {
   if (fullAccess(who)) return 'Full access: every tab, the users list and the change log may be read; only passwords, codes, tokens and keys are never shared. Reports can be scheduled from this chat.';
   const never = ' Recurring reports cannot be set up in this chat; any report can be made now.';
-  if (who.role === 'admin' && !who.group) return never.trim();
-  return (who.group ? 'Group chat: costing, money and the users list are not available here.' : 'Costing figures are for admins only.') + never;
+  if (who.role === 'admin' && !who.group) return 'Domestic Marketing and Container Tracker data can be read here (data_schema lists it).' + never;
+  return (who.group ? 'Group chat: costing, money, the users list and the other apps\' data are not available here.' : 'Costing figures and the other apps\' data (Marketing, Container Tracker) are for admins only.') + never;
 }
 
 /* -------------------------------------------------------- change log -- */

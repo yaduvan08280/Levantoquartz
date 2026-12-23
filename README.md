@@ -448,7 +448,7 @@ average, min or max; or return the rows. What it may read depends on who asks:
 | Who | Reads |
 |---|---|
 | **Super admin, private chat** | Everything: every tab of every workbook (the users list, Marketing and Container Tracker included), money and costing, and the admin change log |
-| Admin, private chat | The forms and Grade Alerts, money and costing |
+| Admin, private chat | The forms and Grade Alerts, money and costing; and the other apps' working data (Domestic Marketing, Container Tracker, any app added later), but not those apps' users, logs or settings |
 | Everyone else, and **everyone in a group** (super admin too) | The forms and Grade Alerts, without money, costing, users or the change log |
 
 Never, to anyone: password hashes, salts, the set-password column, Telegram linking codes,
@@ -546,9 +546,11 @@ read-only query over it (`sql_query`, `server/src/assistant/sql.ts`).
 
 - **What it can reach** is exactly what the asker may read elsewhere in the chat: the same
   tabs and the same columns (no money for a non-admin, no secrets for anyone), each as a
-  table. A new form, tab or app therefore shows up by itself, under the same rules. Today
-  the Domestic Marketing and Container Tracker workbooks, the users list and the change
-  log are read only by a full-access account in a private chat.
+  table. A new form, tab or app therefore shows up by itself, under the same rules. An
+  admin in a private chat reads the Domestic Marketing and Container Tracker data too
+  (customers, visits, orders, containers ...); those apps' own users, logs and settings,
+  the users list and the change log are read only by a full-access account in a private
+  chat. Supervisors, operators and every group chat get the forms only.
 - **Ready tables** `slabs` and `bags` carry the plant's own rules (the latest Q.C. row
   counts, shift days, re-used bag numbers), so the chatbot is told to build on them.
   Every table with a Timestamp also has `_day` (the shift day) and `_shift`.

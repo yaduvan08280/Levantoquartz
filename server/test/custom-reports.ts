@@ -280,6 +280,23 @@ console.log('files:', files.map((f) => f.name + ' ' + f.buf.length).join('; '));
   r = await call(op, 'sql_query', { sql: 'SELECT COUNT(*) FROM batching_form a, batching_form b, batching_form c, batching_form d WHERE a.size <> d.design_code' });
   console.log('runaway query ->', String(r.error).slice(0, 90), '(' + (Date.now() - t0) + ' ms)');
   assert.match(r.error, /was stopped/);
+  /* another app's data: an admin in a private chat reads its working tabs, not its users, log or settings; nobody else does */
+  await commit(() => {
+    for (const n of ['Customers', 'Users', 'Config']) { const x = wb.tab(n, 'marketing'); if (x) wb.deleteTab(x); }
+    const c = wb.createTab('Customers', 'marketing'); c.appendRow(['Customer ID', 'Customer / Firm Name', 'City', 'Avg Selling Rate']);
+    c.appendRow(['C1', 'Shree Marbles', 'Jaipur', 410]); c.appendRow(['C2', 'Stone Hub', 'Jaipur', 395]); c.appendRow(['C3', 'Granite World', 'Ajmer', 420]);
+    const mu = wb.createTab('Users', 'marketing'); mu.appendRow(['User ID', 'Username', 'Role']); mu.appendRow(['U1', 'boss', 'owner']);
+    const mc = wb.createTab('Config', 'marketing'); mc.appendRow(['Key', 'Value']); mc.appendRow(['x', 'y']);
+  });
+  const admTables = (await call(adm, 'data_schema', {})).tables.map((t: any) => t.table);
+  console.log('tables (admin):', admTables.join(', '));
+  assert.ok(admTables.includes('marketing_customers') && !admTables.some((t: string) => /users|config|log$/.test(t)), 'an admin reads the app\'s customers, not its users or settings');
+  r = await call(adm, 'sql_query', { sql: 'SELECT city, COUNT(*) AS customers, AVG(avg_selling_rate) AS rate FROM marketing_customers GROUP BY city ORDER BY 2 DESC' });
+  console.log('marketing, admin:', JSON.stringify(r.rows));
+  assert.deepEqual(r.rows, [['Jaipur', 2, 402.5], ['Ajmer', 1, 420]]);
+  assert.ok(!(await call(op, 'data_schema', {})).tables.some((t: any) => /marketing/.test(t.table)), 'a supervisor does not');
+  assert.ok(!(await call(asker('sita', 'Sita Devi', 'admin', false, true), 'data_schema', {})).tables.some((t: any) => /marketing/.test(t.table)), 'nor an admin in a group');
+  assert.ok((await call(sup, 'data_schema', {})).tables.some((t: any) => t.table === 'marketing_users'), 'full access still reads all of it');
   /* the full-access account reads the users list too, but never the secrets or the marked column */
   const users = await call(sup, 'data_schema', { table: 'app_users' });
   console.log('app_users columns (full access):', users.columns.map((c: any) => c.column).join(', '));

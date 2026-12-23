@@ -9,7 +9,10 @@
  *   super admin, private chat   every tab of every workbook (the users list, the
  *                               marketing and tracker books included), money too
  *   admin, private chat         the forms' own tabs (FORM_DEFS) and Grade Alerts,
- *                               money columns (price, rate, amount, cost) too
+ *                               money columns (price, rate, amount, cost) too,
+ *                               and the other apps' working tabs (customers,
+ *                               visits, orders, containers ...; not their
+ *                               users, logs or settings)
  *   everyone else, and groups   those forms and Grade Alerts, without money
  * Never, to anyone: password hashes, the set-password column, Telegram linking
  * codes, tokens and keys. They answer no plant question, and a copy in a chat
@@ -29,6 +32,14 @@ const MONEY = /price|rate\b|amount|cost|value|₹|\brs\b|invoice\s*total/i;
 const SECRET = /pass|hash|salt|token|secret|api\s*key|telegram\s*code|\btg\s*code|link\s*code|tg\s*link/i;
 /** The super admin, in a private chat: everything but SECRET. */
 export const fullAccess = (who: Asker) => !!who.super && !who.group;
+/**
+ * An admin, in a private chat, also reads the other apps' own data (Domestic
+ * Marketing, Container Tracker, and any app added later): their working tabs,
+ * not the tabs an app runs on. Who the apps' users are, their logs and their
+ * settings stay with full access.
+ */
+const appsToo = (who: Asker) => who.role === 'admin' && !who.group;
+const APP_MACHINERY = /^(users?|log|logs|config|settings)$/i;
 /* A column that is not there for anyone, in any chat: not listed, not queryable. */
 const UNLISTED = /super\s*admin/i;
 const MAX_ROWS = 60, MAX_GROUPS = 120;
@@ -45,6 +56,11 @@ function forms(who: Asker): FormInfo[] {
   const defs: Record<string, any> = rt.global('FORM_DEFS') || {};
   const out: FormInfo[] = [];
   const seen = new Set<string>();
+  const otherApps = (): FormInfo[] => (appsToo(who)
+    ? wb.tabs.filter((t) => t.book !== 'newbase' && !t.name.startsWith('_') && !APP_MACHINERY.test(t.name.trim()))
+      .sort((a, b) => (a.book === b.book ? a.position - b.position : a.book.localeCompare(b.book)))
+      .map((t) => ({ key: t.book + ':' + t.name, title: t.name + ' (' + t.book + ')', tab: t }))
+    : []);
   for (const d of Object.values(defs).sort((a: any, b: any) => (a.no || 0) - (b.no || 0)) as any[]) {
     if (!d || !d.tab || seen.has(d.tab)) continue;
     const t = wb.tab(d.tab);
@@ -53,7 +69,7 @@ function forms(who: Asker): FormInfo[] {
   const alertsName = String((rt.global('FORMS_ALERT') || {}).TAB || 'Grade Alerts');
   const al = wb.tab(alertsName);
   if (al && !seen.has(alertsName)) out.push({ key: 'gradeAlerts', title: 'Grade Alerts', tab: al });
-  return out;
+  return [...out, ...otherApps()];
 }
 function findForm(who: Asker, name: unknown): FormInfo {
   const q = String(name || '').trim().toLowerCase().replace(/\s+form$/, '');
