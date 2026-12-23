@@ -17,6 +17,7 @@
  */
 import { rt, wb, commit } from '../app.js';
 import { buildReport, qcProgress, type Built, type ReportKind } from './build.js';
+import { reportsToken, explainTelegram, TELEGRAM_API } from './bot.js';
 import { readSlabs, currentShiftDay, addDays, isoDay } from './data.js';
 
 export const KINDS: ReportKind[] = ['polishing', 'production', 'pending', 'costing'];
@@ -81,14 +82,11 @@ export function people(): Person[] {
 }
 
 /* ---------------------------------------------------------- telegram -- */
-/* Overridable for tests only, so a test run never messages real people. */
-const TELEGRAM_API = (process.env.TELEGRAM_API || 'https://api.telegram.org').replace(/\/+$/, '');
-export function botReady(): boolean {
-  try { return !!(rt.has('fTelegramToken_') && rt.call('fTelegramToken_', [])); } catch { return false; }
-}
+/** Ready to send: the reports bot, or the grade bot while no reports bot is set. */
+export function botReady(): boolean { return !!reportsToken(); }
 async function sendPdf(chatId: string, b: Built): Promise<string> {
-  const token = String(rt.call('fTelegramToken_', []) || '');
-  if (!token) return 'the Telegram bot is not set up (forms app: Menu > Notifications)';
+  const token = reportsToken();
+  if (!token) return 'no Telegram bot is set up (admin panel: Telegram reports, Reports bot)';
   const fd = new FormData();
   fd.append('chat_id', chatId);
   fd.append('caption', b.caption.slice(0, 1000));
@@ -96,7 +94,7 @@ async function sendPdf(chatId: string, b: Built): Promise<string> {
   try {
     const res = await fetch(TELEGRAM_API + '/bot' + token + '/sendDocument', { method: 'POST', body: fd, signal: AbortSignal.timeout(30000) });
     const j: any = await res.json().catch(() => null);
-    return j && j.ok ? '' : 'Telegram said: ' + ((j && j.description) || 'HTTP ' + res.status);
+    return j && j.ok ? '' : explainTelegram((j && j.description) || 'HTTP ' + res.status);
   } catch (e: any) { return 'Telegram could not be reached: ' + String(e && e.message || e); }
 }
 

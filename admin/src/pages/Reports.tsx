@@ -8,6 +8,7 @@ interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; effo
 interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number } }
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
+  reportsBot: { set: boolean; username: string; tokenEnd: string }; gradeBotReady: boolean;
   assistant: Ai; assistantLog: AiLog[];
   people: { username: string; display: string; linked: boolean }[];
   log: LogEntry[];
@@ -40,6 +41,7 @@ export function Reports() {
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const [ai, setAi] = useState<Ai & { apiKey: string } | null>(null);
+  const [botTok, setBotTok] = useState('');
   const take = (p: Page) => {
     setPage(p); setCfg(p.config); setAi({ ...p.assistant, apiKey: '' });
     setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
@@ -84,6 +86,15 @@ export function Reports() {
       setMsg({ kind: 'ok', text: 'Assistant settings saved.' });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
+  const saveBot = async (remove: boolean) => {
+    setBusy('bot'); setMsg(null);
+    try {
+      const keep = cfg;
+      take(await api('/reports/bot', remove ? { method: 'DELETE' } : { method: 'PUT', json: { token: botTok } }));
+      setCfg(keep); setBotTok('');
+      setMsg({ kind: 'ok', text: remove ? 'Reports bot removed: reports and the assistant use the grade reporting bot again.' : 'Reports bot saved.' });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
   const sendNow = async (k: Kind) => {
     setBusy('send-' + k); setMsg(null);
     try {
@@ -98,7 +109,26 @@ export function Reports() {
     <>
       <header className="head"><div><h1>Telegram reports</h1><p className="muted">Reports the server sends by itself, as PDFs, to the people chosen for each.</p></div></header>
       {msg && <div className={'alert ' + msg.kind}>{msg.text}</div>}
-      {!page.botReady && <div className="alert err">The Telegram bot is not set up, so nothing can be sent. In the forms app an admin opens <b>Menu &rarr; Notifications</b> and enters the bot token.</div>}
+      {!page.botReady && <div className="alert err">No Telegram bot is set up, so nothing can be sent. Add the reports bot below.</div>}
+
+      <section className="card pad">
+        <h2>Reports bot</h2>
+        <p className="muted">
+          The bot the four reports and the assistant come from. The <b>grade reporting bot</b> (B / C alerts, connecting Telegram) is a separate bot,
+          set in the forms app under Menu &rarr; Notifications{page.gradeBotReady ? '' : ' (not set up yet)'}.
+        </p>
+        {page.reportsBot.set
+          ? <p><b>@{page.reportsBot.username}</b> <span className="muted">(token ends in …{page.reportsBot.tokenEnd})</span>.
+              Everyone who should get reports must open <a href={'https://t.me/' + page.reportsBot.username} target="_blank" rel="noreferrer">t.me/{page.reportsBot.username}</a> and
+              press <b>Start</b> once: a bot cannot write first to someone who has never opened it. People not yet connected can send it their code from Menu &rarr; Notifications.</p>
+          : <p className="muted">Not set: reports and the assistant use the grade reporting bot for now. To use a separate bot, create one with <b>@BotFather</b> (/newbot) and paste its token here.</p>}
+        <div className="toolbar">
+          <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={botTok} onChange={(e) => setBotTok(e.target.value)}
+            placeholder={page.reportsBot.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
+          <button className="btn primary" disabled={!botTok.trim() || !!busy} onClick={() => saveBot(false)}>{busy === 'bot' ? 'Checking…' : 'Save bot'}</button>
+          {page.reportsBot.set && <button className="btn" disabled={!!busy} onClick={() => saveBot(true)}>Remove</button>}
+        </div>
+      </section>
       <section className="card pad">
         <h2>Assistant</h2>
         <p className="muted">
@@ -133,7 +163,7 @@ export function Reports() {
         )}
       </section>
 
-      <p className="muted">Only people who have connected Telegram (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>) can receive reports. Grades A#, B#, C#, Sample and E are left out of every count.</p>
+      <p className="muted">Only people who have connected Telegram (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>{page.reportsBot.set ? <>, or by sending their code to @{page.reportsBot.username}</> : null}) can receive reports{page.reportsBot.set ? <>, and only after pressing Start on @{page.reportsBot.username}</> : null}. Grades A#, B#, C#, Sample and E are left out of every count.</p>
 
       {KINDS.map((k) => (
         <section key={k} className="card pad">

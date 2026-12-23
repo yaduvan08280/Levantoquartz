@@ -362,6 +362,20 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
   listed on the page. A report is marked as sent before it goes out, so a restart can
   never send it twice.
 
+### Two bots
+
+- **Grade reporting bot**: the forms app's own (Menu → Notifications): connecting
+  Telegram and the B / C grade alerts. Unchanged.
+- **Reports bot**: a second bot, its token entered on the Telegram reports page (checked
+  with Telegram first). The four report PDFs and the assistant come from it. Until one is
+  set, both use the grade reporting bot.
+
+A person's chat id is the same for every bot, so whoever connected through the grade
+bot can get reports from the reports bot too, once they have opened it and pressed
+**Start** (a bot cannot write first). Someone not yet connected can send the reports bot
+the code from Menu → Notifications. A report that cannot reach someone says why on the
+page ("has not pressed Start on @…").
+
 ## The assistant (Claude) on Telegram
 
 Admin panel → **Telegram reports → Assistant**. Staff ask the bot in plain language

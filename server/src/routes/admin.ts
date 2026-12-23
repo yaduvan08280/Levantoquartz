@@ -23,6 +23,7 @@ import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people,
 import { buildReport, type ReportKind } from '../reports/build.js';
 import { currentShiftDay, addDays } from '../reports/data.js';
 import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
+import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken } from '../reports/bot.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -766,6 +767,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const st = getState();
     return {
       ok: true, config: cfg, botReady: botReady(), sendAt: SEND_AT, threshold: PROD_THRESHOLD,
+      reportsBot: reportsBotPublic(), gradeBotReady: !!formsToken(),
       assistant: aiPublic(),
       assistantLog: aiLog().filter((e) => !hidden.has(e.who.toLowerCase())),
       yesterday: addDays(currentShiftDay(), -1),
@@ -793,6 +795,23 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     }
     await setConfig(next);
     await audit(me.username, 'reports.config', { detail: Object.fromEntries(KINDS.map((k) => [k, { on: next[k].on, to: next[k].to.filter((u) => !hidden.has(u.toLowerCase())) }])) });
+    return reportsPage(me);
+  });
+
+  /* The reports bot: a second Telegram bot for the report PDFs and the
+     assistant. The token is checked with Telegram before it is kept, and is
+     never sent back. */
+  app.put('/api/admin/reports/bot', async (req) => {
+    const me = await requireAdmin(req);
+    const token = String(((req.body || {}) as any).token || '');
+    try { await setReportsBot(token); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'reports.bot', { detail: { set: true, bot: reportsBotPublic().username } });
+    return reportsPage(me);
+  });
+  app.delete('/api/admin/reports/bot', async (req) => {
+    const me = await requireAdmin(req);
+    await clearReportsBot();
+    await audit(me.username, 'reports.bot', { detail: { set: false } });
     return reportsPage(me);
   });
 
