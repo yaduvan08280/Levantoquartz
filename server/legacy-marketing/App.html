@@ -1123,7 +1123,7 @@ function vOrderCfg(h) {
 /* ---------------------------------------------------------------- Telegram (my profile) */
 function paintTg(t) {
   const b = $('#tgBox'); if (!b) return;
-  b.innerHTML = '<div class="tg-h">✈️ <b>Telegram</b></div>' + (!t.ready ? '<div class="hint">Not set up yet — an administrator adds the bot in the admin panel (Telegram page).</div>' :
+  b.innerHTML = '<div class="tg-h">✈️ <b>Telegram</b></div>' + (!t.ready ? '<div class="hint">Not set up yet — an administrator adds the bot in the admin panel (Telegram & Reports).</div>' :
     t.linked ? '<div>Connected as <b>' + esc(t.tg || 'you') + '</b>' + (t.at ? ' · ' + fmtD(t.at) : '') + '</div><div class="hint">Your order steps, late alerts and the ' + esc(S.settings.digestAt || '09:00') + ' work list come here.</div>' +
       '<div class="tg-b"><button class="btn btn-ghost btn-sm" data-act="tgTest">Send test message</button><button class="btn btn-ghost btn-sm" data-act="tgUnlink">Disconnect</button></div>' :
       '<div class="hint">Get your order steps, late alerts and the daily work list on Telegram.</div><div class="tg-b" id="tgLinkBox"><button class="btn btn-amber btn-sm" data-act="tgLink">Connect Telegram</button></div>');
@@ -1533,7 +1533,7 @@ function vAdmin() {
     if (!S.adm) return h + '<div class="card"><div class="empty"><span class="spin"></span></div></div>';
     const t = S.adm.tg || {}, st = S.settings, chk = (k, l) => '<label class="fld chk wide"><input type="checkbox" name="' + k + '"' + (st[k] !== false ? ' checked' : '') + '> ' + l + '</label>';
     return h + '<div class="card"><div class="card-h"><h3>Telegram bot</h3><span class="sub">' + (t.ready ? '✓ Connected: <b>@' + esc(t.bot) + '</b>' : 'Not set up yet') + '</span></div>' +
-      '<p class="hint" style="margin:0">The bot is set up in the <b>admin panel</b> (Telegram page), like every app\'s bot. ' +
+      '<p class="hint" style="margin:0">The bot is set up by the <b>super admin</b> in the admin panel (Telegram &amp; Reports), like every app\'s bot. ' +
       'Each person then taps their name (bottom-left / top-right) → <b>Connect Telegram</b> → Start.</p>' +
       '<p style="margin:10px 0 0"><a class="btn btn-ghost btn-sm" href="/admin/#/reports" target="_blank" rel="noopener">Open the admin panel</a></p></div>' +
       '<form data-form="tgrules"><div class="card"><div class="card-h"><h3>What is sent</h3></div><div class="form-grid">' +
@@ -2509,7 +2509,7 @@ const ACT = {
   tgUnlink: async el => { if (!(await confirmBox('Stop Telegram messages for you?', 'Disconnect'))) return profileModal(); profileModal(); const t = await run(null, () => api('tgUnlink', S.token), 'Disconnected'); if (t) paintTg(t); },
   tgRemove: async el => {
     if (!(await confirmBox('Remove the Telegram bot? Nobody will get messages until a new token is saved.', 'Remove bot', true))) return;
-    toast('The bot is set up in the admin panel (Telegram page).', 'err');
+    toast('The bot is set up in the admin panel (Telegram & Reports).', 'err');
   },
   lRm: el => { S.ledit[el.dataset.k].splice(+el.dataset.i, 1); renderView(); },
   lReset: () => { S.ledit = null; renderView(); },
@@ -2536,7 +2536,7 @@ const FORMS = {
     if (r) { S.O.set(r.order.id, prepO(r.order)); persist(); closeModal(true); refresh(); }
   },
   tgtoken: async f => {
-    toast('The bot is set up in the admin panel (Telegram page).', 'err');
+    toast('The bot is set up in the admin panel (Telegram & Reports).', 'err');
   },
   tgrules: async f => {
     const E = f.elements, s2 = { tgSteps: E.tgSteps.checked, tgLate: E.tgLate.checked, tgDigest: E.tgDigest.checked, digestAt: E.digestAt.value || '09:00' };

@@ -4272,8 +4272,8 @@ function ntP(html) { var p = el('p', 'nt-p'); p.innerHTML = html; return p; }
  */
 function ntAdminLink() {
   var d = el('div');
-  d.appendChild(ntP('The Telegram bot is set up in the <b>admin panel</b>: its token, alert checking, ' +
-                    'the reset, and who alerts reach.'));
+  d.appendChild(ntP('The Telegram bots are set up by the <b>super admin</b> in the admin panel ' +
+                    '(Telegram &amp; Reports): tokens, alert checking, the reset, and who gets which report.'));
   var a = el('a', 'btn ghost block', 'Open the admin panel');
   a.href = '/admin/#/reports';
   a.target = '_blank';

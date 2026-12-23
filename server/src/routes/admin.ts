@@ -23,6 +23,7 @@ import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people,
 import { buildReport, type ReportKind } from '../reports/build.js';
 import { currentShiftDay, addDays } from '../reports/data.js';
 import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
+import { telegramPeople, disconnectPerson } from '../reports/connect.js';
 import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, startAlertChecking, resetGradeBot, appBotStatus, setAppBot, clearAppBot, type AppBot } from '../reports/bot.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
@@ -775,14 +776,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       yesterday: addDays(currentShiftDay(), -1),
       people: people().filter((p) => p.active && !hidden.has(p.username.toLowerCase()))
         .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId })),
+      connected: telegramPeople().filter((p) => !hidden.has(p.username.toLowerCase())),
       log: st.log.map((e) => ({ ...e, by: e.by && hidden.has(e.by.toLowerCase()) ? '' : e.by })),
       productionDays: productionDays()
     };
   };
-  app.get('/api/admin/reports', async (req) => reportsPage(await requireAdmin(req)));
+  app.get('/api/admin/reports', async (req) => reportsPage(await requireSuper(req)));
 
   app.put('/api/admin/reports', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     const body = ((req.body || {}) as any).config || {};
     const hidden = hiddenFrom(me);
     const known = new Map(people().map((p) => [p.username.toLowerCase(), p.username]));
@@ -804,7 +806,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
      assistant. The token is checked with Telegram before it is kept, and is
      never sent back. */
   app.put('/api/admin/reports/bot', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     const token = String(((req.body || {}) as any).token || '');
     try { await setReportsBot(token); } catch (e: any) { throw new HttpError(400, e.message); }
     await audit(me.username, 'reports.bot', { detail: { set: true, bot: reportsBotPublic().username } });
@@ -813,23 +815,33 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   /* The grade reporting bot (B / C alerts, connecting Telegram). Set here,
      no longer on the forms app's Notifications page. */
   app.put('/api/admin/telegram/grade-bot', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     const token = String(((req.body || {}) as any).token || '');
     try { await setGradeBot(token); } catch (e: any) { throw new HttpError(400, e.message); }
     await audit(me.username, 'telegram.gradebot', { detail: { bot: gradeBotStatus().username } });
     return reportsPage(me);
   });
   app.post('/api/admin/telegram/alert-checking', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     try { await startAlertChecking(); } catch (e: any) { throw new HttpError(400, 'Alert checking could not be turned on: ' + (e.message || e)); }
     await audit(me.username, 'telegram.alerts', { detail: { scanning: gradeBotStatus().scanning } });
     return reportsPage(me);
   });
   app.post('/api/admin/telegram/reset', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     try { await resetGradeBot(); } catch (e: any) { throw new HttpError(400, 'The bot could not be reset: ' + (e.message || e)); }
     await audit(me.username, 'telegram.reset');
     return reportsPage(me);
+  });
+
+  /* Disconnect someone's Telegram, in every app their row covers. */
+  app.post('/api/admin/telegram/disconnect', async (req) => {
+    const me = await requireSuper(req);
+    const id = String(((req.body || {}) as any).id || '');
+    let apps: string[];
+    try { apps = await disconnectPerson(id); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'telegram.disconnect', { detail: { person: id.slice(id.indexOf(':') + 1), apps } });
+    return { ...reportsPage(me), disconnected: apps };
   });
 
   /* Domestic Marketing's and Container Tracker's own bots, set here only. */
@@ -839,14 +851,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return id;
   };
   app.put('/api/admin/telegram/app-bot/:app', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     const id = appBotId((req.params as any).app);
     try { await setAppBot(id, String(((req.body || {}) as any).token || '')); } catch (e: any) { throw new HttpError(400, e.message); }
     await audit(me.username, 'telegram.appbot', { detail: { app: id, bot: appBotStatus(id).username } });
     return reportsPage(me);
   });
   app.delete('/api/admin/telegram/app-bot/:app', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     const id = appBotId((req.params as any).app);
     await clearAppBot(id);
     await audit(me.username, 'telegram.appbot', { detail: { app: id, removed: true } });
@@ -854,7 +866,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.delete('/api/admin/reports/bot', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     await clearReportsBot();
     await audit(me.username, 'reports.bot', { detail: { set: false } });
     return reportsPage(me);
@@ -863,7 +875,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   /* The help chatbot (DeepSeek) on its own Telegram bot. The DeepSeek key and
      the bot token are write-only: an empty box keeps the saved one. */
   app.put('/api/admin/assistant', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     const b = ((req.body || {}) as any).settings || {};
     try { await aiSave(b); } catch (e: any) { throw new HttpError(400, e.message); }
     const a = aiPublic();
@@ -874,7 +886,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   /* The PDF itself, for a look before (or instead of) sending. */
   app.get('/api/admin/reports/pdf', async (req, reply) => {
-    await requireAdmin(req);
+    await requireSuper(req);
     const q = (req.query || {}) as any;
     const kind = kindOf(q.kind);
     const day = isDay(q.day) ? String(q.day) : addDays(currentShiftDay(), -1);
@@ -886,7 +898,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post('/api/admin/reports/send', async (req) => {
-    const me = await requireAdmin(req);
+    const me = await requireSuper(req);
     const b = (req.body || {}) as any;
     const kind = kindOf(b.kind);
     const day = isDay(b.day) ? String(b.day) : addDays(currentShiftDay(), -1);

@@ -130,7 +130,7 @@ function tgUnlink(token) {
  */
 function tgSetToken(token, botToken) {
   auth_(token);
-  need_(false, 'The Telegram bot is set up in the admin panel (Telegram page).');
+  need_(false, 'The Telegram bot is set up by the super admin in the admin panel (Telegram & Reports).');
   var me = auth_(token);
   var tok = str_(botToken), P = PropertiesService.getScriptProperties();
   if (!tok) { P.deleteProperty('TG_TOKEN'); P.deleteProperty('TG_BOT'); P.deleteProperty('TG_OFFSET'); return adminData(token); }

@@ -16,7 +16,7 @@ const PAGES: { id: Page; label: string; short: string; chip: string; superOnly?:
   { id: 'masters', label: 'Masters', short: 'Masters', chip: 'MS', superOnly: true },
   { id: 'data', label: 'Raw data', short: 'Data', chip: 'DT', superOnly: true },
   { id: 'audit', label: 'Change log', short: 'Log', chip: 'LG' },
-  { id: 'reports', label: 'Telegram', short: 'Telegram', chip: 'TG' },
+  { id: 'reports', label: 'Telegram & Reports', short: 'Telegram', chip: 'TG', superOnly: true },
   { id: 'backup', label: 'Import & backup', short: 'Backup', chip: 'BK', superOnly: true }
 ];
 

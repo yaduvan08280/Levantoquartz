@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../api';
 
 type Kind = 'polishing' | 'production' | 'pending' | 'costing';
@@ -14,6 +14,7 @@ interface Page {
     team: { username: string; name: string; role: string; linked: boolean }[] };
   assistant: Ai; assistantLog: AiLog[];
   people: { username: string; display: string; linked: boolean }[];
+  connected: { id: string; username: string; name: string; apps: string[] }[];
   log: LogEntry[];
   productionDays: { day: string; total: number; done: number; sent: string }[];
 }
@@ -33,6 +34,10 @@ const WHAT: Record<Kind, string> = {
 };
 const DAY_BASED: Record<Kind, boolean> = { polishing: true, production: true, pending: false, costing: true };
 
+/* A whole bot token, as @BotFather sends it: only then is it worth checking with Telegram. */
+const TOKEN = /^\d{6,}:[A-Za-z0-9_-]{30,}$/;
+const SAVE_AFTER_MS = 2000;
+
 const fmtDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', weekday: 'short' });
 const fmtAt = (s: string) => new Date(s).toLocaleString('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
@@ -47,15 +52,69 @@ export function Reports() {
   const [botTok, setBotTok] = useState('');
   const [gradeTok, setGradeTok] = useState('');
   const [appTok, setAppTok] = useState<Record<string, string>>({});
-  const take = (p: Page) => {
-    setPage(p); setCfg(p.config); setAi({ ...p.assistant, apiKey: '', botToken: '' });
+  const [adding, setAdding] = useState<Kind | ''>('');
+  const [find, setFind] = useState('');
+  /* Everything on this page saves itself 2 seconds after the last change. */
+  const [saving, setSaving] = useState<'' | 'saving' | 'saved' | 'error'>('');
+  const [saveErr, setSaveErr] = useState('');
+  const cfgRef = useRef<Cfg | null>(null); cfgRef.current = cfg;
+  const aiRef = useRef<typeof ai>(null); aiRef.current = ai;
+  const savedCfg = useRef('');       // the config as last saved (or loaded)
+  const savedAi = useRef('');        // the chatbot settings as last saved (without key and token)
+
+  const aiPlain = (a: Ai) => JSON.stringify({ on: a.on, model: a.model, hourly: a.hourly });
+  /** A fresh page from the server. Settings being edited on screen are kept. */
+  const take = (p: Page, first = false) => {
+    setPage(p);
+    if (first || JSON.stringify(cfgRef.current) === savedCfg.current) { setCfg(p.config); }
+    savedCfg.current = JSON.stringify(p.config);
+    if (first || !aiRef.current || aiPlain(aiRef.current) === savedAi.current) setAi((a) => ({ ...p.assistant, apiKey: first || !a ? '' : a.apiKey, botToken: first || !a ? '' : a.botToken }));
+    savedAi.current = aiPlain(p.assistant);
     setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
   };
-  useEffect(() => { api('/reports').then(take).catch((e) => setMsg({ kind: 'err', text: e.message })); }, []);
+  useEffect(() => { api('/reports').then((p) => take(p, true)).catch((e) => setMsg({ kind: 'err', text: e.message })); }, []);
+
+  /** Runs a save; the page shows Saving… / All changes saved / the problem. */
+  const autosave = async (what: () => Promise<Page>) => {
+    setSaving('saving'); setSaveErr('');
+    try { take(await what()); setSaving('saved'); return true; }
+    catch (e: any) { setSaving('error'); setSaveErr(e.message); return false; }
+  };
+  /* Who gets which report, and on/off. */
+  useEffect(() => {
+    if (!cfg || JSON.stringify(cfg) === savedCfg.current) return;
+    const t = setTimeout(() => autosave(() => api('/reports', { method: 'PUT', json: { config: cfg } })), SAVE_AFTER_MS);
+    return () => clearTimeout(t);
+  }, [cfg]);
+  /* The chatbot: on/off, model, limit; the key and the bot token once they are whole. */
+  useEffect(() => {
+    if (!ai) return;
+    const keyReady = ai.apiKey.trim().length >= 20, tokReady = TOKEN.test(ai.botToken.trim());
+    if (aiPlain(ai) === savedAi.current && !keyReady && !tokReady) return;
+    const t = setTimeout(async () => {
+      const sent = { ...ai, apiKey: keyReady ? ai.apiKey.trim() : '', botToken: tokReady ? ai.botToken.trim() : '' };
+      if (await autosave(() => api('/assistant', { method: 'PUT', json: { settings: sent } })))
+        setAi((a) => a && ({ ...a, apiKey: keyReady && a.apiKey === ai.apiKey ? '' : a.apiKey, botToken: tokReady && a.botToken === ai.botToken ? '' : a.botToken }));
+    }, SAVE_AFTER_MS);
+    return () => clearTimeout(t);
+  }, [ai]);
+  /* Bot tokens: saved once a whole token has been pasted. */
+  const tokenSave = (value: string, save: () => Promise<boolean>) => {
+    if (!TOKEN.test(value.trim())) return;
+    const t = setTimeout(save, SAVE_AFTER_MS);
+    return () => clearTimeout(t);
+  };
+  useEffect(() => tokenSave(gradeTok, async () => { const ok = await autosave(() => api('/telegram/grade-bot', { method: 'PUT', json: { token: gradeTok.trim() } })); setGradeTok(''); return ok; }), [gradeTok]);
+  useEffect(() => tokenSave(botTok, async () => { const ok = await autosave(() => api('/reports/bot', { method: 'PUT', json: { token: botTok.trim() } })); setBotTok(''); return ok; }), [botTok]);
+  useEffect(() => {
+    const app = Object.keys(appTok).find((k) => TOKEN.test((appTok[k] || '').trim()));
+    if (!app) return;
+    return tokenSave(appTok[app], async () => { const ok = await autosave(() => api('/telegram/app-bot/' + app, { method: 'PUT', json: { token: appTok[app].trim() } })); setAppTok((x) => ({ ...x, [app]: '' })); return ok; });
+  }, [appTok]);
 
   if (!page || !cfg || !ai) return <>{msg ? <div className={'alert ' + msg.kind}>{msg.text}</div> : <p className="muted">Loading…</p>}</>;
 
-  const dirty = JSON.stringify(cfg) !== JSON.stringify(page.config);
+  const dirty = JSON.stringify(cfg) !== savedCfg.current;
   const time = String(page.sendAt.h).padStart(2, '0') + ':' + String(page.sendAt.m).padStart(2, '0');
   const when: Record<Kind, string> = {
     polishing: 'Every morning at ' + time + ', for yesterday (both shifts).',
@@ -64,11 +123,26 @@ export function Reports() {
     costing: 'Every morning at ' + time + ', for yesterday\'s production.'
   };
 
-  const toggle = (k: Kind, u: string) => setCfg({ ...cfg, [k]: { ...cfg[k], to: cfg[k].to.includes(u) ? cfg[k].to.filter((x) => x !== u) : [...cfg[k].to, u] } });
-  const save = async () => {
-    setBusy('save'); setMsg(null);
-    try { take(await api('/reports', { method: 'PUT', json: { config: cfg } })); setMsg({ kind: 'ok', text: 'Saved.' }); }
-    catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  const addTo = (k: Kind, u: string) => { if (!cfg[k].to.includes(u)) setCfg({ ...cfg, [k]: { ...cfg[k], to: [...cfg[k].to, u] } }); };
+  const removeFrom = (k: Kind, u: string) => setCfg({ ...cfg, [k]: { ...cfg[k], to: cfg[k].to.filter((x) => x !== u) } });
+  const nameOf = (u: string) => (page.people.find((p) => p.username === u) || { display: u }).display;
+  const linkedOf = (u: string) => !!(page.people.find((p) => p.username === u) || { linked: false }).linked;
+  /* Search as you type: every word must appear in the name or username. */
+  const matches = (k: Kind) => {
+    const words = find.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return page.people
+      .filter((p) => !cfg[k].to.includes(p.username))
+      .filter((p) => words.every((w) => (p.display + ' ' + p.username).toLowerCase().includes(w)))
+      .sort((a, b) => Number(b.linked) - Number(a.linked) || a.display.localeCompare(b.display))
+      .slice(0, 12);
+  };
+  const disconnect = async (p: Page['connected'][number]) => {
+    if (!confirm('Disconnect ' + p.name + '\'s Telegram in ' + p.apps.join(', ') + '?\n\nThey stop getting messages there until they connect again.')) return;
+    setBusy('dc-' + p.id); setMsg(null);
+    try {
+      const r = await api('/telegram/disconnect', { method: 'POST', json: { id: p.id } });
+      take(r); setMsg({ kind: 'ok', text: p.name + ' disconnected from Telegram in ' + r.disconnected.join(', ') + '.' });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
   const preview = async (k: Kind) => {
     setBusy('pdf-' + k); setMsg(null);
@@ -81,53 +155,18 @@ export function Reports() {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (e: any) { if (w) w.close(); setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
-  const aiDirty = !!ai.apiKey || !!ai.botToken || JSON.stringify({ ...ai, apiKey: '', botToken: '' }) !== JSON.stringify({ ...page.assistant, apiKey: '', botToken: '' });
-  const saveAi = async () => {
-    setBusy('ai'); setMsg(null);
-    try {
-      const keep = cfg;
-      take(await api('/assistant', { method: 'PUT', json: { settings: ai } }));
-      setCfg(keep);                // keep any unsaved ticks
-      setMsg({ kind: 'ok', text: 'Help chatbot settings saved.' });
-    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  /* Actions that are not settings: removing a bot, alert checking, the reset. */
+  const action = async (id: string, call: () => Promise<Page>, done: string) => {
+    setBusy(id); setMsg(null);
+    try { take(await call()); setMsg({ kind: 'ok', text: done }); }
+    catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
-  const saveBot = async (remove: boolean) => {
-    setBusy('bot'); setMsg(null);
-    try {
-      const keep = cfg;
-      take(await api('/reports/bot', remove ? { method: 'DELETE' } : { method: 'PUT', json: { token: botTok } }));
-      setCfg(keep); setBotTok('');
-      setMsg({ kind: 'ok', text: remove ? 'Reports bot removed: reports use the grade reporting bot again.' : 'Reports bot saved.' });
-    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
-  };
-  /* The grade reporting bot: token, alert checking, reset. */
-  const gradeCall = async (what: 'token' | 'alerts' | 'reset') => {
-    setBusy('grade-' + what); setMsg(null);
-    try {
-      const keep = cfg;
-      const r = what === 'token' ? await api('/telegram/grade-bot', { method: 'PUT', json: { token: gradeTok } })
-        : await api('/telegram/' + (what === 'alerts' ? 'alert-checking' : 'reset'), { method: 'POST' });
-      take(r); setCfg(keep);
-      if (what === 'token') setGradeTok('');
-      setMsg({ kind: 'ok', text: what === 'token' ? 'Grade reporting bot saved: @' + r.gradeBot.username + '.'
-        : what === 'alerts' ? 'Q.C. Final is being watched now.' : 'Reset. The bot is checked every minute again.' });
-    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
-  };
-  /* Send now goes to the people ticked on screen: unsaved ticks are saved first. */
-  const saveAppBot = async (app: string, label: string, remove: boolean) => {
-    setBusy('app-' + app); setMsg(null);
-    try {
-      const keep = cfg;
-      const r = await api('/telegram/app-bot/' + app, remove ? { method: 'DELETE' } : { method: 'PUT', json: { token: appTok[app] || '' } });
-      take(r); setCfg(keep); setAppTok({ ...appTok, [app]: '' });
-      const b = (r.appBots || []).find((x: any) => x.app === app);
-      setMsg({ kind: 'ok', text: remove ? label + ' bot removed: its messages stop until a new one is set.' : label + ' bot saved: @' + (b ? b.username : '') + '.' });
-    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
-  };
+  const tokenHint = (v: string) => v.trim() && !TOKEN.test(v.trim())
+    ? <p className="muted" style={{ marginTop: 6 }}>Paste the whole token, as @BotFather sends it: it saves itself once complete.</p> : null;
   const sendNow = async (k: Kind) => {
     setBusy('send-' + k); setMsg(null);
     try {
-      if (dirty) take(await api('/reports', { method: 'PUT', json: { config: cfg } }));
+      if (dirty) take(await api('/reports', { method: 'PUT', json: { config: cfg } }));     // the latest ticks, without waiting
       const r = await api('/reports/send', { method: 'POST', json: { kind: k, day: day[k] } });
       take(r.page);
       setMsg({ kind: 'ok', text: TITLE[k] + ' sent to ' + r.sent.to.join(', ') + '.' + (r.sent.note ? ' Not to: ' + r.sent.note + '.' : '') });
@@ -136,7 +175,10 @@ export function Reports() {
 
   return (
     <>
-      <header className="head"><div><h1>Telegram</h1><p className="muted">Every app's Telegram bot, set here only. Each needs a bot of its own.</p></div></header>
+      <header className="head"><div><h1>Telegram &amp; Reports</h1><p className="muted">Every app's Telegram bot, the reports and who gets them. Changes save themselves.</p></div>
+        <span className={saving === 'error' ? 'pill gone' : 'pill'} style={{ textTransform: 'none', alignSelf: 'center' }} title={saveErr}>
+          {saving === 'error' ? 'Not saved' : saving === 'saving' || dirty ? 'Saving…' : 'All changes saved'}</span></header>
+      {saving === 'error' && <div className="alert err">Not saved: {saveErr}</div>}
       {msg && <div className={'alert ' + msg.kind}>{msg.text}</div>}
       {!page.botReady && <div className="alert err">No Telegram bot is set up, so nothing can be sent. Add the reports bot below.</div>}
 
@@ -152,18 +194,18 @@ export function Reports() {
         <div className="toolbar">
           <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={gradeTok} onChange={(e) => setGradeTok(e.target.value)}
             placeholder={page.gradeBot.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
-          <button className="btn primary" disabled={!gradeTok.trim() || !!busy} onClick={() => gradeCall('token')}>{busy === 'grade-token' ? 'Checking…' : 'Save bot'}</button>
         </div>
+        {tokenHint(gradeTok)}
         {page.gradeBot.set && <>
           <div className="sublabel" style={{ marginTop: 14 }}>Alert checking</div>
           {page.gradeBot.scanning
             ? <p>Q.C. Final is being watched: checked every five minutes, so a {page.gradeBot.grades || 'B or C'} reaches Telegram within five minutes of Q.C. saving it.</p>
             : <div className="toolbar"><span><b>Nothing is watching Q.C. Final</b>, so no alert will be raised.</span>
-                <button className="btn primary" disabled={!!busy} onClick={() => gradeCall('alerts')}>{busy === 'grade-alerts' ? 'Setting up…' : 'Turn on alert checking'}</button></div>}
+                <button className="btn primary" disabled={!!busy} onClick={() => action('grade-alerts', () => api('/telegram/alert-checking', { method: 'POST' }), 'Q.C. Final is being watched now.')}>{busy === 'grade-alerts' ? 'Setting up…' : 'Turn on alert checking'}</button></div>}
           <div className="sublabel" style={{ marginTop: 14 }}>If the bot goes quiet or repeats itself</div>
           <div className="toolbar">
             <span className="muted">Throws away anything Telegram is still holding and makes sure the bot is checked every minute.{page.gradeBot.polling ? '' : ' (It is not being checked right now.)'}</span>
-            <button className="btn" disabled={!!busy} onClick={() => gradeCall('reset')}>{busy === 'grade-reset' ? 'Clearing…' : 'Reset the bot connection'}</button>
+            <button className="btn" disabled={!!busy} onClick={() => action('grade-reset', () => api('/telegram/reset', { method: 'POST' }), 'Reset. The bot is checked every minute again.')}>{busy === 'grade-reset' ? 'Clearing…' : 'Reset the bot connection'}</button>
           </div>
           <div className="sublabel" style={{ marginTop: 14 }}>Who alerts reach</div>
           {!page.gradeBot.team.length
@@ -187,9 +229,9 @@ export function Reports() {
         <div className="toolbar">
           <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={botTok} onChange={(e) => setBotTok(e.target.value)}
             placeholder={page.reportsBot.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
-          <button className="btn primary" disabled={!botTok.trim() || !!busy} onClick={() => saveBot(false)}>{busy === 'bot' ? 'Checking…' : 'Save bot'}</button>
-          {page.reportsBot.set && <button className="btn" disabled={!!busy} onClick={() => saveBot(true)}>Remove</button>}
+          {page.reportsBot.set && <button className="btn" disabled={!!busy} onClick={() => action('bot', () => api('/reports/bot', { method: 'DELETE' }), 'Reports bot removed: reports use the grade reporting bot again.')}>Remove</button>}
         </div>
+        {tokenHint(botTok)}
       </section>
       {page.appBots.map((b) => (
         <section key={b.app} className="card pad">
@@ -205,9 +247,9 @@ export function Reports() {
           <div className="toolbar">
             <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={appTok[b.app] || ''} onChange={(e) => setAppTok({ ...appTok, [b.app]: e.target.value })}
               placeholder={b.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
-            <button className="btn primary" disabled={!(appTok[b.app] || '').trim() || !!busy} onClick={() => saveAppBot(b.app, b.label, false)}>{busy === 'app-' + b.app ? 'Checking…' : 'Save bot'}</button>
-            {b.set && <button className="btn" disabled={!!busy} onClick={() => saveAppBot(b.app, b.label, true)}>Remove</button>}
+            {b.set && <button className="btn" disabled={!!busy} onClick={() => action('app-' + b.app, () => api('/telegram/app-bot/' + b.app, { method: 'DELETE' }), b.label + ' bot removed: its messages stop until a new one is set.')}>Remove</button>}
           </div>
+          {tokenHint(appTok[b.app] || '')}
         </section>
       ))}
 
@@ -234,7 +276,6 @@ export function Reports() {
           <label className="fld">Questions per person per hour<input value={String(ai.hourly)} inputMode="numeric" onChange={(e) => setAi({ ...ai, hourly: Number(e.target.value.replace(/\D/g, '')) || 0 })} /></label>
         </div>
         <div className="toolbar" style={{ marginTop: 10 }}>
-          <button className="btn primary" disabled={!aiDirty || !!busy} onClick={saveAi}>{busy === 'ai' ? 'Saving…' : aiDirty ? 'Save chatbot settings' : 'Saved'}</button>
           {ai.on && (!page.assistant.botSet || !page.assistant.keySet) && <span className="muted">It starts once both the bot token and the DeepSeek key are saved.</span>}
         </div>
         <div className="sublabel" style={{ marginTop: 14 }}>Recent questions</div>
@@ -258,35 +299,63 @@ export function Reports() {
           </label>
           <p className="muted">{WHAT[k]}</p>
           <div className="sublabel">Send to</div>
-          <div className="grid">
-            {page.people.map((p) => (
-              <label key={p.username} className="check" title={p.linked ? '' : 'Has not connected Telegram'}>
-                <input type="checkbox" checked={cfg[k].to.includes(p.username)} disabled={!p.linked && !cfg[k].to.includes(p.username)} onChange={() => toggle(k, p.username)} />
-                {p.display}{!p.linked && <i className="hint"> (no Telegram)</i>}
-              </label>
+          <div className="toolbar" style={{ flexWrap: 'wrap', gap: 6 }}>
+            {!cfg[k].to.length && <span className="muted">Nobody yet.</span>}
+            {cfg[k].to.map((u) => (
+              <span key={u} className="pill" style={{ textTransform: 'none', display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 6px 4px 10px', fontSize: 13 }}>
+                {nameOf(u)}{!linkedOf(u) && <i className="hint"> (no Telegram)</i>}
+                <button className="btn sm" style={{ padding: '0 6px', lineHeight: '18px' }} title={'Remove ' + nameOf(u)} onClick={() => removeFrom(k, u)}>×</button>
+              </span>
             ))}
+            {adding !== k && <button className="btn sm" onClick={() => { setAdding(k); setFind(''); }}>+ Add person</button>}
           </div>
+          {adding === k && (
+            <div style={{ marginTop: 8, maxWidth: 420 }}>
+              <div className="toolbar" style={{ flexWrap: 'nowrap' }}>
+                <input autoFocus style={{ flex: 1, minWidth: 0, width: 'auto' }} value={find} placeholder="Type a name to search…" onChange={(e) => setFind(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setAdding('');
+                    if (e.key === 'Enter') { const first = matches(k).find((p) => p.linked); if (first) { addTo(k, first.username); setFind(''); } }
+                  }} />
+                <button className="btn sm" onClick={() => setAdding('')}>Done</button>
+              </div>
+              <div className="card" style={{ marginTop: 4, padding: 4, maxHeight: 280, overflowY: 'auto' }}>
+                {!matches(k).length && <p className="muted" style={{ margin: 8 }}>{find.trim() ? 'Nobody called "' + find.trim() + '".' : 'Everyone is on this report already.'}</p>}
+                {matches(k).map((p) => (
+                  <button key={p.username} className="btn" disabled={!p.linked}
+                    style={{ display: 'flex', width: '100%', justifyContent: 'space-between', border: 0, background: 'transparent', textAlign: 'left' }}
+                    title={p.linked ? 'Add to this report' : 'Has not connected Telegram, so cannot get reports'}
+                    onClick={() => { addTo(k, p.username); setFind(''); }}>
+                    <span>{p.display} <i className="hint">@{p.username}</i></span>{p.linked ? <b>Add</b> : <i className="hint">no Telegram</i>}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="toolbar" style={{ marginTop: 12 }}>
             {DAY_BASED[k] && <label>{k === 'polishing' ? 'Q.C. day ' : 'Production day '}<input type="date" value={day[k]} max={page.yesterday} onChange={(e) => setDay({ ...day, [k]: e.target.value })} /></label>}
             <button className="btn" disabled={!!busy} onClick={() => preview(k)}>{busy === 'pdf-' + k ? 'Making…' : 'Preview PDF'}</button>
-            <button className="btn" disabled={!!busy || !page.botReady || !cfg[k].to.length} onClick={() => sendNow(k)}>
-              {busy === 'send-' + k ? 'Sending…' : cfg[k].to.length && JSON.stringify(cfg[k]) !== JSON.stringify(page.config[k]) ? 'Save and send now' : 'Send now'}</button>
+            <button className="btn" disabled={!!busy || !page.botReady || !cfg[k].to.length} onClick={() => sendNow(k)}>{busy === 'send-' + k ? 'Sending…' : 'Send now'}</button>
           </div>
           {!page.botReady
             ? <p className="muted">Send now needs a bot to send from: add the reports bot at the top of this page.</p>
             : !cfg[k].to.length
-              ? <p className="muted">Tick at least one person to send it to (only people who have connected Telegram can be ticked).</p>
-              : JSON.stringify(cfg[k]) !== JSON.stringify(page.config[k])
-                ? <p className="muted">Changes to this report are not saved yet: use <b>Save changes</b> at the bottom, or <b>Save and send now</b>.</p>
-                : null}
+              ? <p className="muted">Add at least one person to send it to (only people who have connected Telegram can be added).</p>
+              : null}
         </section>
       ))}
 
-      {/* Pinned to the bottom of the window while there is something to save, so it cannot be missed. */}
-      <div className="toolbar" style={dirty ? { position: 'sticky', bottom: 0, zIndex: 5, padding: '12px 0', background: 'linear-gradient(transparent, var(--bg, #f4f1e8) 30%)' } : undefined}>
-        <button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === 'save' ? 'Saving…' : dirty ? 'Save changes' : 'Saved'}</button>
-        {dirty && <span className="muted">You have unsaved changes to the reports.</span>}
-      </div>
+      <section className="card pad">
+        <h2>People connected to Telegram</h2>
+        <p className="muted">Everyone connected in any app. <b>Disconnect</b> stops all Telegram messages to them in the apps listed, until they connect again themselves.</p>
+        {!page.connected.length ? <p className="muted">Nobody is connected yet.</p> : (
+          <table className="tbl"><thead><tr><th>Person</th><th>Connected in</th><th></th></tr></thead>
+            <tbody>{page.connected.map((p) => (
+              <tr key={p.id}><td>{p.name} <i className="hint">@{p.username}</i></td><td>{p.apps.join(', ')}</td>
+                <td className="num"><button className="btn sm" disabled={!!busy} onClick={() => disconnect(p)}>{busy === 'dc-' + p.id ? 'Disconnecting…' : 'Disconnect'}</button></td></tr>
+            ))}</tbody></table>
+        )}
+      </section>
 
       <section className="card pad">
         <h2>Production days and their Q.C.</h2>

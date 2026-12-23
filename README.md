@@ -187,7 +187,7 @@ Environment variables (all optional locally): `DATABASE_URL`, `PORT`,
 4. Open `https://<domain>/admin/`, sign in as `admin`, and import the workbook
    under **Import & backup** (in Google Sheets: File → Download → Microsoft Excel).
    The import brings the existing users and their passwords with it.
-5. In the admin panel, open **Telegram** and enter the grade reporting bot's token
+5. In the admin panel, open **Telegram & Reports** and enter the grade reporting bot's token
    again — it was stored in Apps Script and does not travel with the sheet. Turn on
    alert checking there too.
 
@@ -340,9 +340,19 @@ apps' own sign-in screens are no longer shown.
 
 ## Telegram reports
 
-Admin panel → **Telegram**. Four reports, each a PDF sent by the forms app's
-Telegram bot to the people ticked for it. Only people who have connected Telegram
-(forms app: Menu → Notifications → Connect to Telegram) can be ticked.
+Admin panel → **Telegram & Reports**, for the **super admin only** (other admins see
+neither the page nor its data; the server refuses them). Four reports, each a PDF sent
+to the people on its list. Each report shows only the people on it; **+ Add person**
+opens a search that narrows as you type (every word must match the name or username),
+and × takes someone off. Only people who have connected Telegram can be added.
+
+**Everything on the page saves itself** 2 seconds after the last change: report lists,
+on/off, the chatbot's settings, and bot tokens and the DeepSeek key once a whole one is
+pasted. The top right says *Saving…*, *All changes saved* or *Not saved* (with why).
+
+**People connected to Telegram** lists everyone connected in any app, with the apps.
+**Disconnect** clears their connection in all of those apps (logged in the change log);
+connect-once does not put it back, and they can connect again themselves.
 
 | Report | When | What |
 |---|---|---|
@@ -368,14 +378,14 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
 
 - **Grade reporting bot**: connecting Telegram (forms app, Menu → Notifications) and the
   B / C grade alerts. Its token, alert checking, the reset and who alerts reach are on
-  the admin panel's **Telegram** page; the forms app's Notifications page only connects,
+  the admin panel's **Telegram & Reports** page; the forms app's Notifications page only connects,
   tests and disconnects each person.
-- **Reports bot**: a second bot, its token entered on the same **Telegram** page (checked
+- **Reports bot**: a second bot, its token entered on the same **Telegram & Reports** page (checked
   with Telegram first). The four report PDFs come from it; it only sends. Until one is
   set, reports use the grade reporting bot.
 - **Help chatbot bot**: a third, below.
 - **Domestic Marketing bot** and **Container Tracker bot**: each app's own, for its
-  own alerts. Their tokens are set on the same **Telegram** page too, no longer inside
+  own alerts. Their tokens are set on the same **Telegram & Reports** page too, no longer inside
   the apps (the apps show where it is set). Each section appears once that app has data.
 
 No two of these five may be the same bot: the page refuses a token already in use and
@@ -408,7 +418,7 @@ Start once on each app's bot; the bar above takes them there.
 
 ## The help chatbot (DeepSeek), a third bot
 
-Admin panel → **Telegram → Help chatbot**. A Telegram bot of its own, apart from the
+Admin panel → **Telegram & Reports → Help chatbot**. A Telegram bot of its own, apart from the
 grade reporting bot and the reports bot. Staff ask it in plain language ("where is slab
 LQ-1234?", "kal kitne slab bane?", "how do I fill the Mixer form?") and it answers with
 DeepSeek (`deepseek-chat` by default), looked up with read-only tools over the live data
