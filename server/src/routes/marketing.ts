@@ -146,11 +146,11 @@ export async function marketingRoutes(app: FastifyInstance): Promise<void> {
 
   await mount(app, {
     side: mkt, base: '/marketing', dir: config.marketingDir, inside: INSIDE, extra: () => MEDIA + extras(),
-    blurb: 'Its data has not been imported. A super admin can do that in the admin panel: <b>Import &amp; backup</b> → choose <b>Domestic Marketing</b> → pick the Google Sheets export.'
+    blurb: 'Its data has not been imported. It is done in the admin panel: <b>Import &amp; backup</b> → choose <b>Domestic Marketing</b> → pick the Google Sheets export.'
   });
   await mount(app, {
     side: trk, base: '/tracker', dir: config.trackerDir, inside: INSIDE_TRK, extra: () => '',
-    blurb: 'Its data has not been imported. A super admin can do that in the admin panel: <b>Import &amp; backup</b> → choose <b>Container Tracker</b> → pick the Google Sheets export.'
+    blurb: 'Its data has not been imported. It is done in the admin panel: <b>Import &amp; backup</b> → choose <b>Container Tracker</b> → pick the Google Sheets export.'
   });
 }
 

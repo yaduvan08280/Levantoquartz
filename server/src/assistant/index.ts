@@ -150,7 +150,7 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
 
   let conv = chats.get(chatKey);
   if (!conv || now - conv.at > HISTORY_MS) conv = { at: now, msgs: [] };
-  const header = '[' + formatDate(new Date(), 'EEE dd MMM yyyy HH:mm') + ' IST - ' + who.display + ' (' + (who.super ? 'super admin' : who.role) + ') - ' + channel +
+  const header = '[' + formatDate(new Date(), 'EEE dd MMM yyyy HH:mm') + ' IST - ' + who.display + ' (' + (who.super && !who.group ? who.role + ', full access' : who.role) + ') - ' + channel +
     (who.group ? ' group chat' : '') + (limitsFor(who) ? ' - ' + limitsFor(who) : '') + ']';
   const question1: Msg = { role: 'user', content: header + '\n' + q };
   const messages: Msg[] = [{ role: 'system', content: SYSTEM }, ...conv.msgs, question1];
