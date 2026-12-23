@@ -5,8 +5,10 @@
  *                         codes, B/C grade alerts. Its token is the forms
  *                         logic's setting and is not touched here.
  *   reports bot           a second bot, set on the admin panel's Telegram
- *                         reports page: the four report PDFs and the
- *                         assistant. Until one is set, both use the grade bot.
+ *                         page: the four report PDFs, sent only (nothing it
+ *                         is sent is read). Until one is set, reports use the
+ *                         grade bot.
+ *   help chatbot bot      a third, set with the chatbot (assistant/index.ts).
  *
  * A person's private chat id is their Telegram user id, the same for every
  * bot, so the chat id saved when they linked through the grade bot reaches
@@ -27,10 +29,13 @@ function saved(): Bot {
 export function formsToken(): string {
   try { return rt.has('fTelegramToken_') ? String(rt.call('fTelegramToken_', []) || '') : ''; } catch { return ''; }
 }
-/** The bot reports and the assistant go out from. */
+/** The bot reports go out from. */
 export function reportsToken(): string { return saved().token || formsToken(); }
-/** True when they share the grade bot (no reports bot set). */
-export function onFormsBot(): boolean { return !saved().token; }
+/* The help chatbot's bot, read straight from its settings (assistant/index.ts),
+   so no two of the three bots can be the same one. */
+function chatbotToken(): string {
+  try { return String(JSON.parse(wb.kvGet('assistant', 'settings') || '{}').botToken || ''); } catch { return ''; }
+}
 
 export function reportsBotPublic() {
   const b = saved();
@@ -42,6 +47,7 @@ export async function setReportsBot(token: string): Promise<void> {
   const t = token.trim();
   if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) throw new Error('That does not look like a bot token: digits, a colon, then a long string, as @BotFather sends it.');
   if (t === formsToken()) throw new Error('That is the grade reporting bot. Create a second bot with @BotFather for the reports.');
+  if (t === chatbotToken()) throw new Error('That is the help chatbot\'s bot. The reports need a bot of their own.');
   let me: any = null;
   try {
     const res = await fetch(TELEGRAM_API + '/bot' + t + '/getMe', { method: 'POST', signal: AbortSignal.timeout(15000) });
@@ -91,6 +97,7 @@ export async function setGradeBot(token: string): Promise<void> {
   const t = token.trim();
   if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) throw new Error('That does not look like a bot token: digits, a colon, then a long string, as @BotFather sends it.');
   if (t === saved().token) throw new Error('That is the reports bot. The grade reporting bot must be a different bot.');
+  if (t === chatbotToken()) throw new Error('That is the help chatbot\'s bot. The grade reporting bot must be a different bot.');
   let me: any = null;
   try {
     const res = await fetch(TELEGRAM_API + '/bot' + t + '/getMe', { method: 'POST', signal: AbortSignal.timeout(15000) });

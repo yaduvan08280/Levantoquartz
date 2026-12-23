@@ -6,7 +6,7 @@
 import { rt, wb, run, runApp, apps } from './app.js';
 import { listTriggers } from './gas/services.js';
 import { reportsTick } from './reports/index.js';
-import { tgEnsure, tgListening } from './assistant/telegram.js';
+import { tgEnsure } from './assistant/telegram.js';
 
 const lastRun = new Map<string, number>();
 let timer: NodeJS.Timeout | null = null;
@@ -22,9 +22,6 @@ async function tick(log: { warn: (o: any, m: string) => void }): Promise<void> {
       if (!(t.everyMinutes > 0)) continue;
       const due = (lastRun.get(t.id) || 0) + t.everyMinutes * 60000 - 2000;
       if (now < due || !rt.has(t.handler)) continue;
-      /* While the assistant listens to the bot itself, the minute poll would
-         only fight it for the same messages. */
-      if (t.handler === 'telegramPoll' && tgListening()) continue;
       lastRun.set(t.id, now);
       try { await run(t.handler, []); }
       catch (e: any) { log.warn({ job: t.handler, err: String((e && e.message) || e) }, 'scheduled job failed'); }

@@ -4,7 +4,7 @@ import { api, getToken } from '../api';
 type Kind = 'polishing' | 'production' | 'pending' | 'costing';
 type Cfg = Record<Kind, { on: boolean; to: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
-interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; effort: string; telegram: boolean; hourly: number; models: string[]; efforts: string[] }
+interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; baseUrl: string; hourly: number; botSet: boolean; botUsername: string; models: string[] }
 interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number } }
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
@@ -42,11 +42,11 @@ export function Reports() {
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [ai, setAi] = useState<Ai & { apiKey: string } | null>(null);
+  const [ai, setAi] = useState<Ai & { apiKey: string; botToken: string } | null>(null);
   const [botTok, setBotTok] = useState('');
   const [gradeTok, setGradeTok] = useState('');
   const take = (p: Page) => {
-    setPage(p); setCfg(p.config); setAi({ ...p.assistant, apiKey: '' });
+    setPage(p); setCfg(p.config); setAi({ ...p.assistant, apiKey: '', botToken: '' });
     setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
   };
   useEffect(() => { api('/reports').then(take).catch((e) => setMsg({ kind: 'err', text: e.message })); }, []);
@@ -79,14 +79,14 @@ export function Reports() {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (e: any) { if (w) w.close(); setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
-  const aiDirty = !!ai.apiKey || JSON.stringify({ ...ai, apiKey: '' }) !== JSON.stringify({ ...page.assistant, apiKey: '' });
+  const aiDirty = !!ai.apiKey || !!ai.botToken || JSON.stringify({ ...ai, apiKey: '', botToken: '' }) !== JSON.stringify({ ...page.assistant, apiKey: '', botToken: '' });
   const saveAi = async () => {
     setBusy('ai'); setMsg(null);
     try {
       const keep = cfg;
       take(await api('/assistant', { method: 'PUT', json: { settings: ai } }));
       setCfg(keep);                // keep any unsaved ticks
-      setMsg({ kind: 'ok', text: 'Assistant settings saved.' });
+      setMsg({ kind: 'ok', text: 'Help chatbot settings saved.' });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
   const saveBot = async (remove: boolean) => {
@@ -95,7 +95,7 @@ export function Reports() {
       const keep = cfg;
       take(await api('/reports/bot', remove ? { method: 'DELETE' } : { method: 'PUT', json: { token: botTok } }));
       setCfg(keep); setBotTok('');
-      setMsg({ kind: 'ok', text: remove ? 'Reports bot removed: reports and the assistant use the grade reporting bot again.' : 'Reports bot saved.' });
+      setMsg({ kind: 'ok', text: remove ? 'Reports bot removed: reports use the grade reporting bot again.' : 'Reports bot saved.' });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
   /* The grade reporting bot: token, alert checking, reset. */
@@ -123,7 +123,7 @@ export function Reports() {
 
   return (
     <>
-      <header className="head"><div><h1>Telegram</h1><p className="muted">The two bots: grade alerts on one, reports and the assistant on the other.</p></div></header>
+      <header className="head"><div><h1>Telegram</h1><p className="muted">Three bots: grade alerts, reports, and the help chatbot.</p></div></header>
       {msg && <div className={'alert ' + msg.kind}>{msg.text}</div>}
       {!page.botReady && <div className="alert err">No Telegram bot is set up, so nothing can be sent. Add the reports bot below.</div>}
 
@@ -163,13 +163,13 @@ export function Reports() {
       <section className="card pad">
         <h2>Reports bot</h2>
         <p className="muted">
-          The bot the four reports and the assistant come from: a separate bot from the grade reporting bot above.
+          The bot the four report PDFs come from: a separate bot from the grade reporting bot above. It only sends.
         </p>
         {page.reportsBot.set
           ? <p><b>@{page.reportsBot.username}</b> <span className="muted">(token ends in …{page.reportsBot.tokenEnd})</span>.
               Everyone who should get reports must open <a href={'https://t.me/' + page.reportsBot.username} target="_blank" rel="noreferrer">t.me/{page.reportsBot.username}</a> and
-              press <b>Start</b> once: a bot cannot write first to someone who has never opened it. People not yet connected can send it their code from Menu &rarr; Notifications.</p>
-          : <p className="muted">Not set: reports and the assistant use the grade reporting bot for now. To use a separate bot, create one with <b>@BotFather</b> (/newbot) and paste its token here.</p>}
+              press <b>Start</b> once: a bot cannot write first to someone who has never opened it.</p>
+          : <p className="muted">Not set: reports use the grade reporting bot for now. To use a separate bot, create one with <b>@BotFather</b> (/newbot) and paste its token here.</p>}
         <div className="toolbar">
           <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={botTok} onChange={(e) => setBotTok(e.target.value)}
             placeholder={page.reportsBot.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
@@ -178,27 +178,30 @@ export function Reports() {
         </div>
       </section>
       <section className="card pad">
-        <h2>Assistant</h2>
+        <h2>Help chatbot</h2>
         <p className="muted">
-          Answers staff questions on Telegram (private chat, or in a group when the bot is mentioned or replied to), using Claude. It can only
-          <b> read</b>: slab status, production and Q.C. by day, pending Q.C., how to fill each form, and, for admins in a private chat, costing.
-          Only people who have connected Telegram get answers. Each answer costs a little from your Anthropic account; the table below shows what each one used.
+          A third bot of its own, apart from the two above. Staff ask it questions in a private chat, or in a group by mentioning it or replying to it, and
+          it answers with DeepSeek. It can only <b>read</b>: slab status, production and Q.C. by day, pending Q.C., how to fill each form, and, for admins
+          in a private chat, costing. Only people connected to Slabworks get answers; someone not yet connected can send it their code from Menu &rarr;
+          Notifications. Each answer costs a little from your DeepSeek balance; the table below shows what each one used.
         </p>
-        <label className="check strong"><input type="checkbox" checked={ai.on} onChange={(e) => setAi({ ...ai, on: e.target.checked })} /> Assistant on</label>
+        {page.assistant.botSet
+          ? <p><b>@{page.assistant.botUsername}</b> <span className="muted">· share <a href={'https://t.me/' + page.assistant.botUsername} target="_blank" rel="noreferrer">t.me/{page.assistant.botUsername}</a> with staff</span></p>
+          : <p className="muted">No bot yet: create one with <b>@BotFather</b> (/newbot) and paste its token below.</p>}
+        <label className="check strong"><input type="checkbox" checked={ai.on} onChange={(e) => setAi({ ...ai, on: e.target.checked })} /> Chatbot on</label>
         <div className="two" style={{ marginTop: 8 }}>
-          <label className="fld">Anthropic API key<input type="password" autoComplete="off" value={ai.apiKey} onChange={(e) => setAi({ ...ai, apiKey: e.target.value })}
-            placeholder={page.assistant.keySet ? 'saved, ends in …' + page.assistant.keyEnd + ' (leave empty to keep)' : 'sk-ant-…'} /></label>
+          <label className="fld">Chatbot's bot token<input type="password" autoComplete="off" value={ai.botToken} onChange={(e) => setAi({ ...ai, botToken: e.target.value })}
+            placeholder={page.assistant.botSet ? '@' + page.assistant.botUsername + ' (leave empty to keep)' : 'bot token from @BotFather'} /></label>
+          <label className="fld">DeepSeek API key<input type="password" autoComplete="off" value={ai.apiKey} onChange={(e) => setAi({ ...ai, apiKey: e.target.value })}
+            placeholder={page.assistant.keySet ? 'saved, ends in …' + page.assistant.keyEnd + ' (leave empty to keep)' : 'sk-…'} /></label>
           <label className="fld">Model<select className="pick" value={ai.model} onChange={(e) => setAi({ ...ai, model: e.target.value })}>
-            {ai.models.map((m) => <option key={m} value={m}>{m === 'claude-opus-5-6' ? 'Claude Opus 5.6 (most capable)' : m === 'claude-sonnet-5-6' ? 'Claude Sonnet 5.6 (about half the cost)' : 'Claude Haiku 5.5 (cheapest, simplest)'}</option>)}
-          </select></label>
-          <label className="fld">Effort<select className="pick" value={ai.effort} onChange={(e) => setAi({ ...ai, effort: e.target.value })}>
-            {ai.efforts.map((x) => <option key={x} value={x}>{x === 'low' ? 'Low (fastest, cheapest)' : x === 'medium' ? 'Medium' : 'High (most careful)'}</option>)}
+            {(ai.models.includes(ai.model) ? ai.models : [...ai.models, ai.model]).map((m) => <option key={m} value={m}>{m === 'deepseek-chat' ? 'deepseek-chat (fast, recommended)' : m === 'deepseek-reasoner' ? 'deepseek-reasoner (thinks longer, slower)' : m}</option>)}
           </select></label>
           <label className="fld">Questions per person per hour<input value={String(ai.hourly)} inputMode="numeric" onChange={(e) => setAi({ ...ai, hourly: Number(e.target.value.replace(/\D/g, '')) || 0 })} /></label>
         </div>
         <div className="toolbar" style={{ marginTop: 10 }}>
-          <label className="check"><input type="checkbox" checked={ai.telegram} onChange={(e) => setAi({ ...ai, telegram: e.target.checked })} /> Answer on Telegram</label>
-          <button className="btn primary" disabled={!aiDirty || !!busy} onClick={saveAi}>{busy === 'ai' ? 'Saving…' : aiDirty ? 'Save assistant settings' : 'Saved'}</button>
+          <button className="btn primary" disabled={!aiDirty || !!busy} onClick={saveAi}>{busy === 'ai' ? 'Saving…' : aiDirty ? 'Save chatbot settings' : 'Saved'}</button>
+          {ai.on && (!page.assistant.botSet || !page.assistant.keySet) && <span className="muted">It starts once both the bot token and the DeepSeek key are saved.</span>}
         </div>
         <div className="sublabel" style={{ marginTop: 14 }}>Recent questions</div>
         {!page.assistantLog.length ? <p className="muted">None yet.</p> : (
@@ -211,7 +214,7 @@ export function Reports() {
         )}
       </section>
 
-      <p className="muted">Only people who have connected Telegram (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>{page.reportsBot.set ? <>, or by sending their code to @{page.reportsBot.username}</> : null}) can receive reports{page.reportsBot.set ? <>, and only after pressing Start on @{page.reportsBot.username}</> : null}. Grades A#, B#, C#, Sample and E are left out of every count.</p>
+      <p className="muted">Only people who have connected Telegram (forms app: <b>Menu &rarr; Notifications &rarr; Connect to Telegram</b>) can receive reports{page.reportsBot.set ? <>, and only after pressing Start on @{page.reportsBot.username}</> : null}. Grades A#, B#, C#, Sample and E are left out of every count.</p>
 
       {KINDS.map((k) => (
         <section key={k} className="card pad">

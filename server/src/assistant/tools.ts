@@ -7,9 +7,8 @@
  * reports. Who may use which tool is decided here, from the asker's role and
  * whether the chat is a group (anyone in it reads the answer).
  */
-import { betaTool } from '@anthropic-ai/sdk/helpers/beta/json-schema';
 import { rt, wb } from '../app.js';
-import { readSlabs, currentShiftDay, addDays, toDate, shiftOf, type Slab } from '../reports/data.js';
+import { readSlabs, currentShiftDay, addDays, toDate, type Slab } from '../reports/data.js';
 import { costDays } from '../reports/costing.js';
 import { formatDate } from '../store/values.js';
 
@@ -144,11 +143,14 @@ function formHelp(name: unknown) {
 }
 
 /* ------------------------------------------------------------- tools -- */
+/** One tool: what the model is told (name, description, JSON Schema) and what runs. */
+export interface Tool { name: string; description: string; inputSchema: Record<string, any>; run: (args: any) => Promise<string> }
+const betaTool = (t: Tool): Tool => t;
 const DAY_PROP = { day: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday". Default today.' } } as const;
 
 /** The tools this person may use in this chat. */
-export function toolsFor(who: Asker) {
-  const tools: any[] = [
+export function toolsFor(who: Asker): Tool[] {
+  const tools: Tool[] = [
     betaTool({
       name: 'slab_status',
       description: 'Everything entered about one slab, form by form (batching, resin, mixer, pressing, oven, calibration, Q.C. Final with grade and defects, dispatch), with times. Use for "where is slab X", "what grade did X get", "was X pressed".',
@@ -198,4 +200,3 @@ export function limitsFor(who: Asker): string {
   return who.group ? 'Costing figures are not available in group chats.' : 'Costing figures are for admins only.';
 }
 
-export { shiftOf };

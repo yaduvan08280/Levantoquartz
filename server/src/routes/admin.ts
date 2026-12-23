@@ -838,15 +838,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return reportsPage(me);
   });
 
-  /* The assistant (Claude) that answers staff on Telegram. The API key is
-     write-only: an empty box keeps the saved one. */
+  /* The help chatbot (DeepSeek) on its own Telegram bot. The DeepSeek key and
+     the bot token are write-only: an empty box keeps the saved one. */
   app.put('/api/admin/assistant', async (req) => {
     const me = await requireAdmin(req);
     const b = ((req.body || {}) as any).settings || {};
-    await aiSave(b);
+    try { await aiSave(b); } catch (e: any) { throw new HttpError(400, e.message); }
     const a = aiPublic();
-    await audit(me.username, 'assistant.config', { detail: { on: a.on, model: a.model, effort: a.effort, telegram: a.telegram,
-      hourly: a.hourly, keyChanged: !!(b.apiKey && String(b.apiKey).trim()) } });
+    await audit(me.username, 'assistant.config', { detail: { on: a.on, model: a.model, bot: a.botUsername, hourly: a.hourly,
+      keyChanged: !!(b.apiKey && String(b.apiKey).trim()) } });
     return reportsPage(me);
   });
 

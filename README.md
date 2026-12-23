@@ -370,32 +370,33 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
   the admin panel's **Telegram** page; the forms app's Notifications page only connects,
   tests and disconnects each person.
 - **Reports bot**: a second bot, its token entered on the same **Telegram** page (checked
-  with Telegram first). The four report PDFs and the assistant come from it. Until one is
-  set, both use the grade reporting bot.
+  with Telegram first). The four report PDFs come from it; it only sends. Until one is
+  set, reports use the grade reporting bot.
+- **Help chatbot bot**: a third, below.
 
 A person's chat id is the same for every bot, so whoever connected through the grade
 bot can get reports from the reports bot too, once they have opened it and pressed
-**Start** (a bot cannot write first). Someone not yet connected can send the reports bot
-the code from Menu → Notifications. A report that cannot reach someone says why on the
+**Start** (a bot cannot write first). A report that cannot reach someone says why on the
 page ("has not pressed Start on @…").
 
-## The assistant (Claude) on Telegram
+## The help chatbot (DeepSeek), a third bot
 
-Admin panel → **Telegram → Assistant**. Staff ask the bot in plain language
-("where is slab LQ-1234?", "how many slabs yesterday?", "how do I fill the Mixer form?")
-and Claude answers, looked up with read-only tools over the live data
-(`server/src/assistant/tools.ts`): slab status across every form, production and Q.C.
-by day, pending Q.C., form help, and costing for admins in a private chat only.
+Admin panel → **Telegram → Help chatbot**. A Telegram bot of its own, apart from the
+grade reporting bot and the reports bot. Staff ask it in plain language ("where is slab
+LQ-1234?", "kal kitne slab bane?", "how do I fill the Mixer form?") and it answers with
+DeepSeek (`deepseek-chat` by default), looked up with read-only tools over the live data
+(`server/src/assistant/tools.ts`): slab status across every form, production and Q.C. by
+day, pending Q.C., form help, and costing for admins in a private chat only.
 
-- Only people who have connected Telegram get answers; private chat, or in a group when
-  the bot is @mentioned or replied to. `/new` starts a fresh conversation.
-- While the assistant is on, the server listens to the bot continuously (answers in
-  seconds) instead of the forms logic's once-a-minute poll; linking codes work as before.
-- Settings: Anthropic API key (kept on the server, never shown again), model (Claude
-  Opus 5.6 by default; Sonnet 5.6 or Haiku 5.5 cost less), effort, and a per-person hourly
-  limit. Each question is logged with its token use. Conversations are remembered for
-  3 hours per chat, in memory (a restart forgets them).
-- The server must be able to reach `api.anthropic.com`.
+- Only people connected to Slabworks get answers: private chat, or in a group when the
+  bot is @mentioned or replied to. Someone not yet connected sends it the code from
+  Menu → Notifications. `/new` starts a fresh conversation.
+- Settings: the chatbot's bot token (checked with Telegram; it may not be either other
+  bot) and the DeepSeek API key, both kept on the server and never shown again; the
+  model; a per-person hourly limit. Each question is logged with its token use.
+  Conversations are remembered for 3 hours per chat, in memory (a restart forgets them).
+- DeepSeek's chat API is called directly (`server/src/assistant/index.ts`); the server
+  must be able to reach `api.deepseek.com`.
 
 ## Timestamps saved as text
 
