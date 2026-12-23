@@ -11,11 +11,14 @@ import { rt, wb } from '../app.js';
 import { readSlabs, currentShiftDay, addDays, toDate, type Slab } from '../reports/data.js';
 import { costDays } from '../reports/costing.js';
 import { slabListPdf, buildReport, dayLabel, type ReportKind } from '../reports/build.js';
-import { describeForms, queryForm } from './query.js';
+import { describeForms, queryForm, fullAccess } from './query.js';
+import { pool } from '../db.js';
 import { formatDate } from '../store/values.js';
 
 export interface Asker {
   username: string; display: string; role: string; group: boolean;
+  /** A super admin: in a private chat they may read everything (query.ts, fullAccess). */
+  super?: boolean;
   /** Send a file into the chat the question came from. Resolves to '' or what went wrong. */
   sendFile?: (pdf: Buffer, filename: string, caption: string) => Promise<string>;
   /** Send text into that chat as it is: lists go this way, straight from the data. */
@@ -436,6 +439,15 @@ export function toolsFor(who: Asker): Tool[] {
       run: async ({ form }) => json(formHelp(form))
     })
   ];
+  if (fullAccess(who)) {
+    tools.push(betaTool({
+      name: 'change_log',
+      description: 'The admin panel\'s change log, newest first: who added or changed users, settings, masters, raw data, imports and backups, and when. Filters: days, who did it, action (e.g. "user", "import", "data.edit").',
+      inputSchema: { type: 'object', properties: { from_day: { type: 'string' }, to_day: { type: 'string' }, actor: { type: 'string', description: 'Username' },
+        action: { type: 'string' }, limit: { type: 'number' } }, additionalProperties: false },
+      run: async (a) => json(await changeLog(a))
+    }));
+  }
   /* Money: admins only, and never in a group, where everyone reads the answer. */
   if (who.role === 'admin' && !who.group) {
     tools.push(betaTool({
@@ -450,7 +462,33 @@ export function toolsFor(who: Asker): Tool[] {
 
 /** Shown to the model so it can say what it cannot do here, rather than guess. */
 export function limitsFor(who: Asker): string {
+  if (fullAccess(who)) return 'Super admin: every tab, the users list and the change log may be read; only passwords, codes, tokens and keys are never shared.';
   if (who.role === 'admin' && !who.group) return '';
-  return who.group ? 'Costing figures are not available in group chats.' : 'Costing figures are for admins only.';
+  return who.group ? 'Group chat: costing, money and the users list are not available here.' : 'Costing figures are for admins only.';
+}
+
+/* -------------------------------------------------------- change log -- */
+/** The admin panel's change log (who changed users, settings, data, imports). Super admin only. */
+async function changeLog(a: { from_day?: string; to_day?: string; actor?: string; action?: string; limit?: number }) {
+  const where: string[] = [], args: unknown[] = [];
+  if (a.from_day) { args.push(dayOf(a.from_day)); where.push('at >= ($' + args.length + "::date - interval '0 hours')"); }
+  if (a.to_day) { args.push(dayOf(a.to_day)); where.push('at < ($' + args.length + "::date + interval '1 day')"); }
+  if (a.actor) { args.push(String(a.actor).toLowerCase()); where.push('lower(actor) = $' + args.length); }
+  if (a.action) { args.push('%' + String(a.action).toLowerCase() + '%'); where.push('lower(action) like $' + args.length); }
+  args.push(Math.max(1, Math.min(60, Number(a.limit) || 30)));
+  const r = await pool.query('SELECT at, actor, action, tab, row_no, old_val, new_val, detail FROM audit_log' +
+    (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC LIMIT $' + args.length, args);
+  /* Cell edits on the users tab can hold a typed password or a hash; anything
+     shaped like a bot token or an API key is a secret wherever it turns up. */
+  const usersTab = String((rt.global('FORMS_CFG') || {}).USERS_TAB || 'App Users').toLowerCase();
+  const secretish = /\b\d{6,}:[A-Za-z0-9_-]{30,}\b|\bsk-[A-Za-z0-9_-]{16,}|\bEAA[A-Za-z0-9]{20,}/g;
+  const clip = (v: unknown) => {
+    const t = (v == null ? '' : typeof v === 'string' ? v : JSON.stringify(v)).replace(secretish, '(hidden)');
+    return t.length > 300 ? t.slice(0, 300) + '…' : t;
+  };
+  return { entries: r.rows.map((x: any) => ({ at: when(new Date(x.at)), who: x.actor, action: x.action,
+    ...(x.tab ? { tab: x.tab, row: x.row_no } : {}),
+    ...(x.old_val || x.new_val ? (String(x.tab || '').toLowerCase() === usersTab ? { values: '(hidden: users tab)' } : { old: clip(x.old_val), new: clip(x.new_val) }) : {}),
+    ...(x.detail ? { detail: clip(x.detail) } : {}) })) };
 }
 

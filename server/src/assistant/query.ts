@@ -5,9 +5,16 @@
  * shift; group by columns, day, shift or month; count, or sum / average /
  * min / max a number column; or return the matching rows.
  *
- * What it can read is an allowlist: the forms' own tabs (FORM_DEFS) and Grade
- * Alerts. Never the users tab, settings or anything else. Money columns (price,
- * rate, amount, cost, value) are shown only to admins in a private chat.
+ * What it can read depends on who asks:
+ *   super admin, private chat   every tab of every workbook (the users list, the
+ *                               marketing and tracker books included), money too
+ *   admin, private chat         the forms' own tabs (FORM_DEFS) and Grade Alerts,
+ *                               money columns (price, rate, amount, cost) too
+ *   everyone else, and groups   those forms and Grade Alerts, without money
+ * Never, to anyone: password hashes, the set-password column, Telegram linking
+ * codes, tokens and keys. They answer no plant question, and a copy in a chat
+ * or at the AI provider is enough to take over an account or a bot. (Passwords
+ * themselves are stored one-way and exist nowhere to be read.)
  *
  * Dates are the plant's shift days (Day 08:00–20:00, Night 20:00–08:00 of the
  * day it started), read from the form's Timestamp unless another date column
@@ -19,12 +26,20 @@ import { toDate, shiftOf, currentShiftDay, addDays } from '../reports/data.js';
 import type { Asker } from './tools.js';
 
 const MONEY = /price|rate\b|amount|cost|value|₹|\brs\b|invoice\s*total/i;
+const SECRET = /pass|hash|salt|token|secret|api\s*key|telegram\s*code|\btg\s*code|link\s*code|tg\s*link/i;
+/** The super admin, in a private chat: everything but SECRET. */
+export const fullAccess = (who: Asker) => !!who.super && !who.group;
 const MAX_ROWS = 60, MAX_GROUPS = 120;
 const norm = (h: unknown) => String(h == null ? '' : h).replace(/\s+/g, ' ').trim();
 
 interface FormInfo { key: string; title: string; tab: Tab }
-/** The forms the chatbot may read, by key and title. */
-function forms(): FormInfo[] {
+/** The tabs this person may read, by key and title. */
+function forms(who: Asker): FormInfo[] {
+  if (fullAccess(who)) {
+    /* "_" tabs are the apps' own machinery (layout settings), not data. */
+    return wb.tabs.filter((t) => !t.name.startsWith('_')).sort((a, b) => (a.book === b.book ? a.position - b.position : a.book === 'newbase' ? -1 : 1))
+      .map((t) => ({ key: t.book + ':' + t.name, title: t.book === 'newbase' ? t.name : t.name + ' (' + t.book + ')', tab: t }));
+  }
   const defs: Record<string, any> = rt.global('FORM_DEFS') || {};
   const out: FormInfo[] = [];
   const seen = new Set<string>();
@@ -38,17 +53,18 @@ function forms(): FormInfo[] {
   if (al && !seen.has(alertsName)) out.push({ key: 'gradeAlerts', title: 'Grade Alerts', tab: al });
   return out;
 }
-function findForm(name: unknown): FormInfo {
+function findForm(who: Asker, name: unknown): FormInfo {
   const q = String(name || '').trim().toLowerCase().replace(/\s+form$/, '');
-  const all = forms();
+  const all = forms(who);
   const f = all.find((x) => x.key.toLowerCase() === q || x.title.toLowerCase().replace(/\s+form$/, '') === q || x.tab.name.toLowerCase() === q) ||
     all.find((x) => x.title.toLowerCase().includes(q) || x.key.toLowerCase().includes(q));
   if (!f) throw new Error('No form called "' + name + '". Forms: ' + all.map((x) => x.title).join(', '));
   return f;
 }
-const moneyOk = (who: Asker) => who.role === 'admin' && !who.group;
+const moneyOk = (who: Asker) => (who.role === 'admin' || !!who.super) && !who.group;
+const allowed = (who: Asker, h: string) => !!h && !SECRET.test(h) && (moneyOk(who) || !MONEY.test(h));
 function columns(f: FormInfo, who: Asker): string[] {
-  return (f.tab.rows[0] || []).map(norm).filter((h) => h && (moneyOk(who) || !MONEY.test(h)));
+  return (f.tab.rows[0] || []).map(norm).filter((h) => allowed(who, h));
 }
 function colIndex(f: FormInfo, who: Asker, name: unknown): number {
   const want = norm(name).toLowerCase();
@@ -56,6 +72,7 @@ function colIndex(f: FormInfo, who: Asker, name: unknown): number {
   let i = head.findIndex((h) => h.toLowerCase() === want);
   if (i < 0) i = head.findIndex((h) => h.toLowerCase().includes(want));
   if (i < 0) throw new Error('"' + f.title + '" has no column "' + name + '". Columns: ' + columns(f, who).join(', '));
+  if (SECRET.test(head[i])) throw new Error('That column is never shared: passwords are stored one-way (nobody can read them; reset one under Users in the admin panel), and codes, tokens and keys stay on the server.');
   if (!moneyOk(who) && MONEY.test(head[i])) throw new Error('That column is for admins, in a private chat.');
   return i + 1;
 }
@@ -65,7 +82,7 @@ const num = (v: unknown) => { const n = parseFloat(String(v == null ? '' : v).re
 /* -------------------------------------------------------------- forms -- */
 export function describeForms(who: Asker, name?: unknown) {
   if (name) {
-    const f = findForm(name);
+    const f = findForm(who, name);
     const cols = columns(f, who);
     const head = (f.tab.rows[0] || []).map(norm);
     /* A few common values per column, so filters can be spelt the way the data spells them. */
@@ -79,7 +96,7 @@ export function describeForms(who: Asker, name?: unknown) {
     }
     return { form: f.title, rows: Math.max(0, f.tab.rows.length - 1), columns: cols, common_values: sample };
   }
-  return { forms: forms().map((f) => ({ form: f.title, rows: Math.max(0, f.tab.rows.length - 1) })),
+  return { forms: forms(who).map((f) => ({ form: f.title, rows: Math.max(0, f.tab.rows.length - 1) })),
     note: 'Call describe_forms with a form name to see its columns and common values.' };
 }
 
@@ -122,7 +139,7 @@ function test(op: string, cell: string, value: unknown): boolean {
 }
 
 export function queryForm(who: Asker, q: QueryArgs) {
-  const f = findForm(q.form);
+  const f = findForm(who, q.form);
   const t = f.tab;
   const head = (t.rows[0] || []).map(norm);
   const dateCol = q.date_column ? colIndex(f, who, q.date_column) : (head.findIndex((h) => /^time\s*stamp$/i.test(h)) + 1);

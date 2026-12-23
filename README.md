@@ -400,8 +400,17 @@ themselves when asked for (up to 300 in chat, more as a PDF), stages reached or 
 (work in progress, e.g. in the oven now), form help, and costing for admins in a private
 chat only. For anything else it queries any form directly (`server/src/assistant/query.ts`):
 filter on any column, dates or shift; group by columns, day, shift or month; count, sum,
-average, min or max; or return the rows. It reads only the forms' own tabs and Grade
-Alerts (never the users tab), and money columns only for admins in a private chat. It is
+average, min or max; or return the rows. What it may read depends on who asks:
+
+| Who | Reads |
+|---|---|
+| **Super admin, private chat** | Everything: every tab of every workbook (the users list, Marketing and Container Tracker included), money and costing, and the admin change log |
+| Admin, private chat | The forms and Grade Alerts, money and costing |
+| Everyone else, and **everyone in a group** (super admin too) | The forms and Grade Alerts, without money, costing, users or the change log |
+
+Never, to anyone: password hashes, salts, the set-password column, Telegram linking codes,
+tokens and keys (also hidden inside change-log entries). Passwords are stored one-way and
+exist nowhere to be read; the chatbot says so and points to Users in the admin panel. It is
 told to answer exactly what was asked, say what period and filter it used, and ask back
 when a question can be read two ways. It can send PDFs into the chat: a slab-number list for the same filters, or any of
 the four daily reports. Long answers are split over several messages.

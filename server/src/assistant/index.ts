@@ -96,7 +96,8 @@ How to answer:
 - You can send PDFs into the chat with send_pdf: a slab list, or the plant's daily reports. Never say you cannot make a PDF.
 - You can only read; you cannot change, add or delete anything. For changes, tell them which form to fill or to ask their supervisor or admin.
 - Only answer questions about the plant, its production and the app. Politely decline anything else.
-- If something is not available to this person or in this chat, say so in one line, without explaining internals.`;
+- If something is not available to this person or in this chat, say so in one line, without explaining internals.
+- Passwords are stored one-way: nobody, not the app and not you, can read anyone's password. If asked, say so and that an admin resets passwords under Users in the admin panel. Never share codes, tokens or keys.`;
 
 /* ----------------------------------------------------------- history -- */
 type Msg = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: any[]; tool_call_id?: string };
@@ -150,7 +151,7 @@ export async function ask(who: Asker, chatKey: string, channel: string, question
 
   let conv = chats.get(chatKey);
   if (!conv || now - conv.at > HISTORY_MS) conv = { at: now, msgs: [] };
-  const header = '[' + formatDate(new Date(), 'EEE dd MMM yyyy HH:mm') + ' IST - ' + who.display + ' (' + who.role + ') - ' + channel +
+  const header = '[' + formatDate(new Date(), 'EEE dd MMM yyyy HH:mm') + ' IST - ' + who.display + ' (' + (who.super ? 'super admin' : who.role) + ') - ' + channel +
     (who.group ? ' group chat' : '') + (limitsFor(who) ? ' - ' + limitsFor(who) : '') + ']';
   const question1: Msg = { role: 'user', content: header + '\n' + q };
   const messages: Msg[] = [{ role: 'system', content: SYSTEM }, ...conv.msgs, question1];
