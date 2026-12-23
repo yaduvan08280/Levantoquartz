@@ -396,8 +396,14 @@ DeepSeek (`deepseek-chat` by default), looked up with read-only tools over the l
 (`server/src/assistant/tools.ts`): slab status across every form, production and Q.C. by
 day, pending Q.C., counts for any filter (design, size, production or Q.C. day or range,
 Q.C. pending or done, grade, dispatched or not, from the Dispatch Form), the slab numbers
-themselves when asked for (up to 300 in chat, more as a PDF), form help, and costing for
-admins in a private chat only. It can send PDFs into the chat: a slab-number list for the same filters, or any of
+themselves when asked for (up to 300 in chat, more as a PDF), stages reached or not yet
+(work in progress, e.g. in the oven now), form help, and costing for admins in a private
+chat only. For anything else it queries any form directly (`server/src/assistant/query.ts`):
+filter on any column, dates or shift; group by columns, day, shift or month; count, sum,
+average, min or max; or return the rows. It reads only the forms' own tabs and Grade
+Alerts (never the users tab), and money columns only for admins in a private chat. It is
+told to answer exactly what was asked, say what period and filter it used, and ask back
+when a question can be read two ways. It can send PDFs into the chat: a slab-number list for the same filters, or any of
 the four daily reports. Long answers are split over several messages.
 
 - Only people connected to Slabworks get answers: private chat, or in a group when the

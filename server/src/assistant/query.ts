@@ -1,0 +1,200 @@
+/**
+ * A general, read-only way for the help chatbot to answer questions about any
+ * form: which forms there are and what they hold (describeForms), and a query
+ * over one form's rows (queryForm) — filter on any column, a date range or a
+ * shift; group by columns, day, shift or month; count, or sum / average /
+ * min / max a number column; or return the matching rows.
+ *
+ * What it can read is an allowlist: the forms' own tabs (FORM_DEFS) and Grade
+ * Alerts. Never the users tab, settings or anything else. Money columns (price,
+ * rate, amount, cost, value) are shown only to admins in a private chat.
+ *
+ * Dates are the plant's shift days (Day 08:00–20:00, Night 20:00–08:00 of the
+ * day it started), read from the form's Timestamp unless another date column
+ * is named.
+ */
+import { rt, wb } from '../app.js';
+import type { Tab } from '../store/workbook.js';
+import { toDate, shiftOf, currentShiftDay, addDays } from '../reports/data.js';
+import type { Asker } from './tools.js';
+
+const MONEY = /price|rate\b|amount|cost|value|₹|\brs\b|invoice\s*total/i;
+const MAX_ROWS = 60, MAX_GROUPS = 120;
+const norm = (h: unknown) => String(h == null ? '' : h).replace(/\s+/g, ' ').trim();
+
+interface FormInfo { key: string; title: string; tab: Tab }
+/** The forms the chatbot may read, by key and title. */
+function forms(): FormInfo[] {
+  const defs: Record<string, any> = rt.global('FORM_DEFS') || {};
+  const out: FormInfo[] = [];
+  const seen = new Set<string>();
+  for (const d of Object.values(defs).sort((a: any, b: any) => (a.no || 0) - (b.no || 0)) as any[]) {
+    if (!d || !d.tab || seen.has(d.tab)) continue;
+    const t = wb.tab(d.tab);
+    if (t) { out.push({ key: d.key, title: d.title || d.tab, tab: t }); seen.add(d.tab); }
+  }
+  const alertsName = String((rt.global('FORMS_ALERT') || {}).TAB || 'Grade Alerts');
+  const al = wb.tab(alertsName);
+  if (al && !seen.has(alertsName)) out.push({ key: 'gradeAlerts', title: 'Grade Alerts', tab: al });
+  return out;
+}
+function findForm(name: unknown): FormInfo {
+  const q = String(name || '').trim().toLowerCase().replace(/\s+form$/, '');
+  const all = forms();
+  const f = all.find((x) => x.key.toLowerCase() === q || x.title.toLowerCase().replace(/\s+form$/, '') === q || x.tab.name.toLowerCase() === q) ||
+    all.find((x) => x.title.toLowerCase().includes(q) || x.key.toLowerCase().includes(q));
+  if (!f) throw new Error('No form called "' + name + '". Forms: ' + all.map((x) => x.title).join(', '));
+  return f;
+}
+const moneyOk = (who: Asker) => who.role === 'admin' && !who.group;
+function columns(f: FormInfo, who: Asker): string[] {
+  return (f.tab.rows[0] || []).map(norm).filter((h) => h && (moneyOk(who) || !MONEY.test(h)));
+}
+function colIndex(f: FormInfo, who: Asker, name: unknown): number {
+  const want = norm(name).toLowerCase();
+  const head = (f.tab.rows[0] || []).map(norm);
+  let i = head.findIndex((h) => h.toLowerCase() === want);
+  if (i < 0) i = head.findIndex((h) => h.toLowerCase().includes(want));
+  if (i < 0) throw new Error('"' + f.title + '" has no column "' + name + '". Columns: ' + columns(f, who).join(', '));
+  if (!moneyOk(who) && MONEY.test(head[i])) throw new Error('That column is for admins, in a private chat.');
+  return i + 1;
+}
+const cellText = (t: Tab, r: number, c: number) => t.display(r, c);
+const num = (v: unknown) => { const n = parseFloat(String(v == null ? '' : v).replace(/[^0-9.\-]/g, '')); return isFinite(n) ? n : null; };
+
+/* -------------------------------------------------------------- forms -- */
+export function describeForms(who: Asker, name?: unknown) {
+  if (name) {
+    const f = findForm(name);
+    const cols = columns(f, who);
+    const head = (f.tab.rows[0] || []).map(norm);
+    /* A few common values per column, so filters can be spelt the way the data spells them. */
+    const sample: Record<string, string[]> = {};
+    for (const h of cols) {
+      const c = head.indexOf(h) + 1;
+      if (/time\s*stamp/i.test(h)) continue;
+      const counts = new Map<string, number>();
+      for (let r = 2; r <= f.tab.rows.length; r++) { const v = cellText(f.tab, r, c); if (v) counts.set(v, (counts.get(v) || 0) + 1); }
+      if (counts.size && counts.size <= 40) sample[h] = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([v]) => v);
+    }
+    return { form: f.title, rows: Math.max(0, f.tab.rows.length - 1), columns: cols, common_values: sample };
+  }
+  return { forms: forms().map((f) => ({ form: f.title, rows: Math.max(0, f.tab.rows.length - 1) })),
+    note: 'Call describe_forms with a form name to see its columns and common values.' };
+}
+
+/* -------------------------------------------------------------- query -- */
+export interface QueryArgs {
+  form: string;
+  filters?: { column: string; op?: string; value?: unknown }[];
+  from_day?: string; to_day?: string; shift?: string; date_column?: string;
+  group_by?: string[];
+  measure?: string; stat?: string;
+  return_rows?: boolean; columns?: string[]; limit?: number;
+}
+function dayOf(v: unknown): string {
+  const s = String(v || '').trim().toLowerCase();
+  const today = currentShiftDay();
+  if (!s || s === 'today') return today;
+  if (s === 'yesterday') return addDays(today, -1);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  throw new Error('Give days as YYYY-MM-DD, "today" or "yesterday".');
+}
+function test(op: string, cell: string, value: unknown): boolean {
+  const a = cell.trim().toLowerCase();
+  const vals = (Array.isArray(value) ? value : [value]).map((x) => String(x == null ? '' : x).trim().toLowerCase());
+  const v = vals[0] || '';
+  switch (op) {
+    case 'eq': return a === v;
+    case 'ne': return a !== v;
+    case 'contains': return a.includes(v);
+    case 'not_contains': return !a.includes(v);
+    case 'in': return vals.includes(a);
+    case 'empty': return !a;
+    case 'not_empty': return !!a;
+    case 'gt': case 'gte': case 'lt': case 'lte': {
+      const x = num(cell), y = num(v);
+      if (x == null || y == null) return false;
+      return op === 'gt' ? x > y : op === 'gte' ? x >= y : op === 'lt' ? x < y : x <= y;
+    }
+    default: throw new Error('Unknown filter op "' + op + '". Use eq, ne, contains, not_contains, in, empty, not_empty, gt, gte, lt, lte.');
+  }
+}
+
+export function queryForm(who: Asker, q: QueryArgs) {
+  const f = findForm(q.form);
+  const t = f.tab;
+  const head = (t.rows[0] || []).map(norm);
+  const dateCol = q.date_column ? colIndex(f, who, q.date_column) : (head.findIndex((h) => /^time\s*stamp$/i.test(h)) + 1);
+  const from = q.from_day ? dayOf(q.from_day) : '', to = q.to_day ? dayOf(q.to_day) : '';
+  const shift = q.shift ? String(q.shift).toLowerCase().startsWith('n') ? 'Night' : 'Day' : '';
+  if ((from || to || shift) && !dateCol) throw new Error('"' + f.title + '" has no Timestamp; name a date_column.');
+  const filters = (q.filters || []).map((x) => ({ c: colIndex(f, who, x.column), op: String(x.op || 'eq').toLowerCase(), value: x.value, name: x.column }));
+
+  const rows: number[] = [];
+  const dayOfRow = new Map<number, { day: string; shift: string }>();
+  for (let r = 2; r <= t.rows.length; r++) {
+    if (!(t.rows[r - 1] || []).some((v) => v !== '' && v != null)) continue;
+    if (dateCol) {
+      const d = toDate(t.get(r, dateCol));
+      const s = d ? shiftOf(d) : null;
+      if (s) dayOfRow.set(r, s);
+      if (from || to || shift) {
+        if (!s) continue;
+        if (from && s.day < from) continue;
+        if (to && s.day > to) continue;
+        if (shift && s.shift !== shift) continue;
+      }
+    }
+    if (filters.every((x) => test(x.op, cellText(t, r, x.c), x.value))) rows.push(r);
+  }
+
+  const said = [
+    f.title,
+    from && to ? (from === to ? 'on ' + from : from + ' to ' + to) : from ? 'from ' + from : to ? 'up to ' + to : '',
+    shift ? shift + ' shift' : '',
+    ...filters.map((x) => x.name + ' ' + x.op + (x.value !== undefined ? ' ' + JSON.stringify(x.value) : ''))
+  ].filter(Boolean).join(', ');
+
+  const measureCol = q.measure ? colIndex(f, who, q.measure) : 0;
+  const stat = String(q.stat || (measureCol ? 'sum' : 'count')).toLowerCase();
+  const agg = (rs: number[]) => {
+    if (!measureCol) return { count: rs.length };
+    const xs = rs.map((r) => num(t.get(r, measureCol))).filter((x): x is number => x != null);
+    const sum = xs.reduce((a, b) => a + b, 0);
+    const v = stat === 'avg' ? (xs.length ? sum / xs.length : null) : stat === 'min' ? (xs.length ? Math.min(...xs) : null)
+      : stat === 'max' ? (xs.length ? Math.max(...xs) : null) : sum;
+    return { count: rs.length, [stat + '_' + head[measureCol - 1]]: v == null ? null : Math.round(v * 1000) / 1000, rows_with_a_number: xs.length };
+  };
+
+  const out: any = { query: said, rows_matched: rows.length, ...agg(rows) };
+
+  if (q.group_by && q.group_by.length) {
+    const keyers = q.group_by.map((g) => {
+      const k = String(g).toLowerCase();
+      if (k === '@day' || k === 'day') return (r: number) => (dayOfRow.get(r) || { day: '' }).day;
+      if (k === '@shift' || k === 'shift') return (r: number) => (dayOfRow.get(r) || { shift: '' }).shift;
+      if (k === '@month' || k === 'month') return (r: number) => ((dayOfRow.get(r) || { day: '' }).day || '').slice(0, 7);
+      const c = colIndex(f, who, g);
+      return (r: number) => cellText(t, r, c);
+    });
+    const groups = new Map<string, number[]>();
+    for (const r of rows) {
+      const k = JSON.stringify(keyers.map((fn) => fn(r) || '(blank)'));
+      groups.set(k, [...(groups.get(k) || []), r]);
+    }
+    const list = [...groups.entries()].map(([k, rs]) => ({ group: Object.fromEntries(q.group_by!.map((g, i) => [g, JSON.parse(k)[i]])), ...agg(rs) }));
+    const timeLike = q.group_by.some((g) => /day|month|date|time/i.test(String(g)));
+    list.sort((a: any, b: any) => timeLike ? JSON.stringify(a.group).localeCompare(JSON.stringify(b.group)) : b.count - a.count);
+    out.groups = list.slice(0, MAX_GROUPS);
+    if (list.length > MAX_GROUPS) out.note = list.length + ' groups; the first ' + MAX_GROUPS + ' are shown.';
+  }
+
+  if (q.return_rows) {
+    const cols = (q.columns && q.columns.length ? q.columns.map((c) => colIndex(f, who, c)) : columns(f, who).slice(0, 8).map((h) => head.indexOf(h) + 1));
+    const limit = Math.max(1, Math.min(MAX_ROWS, Number(q.limit) || MAX_ROWS));
+    out.rows = rows.slice(-limit).map((r) => Object.fromEntries(cols.map((c) => [head[c - 1], cellText(t, r, c)])));
+    if (rows.length > limit) out.rows_note = 'The last ' + limit + ' of ' + rows.length + ' rows are shown (newest last).';
+  }
+  return out;
+}

@@ -11,6 +11,7 @@ import { rt, wb } from '../app.js';
 import { readSlabs, currentShiftDay, addDays, toDate, type Slab } from '../reports/data.js';
 import { costDays } from '../reports/costing.js';
 import { slabListPdf, buildReport, dayLabel, type ReportKind } from '../reports/build.js';
+import { describeForms, queryForm } from './query.js';
 import { formatDate } from '../store/values.js';
 
 export interface Asker {
@@ -140,7 +141,27 @@ function pendingText(p: ReturnType<typeof pending>): string {
  * "pending" with no days given means what pending_qc counts: earlier
  * production days with no Q.C. Final entry (today's are still being made).
  */
-interface SlabFilter { qc?: string; grade?: string; from_day?: string; to_day?: string; qc_day?: string; design?: string; size?: string; dispatch?: string }
+interface SlabFilter { qc?: string; grade?: string; from_day?: string; to_day?: string; qc_day?: string; design?: string; size?: string; dispatch?: string;
+  reached?: string[]; not_reached?: string[] }
+
+/* Which stage forms each slab appears on: slab -> form keys. Read fresh per question. */
+const STAGES = ['resin', 'mixer', 'pressing', 'ovenIn', 'ovenOut', 'vacuum', 'trolley', 'calibration', 'qc', 'dispatch'];
+function stageMap(): Map<string, Set<string>> {
+  const defs: Record<string, any> = rt.global('FORM_DEFS') || {};
+  const out = new Map<string, Set<string>>();
+  for (const key of STAGES) {
+    const d = defs[key]; const t = d && d.tab ? wb.tab(d.tab) : null;
+    if (!t) continue;
+    const head = (t.rows[0] || []).map((h) => String(h == null ? '' : h).replace(/\s+/g, ' ').trim());
+    const cols = head.map((h, i) => (/slab\s*(number|no)/i.test(h) ? i + 1 : 0)).filter(Boolean);
+    for (let r = 2; r <= t.rows.length; r++) for (const c of cols)
+      for (const tok of String(t.get(r, c) || '').toUpperCase().split(/[\s,;]+/)) {
+        if (!tok) continue;
+        const set = out.get(tok) || new Set<string>(); set.add(key); out.set(tok, set);
+      }
+  }
+  return out;
+}
 function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
   const today = currentShiftDay();
   const from = f.from_day ? dayOf(f.from_day) : '', to = f.to_day ? dayOf(f.to_day) : '';
@@ -149,6 +170,8 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
   const grade = String(f.grade || '').toUpperCase();
   const design = String(f.design || '').trim().toLowerCase(), size = String(f.size || '').replace(/\s+/g, '').toLowerCase();
   const dispatch = String(f.dispatch || 'any').toLowerCase();
+  const reached = (f.reached || []).map(String), notReached = (f.not_reached || []).map(String);
+  const stages = reached.length || notReached.length ? stageMap() : null;
   const slabs = readSlabs().filter((s) => {
     if (from && s.day < from) return false;
     if (to && s.day > to) return false;
@@ -163,6 +186,11 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
     if (size && !s.size.replace(/\s+/g, '').toLowerCase().includes(size)) return false;
     if (dispatch === 'done' && !s.dispatch) return false;
     if (dispatch === 'pending' && s.dispatch) return false;
+    if (stages) {
+      const has = stages.get(s.slab.toUpperCase()) || new Set<string>();
+      if (!reached.every((k) => has.has(k))) return false;
+      if (notReached.some((k) => has.has(k))) return false;
+    }
     return true;
   });
   const said = [
@@ -170,7 +198,8 @@ function pickSlabs(f: SlabFilter): { slabs: Slab[]; said: string } {
     grade ? 'grade ' + grade : '', qcDay ? 'Q.C. on ' + dayLabel(qcDay) : '',
     from && to ? (from === to ? 'produced ' + dayLabel(from) : 'produced ' + dayLabel(from) + ' to ' + dayLabel(to)) : from ? 'produced from ' + dayLabel(from) : to ? 'produced up to ' + dayLabel(to) : '',
     design ? 'design "' + f.design + '"' : '', size ? 'size "' + f.size + '"' : '',
-    dispatch === 'done' ? 'dispatched' : dispatch === 'pending' ? 'not dispatched yet' : ''
+    dispatch === 'done' ? 'dispatched' : dispatch === 'pending' ? 'not dispatched yet' : '',
+    reached.length ? 'reached ' + reached.join(' + ') : '', notReached.length ? 'not yet at ' + notReached.join(' / ') : ''
   ].filter(Boolean).join(', ') || 'All slabs';
   return { slabs, said };
 }
@@ -293,7 +322,9 @@ const FILTER_PROPS = {
   qc_day: { type: 'string', description: 'Only slabs that had Q.C. Final on this day.' },
   design: { type: 'string', description: 'Part of a design code or name, e.g. "LQ-273" or "carrara".' },
   size: { type: 'string', description: 'Part of a size, e.g. "3600*2080*36".' },
-  dispatch: { type: 'string', enum: ['done', 'pending', 'any'], description: 'done = written in the Dispatch Form (gone out in a container); pending = not yet. Default any.' }
+  dispatch: { type: 'string', enum: ['done', 'pending', 'any'], description: 'done = written in the Dispatch Form (gone out in a container); pending = not yet. Default any.' },
+  reached: { type: 'array', items: { type: 'string', enum: STAGES }, description: 'Stages the slab HAS an entry for, e.g. ["ovenIn"].' },
+  not_reached: { type: 'array', items: { type: 'string', enum: STAGES }, description: 'Stages it has NO entry for yet, e.g. ["ovenOut"]. In the oven now = reached ovenIn, not_reached ovenOut.' }
 } as const;
 
 /** The tools this person may use in this chat. */
@@ -328,7 +359,7 @@ export function toolsFor(who: Asker): Tool[] {
     }),
     betaTool({
       name: 'count_slabs',
-      description: 'HOW MANY slabs, for any filter: design (part of the code or name, as specific as the person said, e.g. "thassos white"), size, production day or range, Q.C. pending or done, grade, Q.C. day, dispatched or not. Returns totals with the Q.C. and grade split, dispatched / not dispatched, and a breakdown by design and size. Use this for every "kitne / how many / total" question, including over date ranges.',
+      description: 'HOW MANY slabs, for any filter: design (part of the code or name, as specific as the person said, e.g. "thassos white"), size, production day or range, Q.C. pending or done, grade, Q.C. day, dispatched or not, stages reached or not reached yet (work in progress, e.g. in the oven now). Returns totals with the Q.C. and grade split, dispatched / not dispatched, and a breakdown by design and size. Use this for every "kitne / how many / total" question, including over date ranges.',
       inputSchema: { type: 'object', properties: FILTER_PROPS, additionalProperties: false },
       run: async (f) => json(countSlabs(f))
     }),
@@ -370,6 +401,33 @@ export function toolsFor(who: Asker): Tool[] {
         const err = await who.sendFile(b.pdf, b.filename, b.caption);
         return json(err ? { error: 'The PDF could not be sent: ' + err } : { sent: b.filename, note: 'The PDF is in the chat now; just say so briefly.' });
       }
+    }),
+    betaTool({
+      name: 'describe_forms',
+      description: 'The forms whose data can be queried, and for one form its columns and the common values in each. Call it before query_form when unsure of a column name or how a value is spelt.',
+      inputSchema: { type: 'object', properties: { form: { type: 'string', description: 'Form name, e.g. "Resin", "Pressing", "Bag", "Dispatch". Empty for the list.' } }, additionalProperties: false },
+      run: async ({ form }) => json(describeForms(who, form))
+    }),
+    betaTool({
+      name: 'query_form',
+      description: 'Answer any question from one form\'s own rows: filter on any column, a date range (production / entry shift days) and shift; group by columns or "@day", "@shift", "@month"; count rows, or sum / avg / min / max a number column; or return the matching rows. E.g. resin used per supplier last week; slabs pressed per mould yesterday; bags received this month; containers dispatched today.',
+      inputSchema: { type: 'object', properties: {
+        form: { type: 'string', description: 'Form name, e.g. "Resin", "Mixer", "Bag", "Dispatch", "Grade Alerts".' },
+        filters: { type: 'array', items: { type: 'object', properties: {
+          column: { type: 'string' }, op: { type: 'string', enum: ['eq', 'ne', 'contains', 'not_contains', 'in', 'empty', 'not_empty', 'gt', 'gte', 'lt', 'lte'] },
+          value: { description: 'A text or number; a list for "in".' } }, required: ['column'], additionalProperties: false } },
+        from_day: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday" (shift days).' },
+        to_day: { type: 'string' },
+        shift: { type: 'string', enum: ['Day', 'Night'] },
+        date_column: { type: 'string', description: 'A date column to use instead of Timestamp, e.g. "PRODUCTION DATE".' },
+        group_by: { type: 'array', items: { type: 'string' }, description: 'Columns, or "@day", "@shift", "@month".' },
+        measure: { type: 'string', description: 'A number column to add up (or average etc.).' },
+        stat: { type: 'string', enum: ['count', 'sum', 'avg', 'min', 'max'] },
+        return_rows: { type: 'boolean', description: 'Return the matching rows themselves (up to 60, newest last).' },
+        columns: { type: 'array', items: { type: 'string' }, description: 'Which columns to return with return_rows.' },
+        limit: { type: 'number' }
+      }, required: ['form'], additionalProperties: false },
+      run: async (q) => json(queryForm(who, q))
     }),
     betaTool({
       name: 'form_help',
