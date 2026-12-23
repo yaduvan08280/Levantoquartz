@@ -360,8 +360,9 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
 - Each page has **Preview PDF** and **Send now**. Switching the production report on looks
   back 7 days, so it does not send one for every day in the plant's history.
 - What was sent, to whom, and any problem (someone not connected, the bot not set up) is
-  listed on the page. A report is marked as sent before it goes out, so a restart can
-  never send it twice.
+  listed on the page. A scheduled report that reaches nobody (Telegram or the internet
+  down at 08:30) is tried again, up to three times 15 minutes apart; once it reaches
+  anyone it is recorded as sent and never repeated.
 
 ### Two bots
 
