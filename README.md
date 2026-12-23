@@ -187,8 +187,9 @@ Environment variables (all optional locally): `DATABASE_URL`, `PORT`,
 4. Open `https://<domain>/admin/`, sign in as `admin`, and import the workbook
    under **Import & backup** (in Google Sheets: File → Download → Microsoft Excel).
    The import brings the existing users and their passwords with it.
-5. In the forms app, an admin opens **Notifications** and enters the Telegram
-   bot token again — it was stored in Apps Script and does not travel with the sheet.
+5. In the admin panel, open **Telegram** and enter the grade reporting bot's token
+   again — it was stored in Apps Script and does not travel with the sheet. Turn on
+   alert checking there too.
 
 Back up the `dbdata` and `media` Docker volumes; the admin panel can also
 download everything as one `.xlsx`.
@@ -339,7 +340,7 @@ apps' own sign-in screens are no longer shown.
 
 ## Telegram reports
 
-Admin panel → **Telegram reports**. Four reports, each a PDF sent by the forms app's
+Admin panel → **Telegram**. Four reports, each a PDF sent by the forms app's
 Telegram bot to the people ticked for it. Only people who have connected Telegram
 (forms app: Menu → Notifications → Connect to Telegram) can be ticked.
 
@@ -364,9 +365,11 @@ Telegram bot to the people ticked for it. Only people who have connected Telegra
 
 ### Two bots
 
-- **Grade reporting bot**: the forms app's own (Menu → Notifications): connecting
-  Telegram and the B / C grade alerts. Unchanged.
-- **Reports bot**: a second bot, its token entered on the Telegram reports page (checked
+- **Grade reporting bot**: connecting Telegram (forms app, Menu → Notifications) and the
+  B / C grade alerts. Its token, alert checking, the reset and who alerts reach are on
+  the admin panel's **Telegram** page; the forms app's Notifications page only connects,
+  tests and disconnects each person.
+- **Reports bot**: a second bot, its token entered on the same **Telegram** page (checked
   with Telegram first). The four report PDFs and the assistant come from it. Until one is
   set, both use the grade reporting bot.
 
@@ -378,7 +381,7 @@ page ("has not pressed Start on @…").
 
 ## The assistant (Claude) on Telegram
 
-Admin panel → **Telegram reports → Assistant**. Staff ask the bot in plain language
+Admin panel → **Telegram → Assistant**. Staff ask the bot in plain language
 ("where is slab LQ-1234?", "how many slabs yesterday?", "how do I fill the Mixer form?")
 and Claude answers, looked up with read-only tools over the live data
 (`server/src/assistant/tools.ts`): slab status across every form, production and Q.C.

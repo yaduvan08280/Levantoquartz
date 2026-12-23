@@ -9,6 +9,8 @@ interface AiLog { at: string; who: string; channel: string; q: string; ok: boole
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
   reportsBot: { set: boolean; username: string; tokenEnd: string }; gradeBotReady: boolean;
+  gradeBot: { set: boolean; username: string; tokenEnd: string; polling: boolean; scanning: boolean; grades: string;
+    team: { username: string; name: string; role: string; linked: boolean }[] };
   assistant: Ai; assistantLog: AiLog[];
   people: { username: string; display: string; linked: boolean }[];
   log: LogEntry[];
@@ -42,6 +44,7 @@ export function Reports() {
 
   const [ai, setAi] = useState<Ai & { apiKey: string } | null>(null);
   const [botTok, setBotTok] = useState('');
+  const [gradeTok, setGradeTok] = useState('');
   const take = (p: Page) => {
     setPage(p); setCfg(p.config); setAi({ ...p.assistant, apiKey: '' });
     setDay((d) => Object.fromEntries(KINDS.map((k) => [k, d[k] || p.yesterday])) as Record<Kind, string>);
@@ -95,6 +98,19 @@ export function Reports() {
       setMsg({ kind: 'ok', text: remove ? 'Reports bot removed: reports and the assistant use the grade reporting bot again.' : 'Reports bot saved.' });
     } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
   };
+  /* The grade reporting bot: token, alert checking, reset. */
+  const gradeCall = async (what: 'token' | 'alerts' | 'reset') => {
+    setBusy('grade-' + what); setMsg(null);
+    try {
+      const keep = cfg;
+      const r = what === 'token' ? await api('/telegram/grade-bot', { method: 'PUT', json: { token: gradeTok } })
+        : await api('/telegram/' + (what === 'alerts' ? 'alert-checking' : 'reset'), { method: 'POST' });
+      take(r); setCfg(keep);
+      if (what === 'token') setGradeTok('');
+      setMsg({ kind: 'ok', text: what === 'token' ? 'Grade reporting bot saved: @' + r.gradeBot.username + '.'
+        : what === 'alerts' ? 'Q.C. Final is being watched now.' : 'Reset. The bot is checked every minute again.' });
+    } catch (e: any) { setMsg({ kind: 'err', text: e.message }); } finally { setBusy(''); }
+  };
   const sendNow = async (k: Kind) => {
     setBusy('send-' + k); setMsg(null);
     try {
@@ -107,15 +123,47 @@ export function Reports() {
 
   return (
     <>
-      <header className="head"><div><h1>Telegram reports</h1><p className="muted">Reports the server sends by itself, as PDFs, to the people chosen for each.</p></div></header>
+      <header className="head"><div><h1>Telegram</h1><p className="muted">The two bots: grade alerts on one, reports and the assistant on the other.</p></div></header>
       {msg && <div className={'alert ' + msg.kind}>{msg.text}</div>}
       {!page.botReady && <div className="alert err">No Telegram bot is set up, so nothing can be sent. Add the reports bot below.</div>}
 
       <section className="card pad">
+        <h2>Grade reporting bot</h2>
+        <p className="muted">
+          Tells supervisors and admins when Q.C. Final grades a slab {page.gradeBot.grades || 'B or C'}, with a link to the Grade Reporting form; and
+          it is the bot people connect through, in the forms app under Menu &rarr; Notifications.
+        </p>
+        {page.gradeBot.set
+          ? <p><b>{page.gradeBot.username ? '@' + page.gradeBot.username : 'Set'}</b> <span className="muted">(token ends in …{page.gradeBot.tokenEnd})</span></p>
+          : <p className="muted">Not set up yet. In Telegram, message <b>@BotFather</b>, send <b>/newbot</b>, answer its two questions, and paste the token it sends here.</p>}
+        <div className="toolbar">
+          <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={gradeTok} onChange={(e) => setGradeTok(e.target.value)}
+            placeholder={page.gradeBot.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
+          <button className="btn primary" disabled={!gradeTok.trim() || !!busy} onClick={() => gradeCall('token')}>{busy === 'grade-token' ? 'Checking…' : 'Save bot'}</button>
+        </div>
+        {page.gradeBot.set && <>
+          <div className="sublabel" style={{ marginTop: 14 }}>Alert checking</div>
+          {page.gradeBot.scanning
+            ? <p>Q.C. Final is being watched: checked every five minutes, so a {page.gradeBot.grades || 'B or C'} reaches Telegram within five minutes of Q.C. saving it.</p>
+            : <div className="toolbar"><span><b>Nothing is watching Q.C. Final</b>, so no alert will be raised.</span>
+                <button className="btn primary" disabled={!!busy} onClick={() => gradeCall('alerts')}>{busy === 'grade-alerts' ? 'Setting up…' : 'Turn on alert checking'}</button></div>}
+          <div className="sublabel" style={{ marginTop: 14 }}>If the bot goes quiet or repeats itself</div>
+          <div className="toolbar">
+            <span className="muted">Throws away anything Telegram is still holding and makes sure the bot is checked every minute.{page.gradeBot.polling ? '' : ' (It is not being checked right now.)'}</span>
+            <button className="btn" disabled={!!busy} onClick={() => gradeCall('reset')}>{busy === 'grade-reset' ? 'Clearing…' : 'Reset the bot connection'}</button>
+          </div>
+          <div className="sublabel" style={{ marginTop: 14 }}>Who alerts reach</div>
+          {!page.gradeBot.team.length
+            ? <p className="muted">Nobody has the supervisor or admin role yet. Set it under Users.</p>
+            : <table className="tbl"><thead><tr><th>Person</th><th>Role</th><th>Telegram</th></tr></thead>
+                <tbody>{page.gradeBot.team.map((p) => <tr key={p.username}><td>{p.name}</td><td>{p.role}</td><td>{p.linked ? 'connected' : <span className="muted">not yet: Menu &rarr; Notifications on their phone</span>}</td></tr>)}</tbody></table>}
+        </>}
+      </section>
+
+      <section className="card pad">
         <h2>Reports bot</h2>
         <p className="muted">
-          The bot the four reports and the assistant come from. The <b>grade reporting bot</b> (B / C alerts, connecting Telegram) is a separate bot,
-          set in the forms app under Menu &rarr; Notifications{page.gradeBotReady ? '' : ' (not set up yet)'}.
+          The bot the four reports and the assistant come from: a separate bot from the grade reporting bot above.
         </p>
         {page.reportsBot.set
           ? <p><b>@{page.reportsBot.username}</b> <span className="muted">(token ends in …{page.reportsBot.tokenEnd})</span>.

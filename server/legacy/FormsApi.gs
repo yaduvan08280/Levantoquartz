@@ -951,63 +951,6 @@ function api_telegramUnlink(token) {
   return { ok: true };
 }
 
-/**
- * Admin only: store the @BotFather token without going near Project Settings.
- * Validated against Telegram before it is written, so a typo is rejected here
- * rather than discovered when the first alert goes nowhere.
- */
-function api_telegramSaveToken(token, botToken) {
-  var s = fRequireSession_(token);
-  if ((s.role || 'operator') !== 'admin') {
-    throw new Error('Only an administrator can set the bot token.');
-  }
-  var t = String(botToken || '').trim();
-  if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) {
-    return { ok: false, error: 'That does not look like a bot token. @BotFather ' +
-                               'sends digits, a colon, then a long string.' };
-  }
-  var props = PropertiesService.getScriptProperties();
-  var prev = props.getProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP) || '';
-  props.setProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP, t);
-
-  var me = fTgCall_('getMe', {});
-  if (!me || !me.ok) {
-    /* Put the working one back rather than leaving the shop floor with a bot
-       that no longer answers. */
-    if (prev) props.setProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP, prev);
-    else props.deleteProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP);
-    return { ok: false, error: 'Telegram rejected that token: ' +
-                               ((me && me.description) || 'no answer') };
-  }
-  props.deleteProperty(FTG_BOT_PROP);
-  props.deleteProperty(FTG_HOOK_PROP);
-  return fTgSelfStatus_(s.username, true);
-}
-
-/**
- * Admin only: throw away anything Telegram is still holding and make sure the
- * bot is being polled. The fix when the bot repeats itself or goes quiet.
- */
-function api_telegramReset(token) {
-  var s = fRequireSession_(token);
-  if ((s.role || 'operator') !== 'admin') {
-    throw new Error('Only an administrator can reset the bot.');
-  }
-  telegramDropPending();
-  fTgEnsurePolling_();
-  return fTgSelfStatus_(s.username, true);
-}
-
-/**
- * Admin only: the two things that used to be editor work — the alert tabs and
- * the five-minute watch on Q.C. Final.
- */
-function api_alertSetup(token) {
-  var s = fRequireSession_(token);
-  if ((s.role || 'operator') !== 'admin') {
-    throw new Error('Only an administrator can turn alert checking on.');
-  }
-  try { createAlertSheets(); } catch (e) {}
-  if (!fAlertScanInstalled_()) installAlertTrigger();
-  return fTgSelfStatus_(s.username, true);
-}
+/* The bot's token, alert checking and the reset used to be set from here by
+   an admin. They are set in the admin panel now (server/src/reports/bot.ts,
+   page Telegram), so this file offers only each person's own connection. */
