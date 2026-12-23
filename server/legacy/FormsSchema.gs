@@ -1031,13 +1031,6 @@ var FORM_DEFS = {
           min: 0, help: 'Neat resin only. Leave empty if there is no B body.' }
       ]},
 
-      { title: 'Hardener', fields: [
-        { id: 'hs', label: 'Hardener Supplier Code', type: 'select',
-          required: true, options: FOPT.HARDENER_SUPPLIER },
-        { id: 'hq', label: 'Hardener Quantity (kg)', type: 'number',
-          required: true, min: 0, help: 'Kilograms. Numbers only.' }
-      ]},
-
       /* No supplier is asked for TiO2 or silane — neither is bought per code
          on the line, so the Costing tab prices them as one rate each.
 
@@ -1054,6 +1047,13 @@ var FORM_DEFS = {
                       formula: 'TiO2 × 3' } },
         { id: 'sq', label: 'Silane Quantity (kg)', type: 'number',
           min: 0, help: 'Kilograms. Numbers only.' }
+      ]},
+
+      { title: 'Hardener', fields: [
+        { id: 'hs', label: 'Hardener Supplier Code', type: 'select',
+          required: true, options: FOPT.HARDENER_SUPPLIER },
+        { id: 'hq', label: 'Hardener Quantity (kg)', type: 'number',
+          required: true, min: 0, help: 'Kilograms. Numbers only.' }
       ]},
 
       /* Total adds itself up from everything above as the quantities are
