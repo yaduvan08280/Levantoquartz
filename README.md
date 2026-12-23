@@ -187,8 +187,9 @@ Environment variables (all optional locally): `DATABASE_URL`, `PORT`,
 4. Open `https://<domain>/admin/`, sign in as `admin`, and import the workbook
    under **Import & backup** (in Google Sheets: File → Download → Microsoft Excel).
    The import brings the existing users and their passwords with it.
-5. In the forms app, an admin opens **Notifications** and enters the Telegram
-   bot token again — it was stored in Apps Script and does not travel with the sheet.
+5. In the admin panel, open **Telegram & Reports** and enter the grade reporting bot's token
+   again — it was stored in Apps Script and does not travel with the sheet. Turn on
+   alert checking there too.
 
 Back up the `dbdata` and `media` Docker volumes; the admin panel can also
 download everything as one `.xlsx`.
@@ -336,6 +337,136 @@ apps' own sign-in screens are no longer shown.
   still does.
 - On shared plant tablets, people should press Sign out when they hand the
   device over.
+
+## Telegram reports
+
+Admin panel → **Telegram & Reports**, for the **super admin only** (other admins see
+neither the page nor its data; the server refuses them). Four reports, each a PDF sent
+to the people on its list. Each report shows only the people on it; **+ Add person**
+opens a search that narrows as you type (every word must match the name or username),
+and × takes someone off. Only people who have connected Telegram can be added.
+
+**Everything on the page saves itself** 2 seconds after the last change: report lists,
+on/off, the chatbot's settings, and bot tokens and the DeepSeek key once a whole one is
+pasted. The top right says *Saving…*, *All changes saved* or *Not saved* (with why).
+
+**Pausing for maintenance.** The *Maintenance* card pauses every bot at once; each bot's
+card also has its own **Pause notifications / Resume notifications**. Pausing first sends
+everyone that bot writes to a last message ("notifications are paused, as the app is in
+maintenance"), then nothing goes out from it: grade alerts, reports, Marketing's and the
+Tracker's alerts are dropped, not queued (a scheduled report falls in that time is logged
+as not sent and not retried). The help chatbot, paused, answers that it is in maintenance.
+Resuming sends "notifications are now live; some notifications were lost while they were
+paused, so please check the app once" and says how many were held back. Reading goes on
+while paused (people can still connect). The pause survives a restart
+(server/src/reports/pause.ts; the apps' own sends are stopped in gas/services.ts).
+
+The grade reporting bot now has **Remove** too: alerts stop, and people connect through
+the reports bot instead.
+
+**People connected to Telegram** lists everyone connected in any app, with the apps.
+**Disconnect** clears their connection in all of those apps (logged in the change log);
+connect-once does not put it back, and they can connect again themselves.
+
+| Report | When | What |
+|---|---|---|
+| Day-wise polishing | 08:30 daily, for yesterday | Slabs that had Q.C. that day (however old), per shift, by design and size: A, B, C; the day's A/B/C share at the end |
+| Production | Once per production day, when 90% of its slabs have Q.C. | By design and size: A, B, C, pending, total; A/B/C % at the end |
+| Raw slabs pending Q.C. | 08:30 daily | Every production day with slabs still without Q.C.; then the same by design and size |
+| Costing & extras | 08:30 daily, for yesterday's production | Per shift, by design and size: cost by formula, actual cost, extra resin / grit / filler kg (negative = less used); cost green up to +2%, red above |
+
+- "Polished" means the slab has its Q.C. Final entry (Q.C. is the last step). Days and
+  shifts are the plant's: Day 08:00–20:00, Night 20:00–08:00 belonging to the day it started.
+- Only grades A, B and C are counted; A#, B#, C#, Sample and E are left out of every count
+  and percentage (a slab with one of them is not pending either).
+- Costing is the dashboard's Costing tab worked out on the server (`server/src/reports/costing.ts`,
+  a copy of the dashboard's own functions), at the prices saved there. Change one, change both.
+- Each page has **Preview PDF** and **Send now**. Switching the production report on looks
+  back 7 days, so it does not send one for every day in the plant's history.
+- What was sent, to whom, and any problem (someone not connected, the bot not set up) is
+  listed on the page. A scheduled report that reaches nobody (Telegram or the internet
+  down at 08:30) is tried again, up to three times 15 minutes apart; once it reaches
+  anyone it is recorded as sent and never repeated.
+
+### Two bots
+
+- **Grade reporting bot**: connecting Telegram (forms app, Menu → Notifications) and the
+  B / C grade alerts. Its token, alert checking, the reset and who alerts reach are on
+  the admin panel's **Telegram & Reports** page; the forms app's Notifications page only connects,
+  tests and disconnects each person.
+- **Reports bot**: a second bot, its token entered on the same **Telegram & Reports** page (checked
+  with Telegram first). The four report PDFs come from it; it only sends. Until one is
+  set, reports use the grade reporting bot.
+- **Help chatbot bot**: a third, below.
+- **Domestic Marketing bot** and **Container Tracker bot**: each app's own, for its
+  own alerts. Their tokens are set on the same **Telegram & Reports** page too, no longer inside
+  the apps (the apps show where it is set). Each section appears once that app has data.
+
+No two of these five may be the same bot: the page refuses a token already in use and
+says which bot it is.
+
+**Connecting** (forms app, Menu → Notifications → Connect to Telegram, or the code sent
+as a message) works through whichever bot is set up: the grade reporting bot if there
+is one, otherwise the reports bot, otherwise the help chatbot. The server listens to its
+own two bots continuously, so they answer in seconds. Use each bot on **one server
+only**: two servers reading the same bot (say the live server and a test copy) take
+each other's messages.
+
+A person's chat id is the same for every bot, so whoever connected through the grade
+bot can get reports from the reports bot too, once they have opened it and pressed
+**Start** (a bot cannot write first). A report that cannot reach someone says why on the
+page ("has not pressed Start on @…").
+
+**Prompt when an app opens.** The forms app, Domestic Marketing and Container Tracker
+each show a bar at the top after sign-in when Telegram needs a step: *Connect Telegram*
+when the person is not connected, or *Open @bot and press Start* when they are connected
+but that app's bot cannot message them yet. "Later" hides it until the next sign-in.
+Everyone can connect in the forms app now (reports and the help chatbot reach any role);
+grade alerts still go to supervisors and admins only.
+
+**Connect once for all apps.** When someone connects in one app, the same chat id is put
+on their accounts in the other apps, within about a minute (server/src/reports/connect.ts).
+Only between accounts an administrator has linked to the person (Users page), only into
+an account with none, and never back into one the person disconnected. They still press
+Start once on each app's bot; the bar above takes them there.
+
+## The help chatbot (DeepSeek), a third bot
+
+Admin panel → **Telegram & Reports → Help chatbot**. A Telegram bot of its own, apart from the
+grade reporting bot and the reports bot. Staff ask it in plain language ("where is slab
+LQ-1234?", "kal kitne slab bane?", "how do I fill the Mixer form?") and it answers with
+DeepSeek (`deepseek-chat` by default), looked up with read-only tools over the live data
+(`server/src/assistant/tools.ts`): slab status across every form, production and Q.C. by
+day, pending Q.C., counts for any filter (design, size, production or Q.C. day or range,
+Q.C. pending or done, grade, dispatched or not, from the Dispatch Form), the slab numbers
+themselves when asked for (up to 300 in chat, more as a PDF), stages reached or not yet
+(work in progress, e.g. in the oven now), form help, and costing for admins in a private
+chat only. For anything else it queries any form directly (`server/src/assistant/query.ts`):
+filter on any column, dates or shift; group by columns, day, shift or month; count, sum,
+average, min or max; or return the rows. What it may read depends on who asks:
+
+| Who | Reads |
+|---|---|
+| **Super admin, private chat** | Everything: every tab of every workbook (the users list, Marketing and Container Tracker included), money and costing, and the admin change log |
+| Admin, private chat | The forms and Grade Alerts, money and costing |
+| Everyone else, and **everyone in a group** (super admin too) | The forms and Grade Alerts, without money, costing, users or the change log |
+
+Never, to anyone: password hashes, salts, the set-password column, Telegram linking codes,
+tokens and keys (also hidden inside change-log entries). Passwords are stored one-way and
+exist nowhere to be read; the chatbot says so and points to Users in the admin panel. It is
+told to answer exactly what was asked, say what period and filter it used, and ask back
+when a question can be read two ways. It can send PDFs into the chat: a slab-number list for the same filters, or any of
+the four daily reports. Long answers are split over several messages.
+
+- Only people connected to Slabworks get answers: private chat, or in a group when the
+  bot is @mentioned or replied to. Someone not yet connected sends it the code from
+  Menu → Notifications. `/new` starts a fresh conversation.
+- Settings: the chatbot's bot token (checked with Telegram; it may not be either other
+  bot) and the DeepSeek API key, both kept on the server and never shown again; the
+  model; a per-person hourly limit. Each question is logged with its token use.
+  Conversations are remembered for 3 hours per chat, in memory (a restart forgets them).
+- DeepSeek's chat API is called directly (`server/src/assistant/index.ts`); the server
+  must be able to reach `api.deepseek.com`.
 
 ## Timestamps saved as text
 

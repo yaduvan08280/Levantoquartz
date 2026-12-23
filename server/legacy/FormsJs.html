@@ -4003,9 +4003,9 @@ function setDockHeights() {
  */
 var NT = { st: null, poll: 0, tries: 0, loading: false };
 
+/* Everyone can connect Telegram (reports and the help chatbot reach any role). */
 function canNotify() {
-  var r = S.user && S.user.role;
-  return r === 'supervisor' || r === 'admin';
+  return !!S.user;
 }
 
 function openNotify() {
@@ -4022,10 +4022,45 @@ $('#ntReload').onclick = function () { loadNotify(); };
  * having to open the page to find out.
  */
 function notifyPeek() {
-  gs('api_telegramCheck', S.token).then(function (r) {
-    if (!r || !r.eligible) return;
+  gs('api_telegramNudge', S.token).then(function (r) {
+    if (!r) return;
     notifyMark(!!r.linked);
+    if (r.show) showNudge(r);
   }, function () {});
+}
+
+/* The bar at the top of the app when Telegram needs a step: connect, or press
+   Start on the bot. "Later" hides it until the next sign-in. */
+function showNudge(r) {
+  if (sessionStorage.getItem('tgNudgeLater')) return;
+  var old = $('#tgNudge'); if (old) old.remove();
+  var bar = el('div');
+  bar.id = 'tgNudge';
+  bar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;' +
+    'border-radius:12px;background:#fff7e6;border:1px solid #f0d9a8;font-size:13.5px';
+  var txt = el('span');
+  txt.style.flex = '1';
+  txt.innerHTML = r.kind === 'start'
+    ? 'Telegram is connected, but <b>@' + esc(r.bot) + '</b> cannot message you yet: open it and press <b>Start</b>.'
+    : 'Get alerts, reports and help on <b>Telegram</b>: connect it once and messages come to your phone.';
+  bar.appendChild(txt);
+  var go;
+  if (r.kind === 'start') {
+    go = document.createElement('a');
+    go.href = 'https://t.me/' + r.bot; go.target = '_blank'; go.rel = 'noopener';
+    go.textContent = 'Open @' + r.bot;
+  } else {
+    go = document.createElement('button');
+    go.textContent = 'Connect Telegram';
+    go.onclick = function () { bar.remove(); openNotify(); };
+  }
+  go.className = 'btn amber';
+  bar.appendChild(go);
+  var later = el('button', 'btn ghost', 'Later');
+  later.onclick = function () { sessionStorage.setItem('tgNudgeLater', '1'); bar.remove(); };
+  bar.appendChild(later);
+  var main = document.querySelector('#app main') || document.querySelector('#app .main') || $('#app');
+  main.insertBefore(bar, main.firstChild);
 }
 function notifyMark(linked) {
   var d = $('#ntDotD');
@@ -4109,7 +4144,7 @@ function renderNotify() {
                        'needs to do that once, then this page will connect you.')]));
       return;
     }
-    wrap.appendChild(ntTokenCard(st));
+    wrap.appendChild(ntCard([ntState('off', 'The bot is not set up'), ntAdminLink()]));
     return;
   }
 
@@ -4117,7 +4152,14 @@ function renderNotify() {
   if (st.linked) {
     var okc = ntCard([
       ntState('on', 'Connected'),
-      ntP('You will get a Telegram message the moment Q.C. Final grades a slab <b>' +
+      st.alerts === false
+        ? ntP('You are connected through <b>@' + esc(st.bot) + '</b>. Reports meant for you and the help ' +
+              'chatbot reach you on Telegram. (Grade alerts go to supervisors and admins.)')
+        : st.via === 'server'
+        ? ntP('You are connected through <b>@' + esc(st.bot) + '</b>. Reports and messages meant ' +
+              'for you arrive on Telegram. Grade alerts (a slab graded <b>' + esc(st.grades) +
+              '</b>) start once an administrator sets up the grade reporting bot.')
+        : ntP('You will get a Telegram message the moment Q.C. Final grades a slab <b>' +
           esc(st.grades) + '</b>, with a link that opens Grade Reporting with the ' +
           'slab already filled in. Alerts stay live for ' + esc(String(st.hours)) +
           ' hours.')
@@ -4142,7 +4184,7 @@ function renderNotify() {
     row.appendChild(t); row.appendChild(d);
     okc.appendChild(row);
     wrap.appendChild(okc);
-    if (st.admin) ntAdminCards(wrap, st);
+    if (st.admin) wrap.appendChild(ntCard([el('p', 'nt-h', 'Bot settings'), ntAdminLink()]));
     return;
   }
 
@@ -4150,8 +4192,8 @@ function renderNotify() {
   var c = ntCard([
     ntState('wait', 'Not connected'),
     ntP('Tap the button. Telegram opens with your code already in the message — ' +
-        'press <b>START</b> and you are done. The bot answers within a minute ' +
-        'and this page turns green by itself.')
+        'press <b>START</b> and you are done. The bot answers within ' +
+        (st.via === 'server' ? 'a few seconds' : 'a minute') + ' and this page turns green by itself.')
   ]);
 
   if (st.link) {
@@ -4184,9 +4226,12 @@ function renderNotify() {
     cp.onclick = function () { copyText(st.code, cp); };
     line.appendChild(cp);
     c2.appendChild(line);
-    c2.appendChild(ntP('Nothing else — just the six characters. The bot checks for ' +
-                       'messages once a minute, so give it up to that long to ' +
-                       'answer; this page turns green by itself when it does.'));
+    c2.appendChild(ntP(st.via === 'server'
+      ? 'Nothing else — just the six characters. The bot answers within a few seconds; ' +
+        'this page turns green by itself when it does.'
+      : 'Nothing else — just the six characters. The bot checks for ' +
+        'messages once a minute, so give it up to that long to ' +
+        'answer; this page turns green by itself when it does.'));
     wrap.appendChild(c2);
   } else {
     c.appendChild(ntP(esc(st.error || 'No link could be made.')));
@@ -4198,12 +4243,12 @@ function renderNotify() {
       el('p', 'nt-h', 'One thing to know'),
       ntP('The app could not start the minute-by-minute check that reads ' +
           'messages sent to the bot, so nothing will answer your code. An ' +
-          'administrator needs to run <b>installTelegramPoll()</b> once from ' +
-          'the Apps Script editor.')
+          'administrator can fix it in the admin panel: Telegram, ' +
+          '<b>Reset the bot connection</b>.')
     ], 'nt-warn'));
   }
 
-  if (st.admin) ntAdminCards(wrap, st);
+  if (st.admin) wrap.appendChild(ntCard([el('p', 'nt-h', 'Bot settings'), ntAdminLink()]));
 }
 
 /* ---- pieces ------------------------------------------------------------- */
@@ -4220,111 +4265,21 @@ function ntState(kind, text) {
 }
 function ntP(html) { var p = el('p', 'nt-p'); p.innerHTML = html; return p; }
 
-/** Admin only: paste the @BotFather token here instead of in Project Settings. */
-function ntTokenCard(st) {
-  var c = ntCard([
-    ntState('off', 'The bot is not set up'),
-    ntP('One time, and only you can do it:')
-  ]);
-  var ol = el('ol', 'nt-steps');
-  [ 'In Telegram, message <b>@BotFather</b> and send <b>/newbot</b>.',
-    'Answer its two questions (a name, then a username ending in <i>bot</i>).',
-    'It replies with a token. Paste it below.'
-  ].forEach(function (t) { var li = document.createElement('li'); li.innerHTML = t; ol.appendChild(li); });
-  c.appendChild(ol);
-
-  var inp = document.createElement('input');
-  inp.className = 'nt-input';
-  inp.placeholder = '8123456789:AAH-…';
-  inp.autocomplete = 'off'; inp.spellcheck = false;
-  inp.autocapitalize = 'off'; inp.autocorrect = 'off';
-  c.appendChild(inp);
-
-  var save = el('button', 'btn amber block lg', 'Save the token');
-  save.onclick = function () {
-    var v = inp.value.trim();
-    if (!v) { toast('Paste the token first.', 'bad'); return; }
-    busy(save, true, 'Checking');
-    gs('api_telegramSaveToken', S.token, v).then(function (r) {
-      busy(save, false);
-      if (!r || r.ok === false) { toast((r && r.error) || 'Telegram refused it.', 'bad'); return; }
-      inp.value = '';
-      NT.st = r; renderNotify();
-      toast('Saved. The bot is @' + (r.bot || '') + '.', 'good');
-    }, function (e) { busy(save, false); toast(String(e && e.message || e), 'bad'); });
-  };
-  c.appendChild(save);
-  c.appendChild(ntP('It is stored in the project’s own settings, not in the ' +
-                    'sheet and not in any file.'));
-  if (st && st.error) c.appendChild(ntP('<b>' + esc(st.error) + '</b>'));
-  return c;
-}
-
-/** Admin only: is anything actually watching Q.C., and who is linked. */
-function ntAdminCards(wrap, st) {
-  if (!st.scanning) {
-    var w = ntCard([
-      ntState('off', 'Nothing is watching Q.C. Final'),
-      ntP('Alerts are raised by a check that runs every five minutes. It is not ' +
-          'running, so no alert will ever be raised. This also creates the ' +
-          '<b>Grade Alerts</b> and <b>Feedback Response</b> tabs if they are missing.')
-    ], 'nt-warn');
-    var go = el('button', 'btn amber block lg', 'Turn on alert checking');
-    go.onclick = function () {
-      busy(go, true, 'Setting up');
-      gs('api_alertSetup', S.token).then(function (r) {
-        busy(go, false); NT.st = r; renderNotify();
-        toast('Q.C. Final is being watched now.', 'good');
-      }, function (e) { busy(go, false); toast(String(e && e.message || e), 'bad'); });
-    };
-    w.appendChild(go);
-    wrap.appendChild(w);
-  } else {
-    wrap.appendChild(ntCard([ntState('on', 'Q.C. Final is being watched'),
-      ntP('Checked every five minutes. A <b>' + esc(st.grades) +
-          '</b> reaches Telegram within five minutes of Q.C. saving it.')]));
-  }
-
-  var fix = ntCard([
-    el('p', 'nt-h', 'If the bot starts repeating itself'),
-    ntP('This throws away anything Telegram is still holding and makes sure the ' +
-        'minute-by-minute check is running. Reach for it if the bot goes quiet ' +
-        'or starts repeating itself.')
-  ]);
-  var rb = el('button', 'btn ghost block', 'Reset the bot connection');
-  rb.onclick = function () {
-    busy(rb, true, 'Clearing');
-    gs('api_telegramReset', S.token).then(function (r) {
-      busy(rb, false); NT.st = r; renderNotify();
-      toast('Reset. The bot is being checked every minute.', 'good');
-    }, function (e) { busy(rb, false); toast(String(e && e.message || e), 'bad'); });
-  };
-  fix.appendChild(rb);
-  wrap.appendChild(fix);
-
-  var team = st.team || [];
-  var card = ntCard([el('p', 'nt-h', 'Who alerts reach')]);
-  if (!team.length) {
-    card.appendChild(ntP('Nobody has the supervisor role yet. Set <b>Role</b> to ' +
-      '<b>supervisor</b> on the App Users tab for the people who should be told.'));
-  } else {
-    var ul = el('ul', 'nt-team');
-    team.forEach(function (p) {
-      var li = document.createElement('li');
-      li.appendChild(el('span', null, p.name));
-      li.appendChild(el('span', 'r', p.role));
-      li.appendChild(el('span', 's ' + (p.linked ? 'y' : 'n'),
-        p.linked ? 'connected' : 'not yet'));
-      ul.appendChild(li);
-    });
-    card.appendChild(ul);
-    var n = team.filter(function (p) { return p.linked; }).length;
-    card.appendChild(ntP(n === team.length
-      ? 'Everyone is connected.'
-      : (team.length - n) + ' of ' + team.length + ' still need to open ' +
-        'Menu › Notifications on their own phone and tap Connect.'));
-  }
-  wrap.appendChild(card);
+/**
+ * Admins: the bot's token, alert checking, the reset and who alerts reach are
+ * set in the admin panel (Telegram), not here. This page is each person's own
+ * Connect / Test / Disconnect.
+ */
+function ntAdminLink() {
+  var d = el('div');
+  d.appendChild(ntP('The Telegram bots are set up by the <b>super admin</b> in the admin panel ' +
+                    '(Telegram &amp; Reports): tokens, alert checking, the reset, and who gets which report.'));
+  var a = el('a', 'btn ghost block', 'Open the admin panel');
+  a.href = '/admin/#/reports';
+  a.target = '_blank';
+  a.rel = 'noopener';
+  d.appendChild(a);
+  return d;
 }
 
 /* ============================================== feedback (admin) ======== */

@@ -901,9 +901,37 @@ function api_feedback(token, limit) {
  * treated like one.
  */
 
+/* Everyone may connect Telegram: reports and the help chatbot reach any
+   role. Grade alerts still go to supervisors and admins only (fAlertAudience_). */
 function fNotifyEligible_(s) {
-  var role = (s && s.role) || 'operator';
-  return role === 'supervisor' || role === 'admin';
+  return !!s;
+}
+
+/**
+ * At sign-in: should the app prompt this person about Telegram? Not connected
+ * gives "connect"; connected but the bot cannot reach them (they never pressed
+ * Start on it) gives "start". The reach check is cached, an hour when fine.
+ */
+function api_telegramNudge(token) {
+  var s = fRequireSession_(token);
+  var u = fFindUser_(s.username);
+  if (!u) return { ok: true, show: false };
+  var alt = '', bot = '';
+  if (fTelegramToken_()) bot = fTgBotName_();
+  else if (typeof levLinkBot_ === 'function') { alt = String(levLinkBot_() || ''); bot = alt; }
+  if (!bot) return { ok: true, show: false, linked: !!u.chatId };
+  if (!u.chatId) return { ok: true, show: true, kind: 'connect', bot: bot, linked: false };
+  var c = CacheService.getScriptCache(), k = 'tgreach_' + bot + '_' + u.chatId, hit = c.get(k);
+  if (hit) return { ok: true, show: hit !== '1', kind: 'start', bot: bot, linked: true };
+  var ok = true;
+  try {
+    var r = alt
+      ? JSON.parse(UrlFetchApp.fetch('https://api.telegram.org/bot' + levLinkBotToken_() + '/getChat?chat_id=' + encodeURIComponent(u.chatId), { muteHttpExceptions: true }).getContentText())
+      : fTgCall_('getChat', { chat_id: String(u.chatId) });
+    ok = !!(r && r.ok);
+  } catch (e) { ok = true; }        // Telegram unreachable: do not nag about it
+  c.put(k, ok ? '1' : '0', ok ? 3600 : 300);
+  return { ok: true, show: !ok, kind: 'start', bot: bot, linked: true };
 }
 
 /** What the Notifications page shows, plus the setup it quietly performs. */
@@ -930,9 +958,15 @@ function api_telegramTest(token) {
   if (!fNotifyEligible_(s)) throw new Error('Notifications are for supervisors.');
   var u = fFindUser_(s.username);
   if (!u || !u.chatId) return { ok: false, error: 'You are not connected yet.' };
-  var ok = fTgSend_(u.chatId,
-    'Test from Slabworks. Alerts will reach you here — one message per slab ' +
-    'Q.C. Final grades ' + FORMS_ALERT.GRADES.join(' or ') + '.');
+  var ok;
+  if (!fTelegramToken_() && typeof levLinkSend_ === 'function') {
+    /* No grade bot yet: the test comes from the bot they connected through. */
+    ok = levLinkSend_(u.chatId, 'Test from Slabworks. You are connected; messages meant for you will reach you on Telegram.');
+  } else {
+    ok = fTgSend_(u.chatId,
+      'Test from Slabworks. Alerts will reach you here — one message per slab ' +
+      'Q.C. Final grades ' + FORMS_ALERT.GRADES.join(' or ') + '.');
+  }
   return ok ? { ok: true } : { ok: false, error: 'Telegram refused the message.' };
 }
 
@@ -951,63 +985,6 @@ function api_telegramUnlink(token) {
   return { ok: true };
 }
 
-/**
- * Admin only: store the @BotFather token without going near Project Settings.
- * Validated against Telegram before it is written, so a typo is rejected here
- * rather than discovered when the first alert goes nowhere.
- */
-function api_telegramSaveToken(token, botToken) {
-  var s = fRequireSession_(token);
-  if ((s.role || 'operator') !== 'admin') {
-    throw new Error('Only an administrator can set the bot token.');
-  }
-  var t = String(botToken || '').trim();
-  if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) {
-    return { ok: false, error: 'That does not look like a bot token. @BotFather ' +
-                               'sends digits, a colon, then a long string.' };
-  }
-  var props = PropertiesService.getScriptProperties();
-  var prev = props.getProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP) || '';
-  props.setProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP, t);
-
-  var me = fTgCall_('getMe', {});
-  if (!me || !me.ok) {
-    /* Put the working one back rather than leaving the shop floor with a bot
-       that no longer answers. */
-    if (prev) props.setProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP, prev);
-    else props.deleteProperty(FORMS_ALERT.TELEGRAM_TOKEN_PROP);
-    return { ok: false, error: 'Telegram rejected that token: ' +
-                               ((me && me.description) || 'no answer') };
-  }
-  props.deleteProperty(FTG_BOT_PROP);
-  props.deleteProperty(FTG_HOOK_PROP);
-  return fTgSelfStatus_(s.username, true);
-}
-
-/**
- * Admin only: throw away anything Telegram is still holding and make sure the
- * bot is being polled. The fix when the bot repeats itself or goes quiet.
- */
-function api_telegramReset(token) {
-  var s = fRequireSession_(token);
-  if ((s.role || 'operator') !== 'admin') {
-    throw new Error('Only an administrator can reset the bot.');
-  }
-  telegramDropPending();
-  fTgEnsurePolling_();
-  return fTgSelfStatus_(s.username, true);
-}
-
-/**
- * Admin only: the two things that used to be editor work — the alert tabs and
- * the five-minute watch on Q.C. Final.
- */
-function api_alertSetup(token) {
-  var s = fRequireSession_(token);
-  if ((s.role || 'operator') !== 'admin') {
-    throw new Error('Only an administrator can turn alert checking on.');
-  }
-  try { createAlertSheets(); } catch (e) {}
-  if (!fAlertScanInstalled_()) installAlertTrigger();
-  return fTgSelfStatus_(s.username, true);
-}
+/* The bot's token, alert checking and the reset used to be set from here by
+   an admin. They are set in the admin panel now (server/src/reports/bot.ts,
+   page Telegram), so this file offers only each person's own connection. */

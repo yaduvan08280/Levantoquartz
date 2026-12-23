@@ -209,6 +209,28 @@ function start() {
 function postBoot() {
   if (S.me && S.me.mustChange) pwModal(true);
   if (DEEP) { openDrawer(DEEP); DEEP = ''; }
+  tgNudgeBar();
+}
+/* At sign-in: a bar when Telegram needs a step (link it, or press Start on the bot). "Later" hides it until next time. */
+function tgNudgeBar() {
+  if (sessionStorage.getItem('tgNudgeLater')) return;
+  api('tgNudge', S.token).then(t => {
+    if (!t || !t.ready || (t.linked && t.reach !== false)) return;
+    const old = document.getElementById('tgNudge'); if (old) old.remove();
+    const bar = document.createElement('div');
+    bar.id = 'tgNudge';
+    bar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;border-radius:12px;background:#fff7e6;border:1px solid #f0d9a8;font-size:13.5px';
+    bar.innerHTML = '<span style="flex:1">' + (t.linked
+      ? 'Telegram is linked, but <b>@' + esc(t.bot) + '</b> cannot message you yet: open it and press <b>Start</b>.'
+      : 'Your tasks, deadline reminders and approvals come on <b>Telegram</b>: link it once.') + '</span>' +
+      (t.linked ? '<a class="btn btn-amber btn-sm" href="https://t.me/' + esc(t.bot) + '" target="_blank" rel="noopener">Open @' + esc(t.bot) + '</a>'
+                : '<button class="btn btn-amber btn-sm" id="tgNudgeGo">Link Telegram</button>') +
+      '<button class="btn btn-ghost btn-sm" id="tgNudgeLater">Later</button>';
+    const main = document.querySelector('main.main') || document.body;
+    main.insertBefore(bar, main.firstChild);
+    const go = document.getElementById('tgNudgeGo'); if (go) go.onclick = () => { bar.remove(); profileModal(); };
+    document.getElementById('tgNudgeLater').onclick = () => { sessionStorage.setItem('tgNudgeLater', '1'); bar.remove(); };
+  }).catch(() => {});
 }
 function logout(expired) {
   S.token = null; S.me = null; S.C = new Map();
@@ -1268,7 +1290,7 @@ function admWorkflow() {
 function admAlerts() {
   const s = S.adm.settings;
   return '<form class="card" data-form="settings"><div class="card-h"><h3>Telegram bot</h3><span class="sub">' + (S.adm.tgSet ? '✓ Connected as @' + esc(s.botUsername) : 'Not connected') + '</span></div><div class="form-grid">' +
-    '<label class="fld wide"><span>Bot token (from @BotFather)</span><input class="inp mono" name="tg" type="password" autocomplete="new-password" placeholder="' + (S.adm.tgSet ? '•••••••• saved — paste a new one to replace' : '123456:ABC-DEF…') + '"></label>' +
+    '<p class="fld wide hint" style="margin:0">The bot is set up by the <b>super admin</b> in the admin panel (Telegram &amp; Reports), like every app\'s bot. <a href="/admin/#/reports" target="_blank" rel="noopener">Open the admin panel</a></p>' +
     '<label class="fld"><span>Remind assignee before deadline (hours)</span><input class="inp" type="number" step="0.5" min="0" name="remindBeforeHours" value="' + s.remindBeforeHours + '"></label>' +
     '<label class="fld"><span>Repeat delay alert every (hours)</span><input class="inp" type="number" step="0.5" min="0.5" name="escalateRepeatHours" value="' + s.escalateRepeatHours + '"></label>' +
     '<label class="fld"><span>Quiet hours start (0–23)</span><input class="inp" type="number" min="0" max="23" name="quietStart" value="' + s.quietStart + '"></label>' +
@@ -1507,7 +1529,7 @@ const FORMS = {
     const s = {}; ['remindBeforeHours', 'escalateRepeatHours', 'quietStart', 'quietEnd'].forEach(k => s[k] = f.elements[k].value);
     s.notifyAdminOnDelay = f.elements.notifyAdminOnDelay.checked; s.nudgeAssigneeOnOverdue = f.elements.nudgeAssigneeOnOverdue.checked;
     const btn = f.querySelector('button:not([type=button])'); busy(btn, true);
-    try { S.adm = await api('saveSettings', S.token, s, f.elements.tg.value.trim()); S.settings = S.adm.settings; renderView(); toast('Settings saved ✓', 'ok'); }
+    try { S.adm = await api('saveSettings', S.token, s, ''); S.settings = S.adm.settings; renderView(); toast('Settings saved ✓', 'ok'); }
     catch (e) { busy(btn, false); toast(e.message, 'err'); }
   }
 };

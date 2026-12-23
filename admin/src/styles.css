@@ -192,3 +192,7 @@ select.pick { font: inherit; padding: 8px 10px; border: 1px solid #d6d1c4; borde
 @media (max-width: 820px) { .ml-h.roomy { flex-wrap: wrap; row-gap: 6px; } .ml-h.roomy .ml-t { flex: 1 1 calc(100% - 30px); } .ml-h.roomy .ml-t + .pill { margin-left: 20px; } }
 @media (max-width: 820px) { .pairs { margin: 0 -14px -14px; width: calc(100% + 28px); } .codecell select.pick, .codecell input { flex: 1 1 150px; } }
 @media (pointer: coarse), (max-width: 760px) { .opt { min-height: 36px; } .opt .x { width: 32px; height: 32px; font-size: 20px; } }
+
+/* Reports & alerts: a labelled box */
+.fld { display: grid; gap: 5px; font-size: 12px; color: var(--ink3); font-weight: 600; }
+.fld input { width: 100%; }

@@ -332,7 +332,28 @@ function start() {
     ingest(p); showApp(); render(); postBoot();
   }).catch(e => { if (S.token) { toast(e.message, 'err'); if (!S.me) showLogin(); } });
 }
-function postBoot() { if (S.me && S.me.mustChange) pwModal(true); }
+function postBoot() { if (S.me && S.me.mustChange) pwModal(true); else tgNudge(); }
+/* At sign-in: a bar when Telegram needs a step (connect, or press Start on the bot). "Later" hides it until next time. */
+function tgNudge() {
+  if (sessionStorage.getItem('tgNudgeLater')) return;
+  api('tgStatus', S.token, false).then(t => {
+    if (!t || !t.ready || (t.linked && t.reach !== false)) return;
+    const old = document.getElementById('tgNudge'); if (old) old.remove();
+    const bar = document.createElement('div');
+    bar.id = 'tgNudge';
+    bar.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;border-radius:12px;background:#fff7e6;border:1px solid #f0d9a8;font-size:13.5px';
+    bar.innerHTML = '<span style="flex:1">' + (t.linked
+      ? 'Telegram is connected, but <b>@' + esc(t.bot) + '</b> cannot message you yet: open it and press <b>Start</b>.'
+      : 'Get your order steps, late alerts and the morning work list on <b>Telegram</b>: connect it once.') + '</span>' +
+      (t.linked ? '<a class="btn btn-amber btn-sm" href="https://t.me/' + esc(t.bot) + '" target="_blank" rel="noopener">Open @' + esc(t.bot) + '</a>'
+                : '<button class="btn btn-amber btn-sm" id="tgNudgeGo">Connect Telegram</button>') +
+      '<button class="btn btn-ghost btn-sm" id="tgNudgeLater">Later</button>';
+    const main = document.querySelector('main.main') || document.getElementById('view');
+    main.insertBefore(bar, main.firstChild);
+    const go = document.getElementById('tgNudgeGo'); if (go) go.onclick = () => { bar.remove(); profileModal(); loadTg(false); };
+    document.getElementById('tgNudgeLater').onclick = () => { sessionStorage.setItem('tgNudgeLater', '1'); bar.remove(); };
+  }).catch(() => {});
+}
 function logout(expired) {
   S.token = null; S.me = null; S.C = new Map(); S.V = new Map(); S.O = new Map(); S.P = new Map(); S.L = new Map(); S.Cdel = new Map(); S.Vdel = new Map(); S.Ldel = new Map(); S.Pdel = new Map(); S.hist = {};
   LS.del('dm_token'); LS.del('dm_snap');
@@ -1102,7 +1123,7 @@ function vOrderCfg(h) {
 /* ---------------------------------------------------------------- Telegram (my profile) */
 function paintTg(t) {
   const b = $('#tgBox'); if (!b) return;
-  b.innerHTML = '<div class="tg-h">✈️ <b>Telegram</b></div>' + (!t.ready ? '<div class="hint">Not set up yet — the admin adds the bot in Admin ▸ Telegram.</div>' :
+  b.innerHTML = '<div class="tg-h">✈️ <b>Telegram</b></div>' + (!t.ready ? '<div class="hint">Not set up yet — an administrator adds the bot in the admin panel (Telegram & Reports).</div>' :
     t.linked ? '<div>Connected as <b>' + esc(t.tg || 'you') + '</b>' + (t.at ? ' · ' + fmtD(t.at) : '') + '</div><div class="hint">Your order steps, late alerts and the ' + esc(S.settings.digestAt || '09:00') + ' work list come here.</div>' +
       '<div class="tg-b"><button class="btn btn-ghost btn-sm" data-act="tgTest">Send test message</button><button class="btn btn-ghost btn-sm" data-act="tgUnlink">Disconnect</button></div>' :
       '<div class="hint">Get your order steps, late alerts and the daily work list on Telegram.</div><div class="tg-b" id="tgLinkBox"><button class="btn btn-amber btn-sm" data-act="tgLink">Connect Telegram</button></div>');
@@ -1512,9 +1533,9 @@ function vAdmin() {
     if (!S.adm) return h + '<div class="card"><div class="empty"><span class="spin"></span></div></div>';
     const t = S.adm.tg || {}, st = S.settings, chk = (k, l) => '<label class="fld chk wide"><input type="checkbox" name="' + k + '"' + (st[k] !== false ? ' checked' : '') + '> ' + l + '</label>';
     return h + '<div class="card"><div class="card-h"><h3>Telegram bot</h3><span class="sub">' + (t.ready ? '✓ Connected: <b>@' + esc(t.bot) + '</b>' : 'Not set up yet') + '</span></div>' +
-      '<ol class="hint" style="line-height:1.8;margin:0 0 12px 18px;padding:0"><li>In Telegram open <b>@BotFather</b> → /newbot → give it a name (e.g. GG Domestic Bot).</li><li>Copy the token it sends (looks like 123456789:AAH…) and paste it below.</li><li>Each person taps their name (bottom-left / top-right) → <b>Connect Telegram</b> → Start.</li></ol>' +
-      '<form data-form="tgtoken" style="display:flex;gap:8px;flex-wrap:wrap"><input class="inp" name="tok" type="password" autocomplete="off" placeholder="' + (t.ready ? 'Paste a new token to change the bot' : 'Bot token from @BotFather') + '" style="flex:1;min-width:240px">' +
-      '<button class="btn btn-dark">Save bot</button>' + (t.ready ? '<button type="button" class="btn btn-bad" data-act="tgRemove">Remove bot</button>' : '') + '</form></div>' +
+      '<p class="hint" style="margin:0">The bot is set up by the <b>super admin</b> in the admin panel (Telegram &amp; Reports), like every app\'s bot. ' +
+      'Each person then taps their name (bottom-left / top-right) → <b>Connect Telegram</b> → Start.</p>' +
+      '<p style="margin:10px 0 0"><a class="btn btn-ghost btn-sm" href="/admin/#/reports" target="_blank" rel="noopener">Open the admin panel</a></p></div>' +
       '<form data-form="tgrules"><div class="card"><div class="card-h"><h3>What is sent</h3></div><div class="form-grid">' +
       chk('tgSteps', 'Order steps — whoever has the next step (confirm → admin / managers, other steps → the executive)') + chk('tgLate', 'Late steps — once, to the person responsible and the managers') +
       chk('tgDigest', 'Daily work list — today’s visits, call reminders and order steps (managers also get orders to confirm, late steps, visits to review)') +
@@ -2488,7 +2509,7 @@ const ACT = {
   tgUnlink: async el => { if (!(await confirmBox('Stop Telegram messages for you?', 'Disconnect'))) return profileModal(); profileModal(); const t = await run(null, () => api('tgUnlink', S.token), 'Disconnected'); if (t) paintTg(t); },
   tgRemove: async el => {
     if (!(await confirmBox('Remove the Telegram bot? Nobody will get messages until a new token is saved.', 'Remove bot', true))) return;
-    const r = await run(null, () => api('tgSetToken', S.token, ''), 'Bot removed'); if (r) { S.adm = r; } renderView();
+    toast('The bot is set up in the admin panel (Telegram & Reports).', 'err');
   },
   lRm: el => { S.ledit[el.dataset.k].splice(+el.dataset.i, 1); renderView(); },
   lReset: () => { S.ledit = null; renderView(); },
@@ -2515,9 +2536,7 @@ const FORMS = {
     if (r) { S.O.set(r.order.id, prepO(r.order)); persist(); closeModal(true); refresh(); }
   },
   tgtoken: async f => {
-    const tok = f.elements.tok.value.trim(); if (!tok) return toast('Paste the bot token', 'err');
-    const r = await run(f.querySelector('.btn-dark'), () => api('tgSetToken', S.token, tok), 'Bot connected ✓');
-    if (r) { S.adm = r; renderView(); }
+    toast('The bot is set up in the admin panel (Telegram & Reports).', 'err');
   },
   tgrules: async f => {
     const E = f.elements, s2 = { tgSteps: E.tgSteps.checked, tgLate: E.tgLate.checked, tgDigest: E.tgDigest.checked, digestAt: E.digestAt.value || '09:00' };

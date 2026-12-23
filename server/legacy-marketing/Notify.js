@@ -89,7 +89,19 @@ function tgPoll_() {
 function tgStatus(token, poll) {
   var u = auth_(token);
   if (poll) { try { tgPoll_(); } catch (e) {} _mem = {}; u = find_('users', u.id) || u; }
-  return { ready: !!tgToken_(), bot: tgBot_(), linked: !!u.tgChat, tg: u.tgName || '', at: u.tgAt || '' };
+  return { ready: !!tgToken_(), bot: tgBot_(), linked: !!u.tgChat, tg: u.tgName || '', at: u.tgAt || '', reach: tgReach_(u) };
+}
+/* Can the bot message this person? Not if they never pressed Start on it (for
+   instance when they connected through another app). Cached: an hour when it
+   can, five minutes when it cannot. Telegram unreachable counts as yes. */
+function tgReach_(u) {
+  if (!u.tgChat || !tgToken_()) return true;
+  var c = CacheService.getScriptCache(), k = 'tgreach_' + u.tgChat, hit = c.get(k);
+  if (hit) return hit === '1';
+  var ok = true;
+  try { tgApi_('getChat', { chat_id: u.tgChat }); } catch (e) { ok = !/chat not found|forbidden|blocked|initiate/i.test(String(e.message || e)); }
+  c.put(k, ok ? '1' : '0', ok ? 3600 : 300);
+  return ok;
 }
 function tgLinkStart(token) {
   var u = auth_(token), bot = tgBot_();
@@ -111,10 +123,15 @@ function tgUnlink(token) {
   return withLock_(function () { var x = get_('users', u.id, 'User'); x.tgChat = ''; x.tgName = ''; x.tgAt = ''; save_('users', [x]); return tgStatus(token); });
 }
 
-/** Admin pastes the bot token (from @BotFather). Checked with Telegram, then kept in Script Properties. */
+/**
+ * The bot is set in the admin panel now (server/src/reports/bot.ts, page
+ * Telegram), which writes the same TG_TOKEN / TG_BOT this file reads and
+ * checks that no other app uses the same bot. Not from inside the app.
+ */
 function tgSetToken(token, botToken) {
+  auth_(token);
+  need_(false, 'The Telegram bot is set up by the super admin in the admin panel (Telegram & Reports).');
   var me = auth_(token);
-  need_(isAdmin_(me), 'Only admin can set up Telegram.');
   var tok = str_(botToken), P = PropertiesService.getScriptProperties();
   if (!tok) { P.deleteProperty('TG_TOKEN'); P.deleteProperty('TG_BOT'); P.deleteProperty('TG_OFFSET'); return adminData(token); }
   need_(/^\d{5,}:[A-Za-z0-9_-]{30,}$/.test(tok), 'That does not look like a bot token. It looks like 123456789:AAH… (from @BotFather).');

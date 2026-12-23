@@ -6,7 +6,8 @@ const LABEL: Record<string, string> = {
   'user.update': 'User changed', 'user.delete': 'User deleted', 'tab.create': 'Tab added', 'tab.update': 'Tab changed',
   'masters.add': 'Dropdown option added', 'masters.remove': 'Dropdown option removed', 'masters.pair': 'Design pair changed',
   import: 'Data imported', reload: 'Data reloaded', backup: 'Full backup downloaded', restore: 'Full backup restored',
-  textdates: 'Text timestamps fixed'
+  textdates: 'Text timestamps fixed',
+  'reports.config': 'Telegram reports changed', 'reports.send': 'Telegram report sent', 'assistant.config': 'Help chatbot settings changed', 'reports.bot': 'Reports bot changed', 'telegram.gradebot': 'Grade reporting bot changed', 'telegram.alerts': 'Alert checking turned on', 'telegram.reset': 'Grade bot reset', 'telegram.appbot': 'App bot changed', 'telegram.disconnect': 'Telegram disconnected', 'telegram.pause': 'Notifications paused', 'telegram.resume': 'Notifications resumed'
 };
 
 function colLetter(n: number): string {
@@ -32,6 +33,8 @@ function describe(e: AuditEntry) {
   if (e.action === 'masters.pair') return <><b>{e.detail?.name}</b>: <del>{e.detail?.was || '(not paired)'}</del> &rarr; <ins>{e.detail?.code || '(not paired)'}</ins>{e.detail?.addedCode ? ' — code added to the list' : ''}</>;
   if (e.action.startsWith('masters.')) return <><b>{e.detail?.list}</b> — {e.detail?.value}{e.detail?.restored ? ' (put back)' : ''}</>;
   if (e.action === 'addrows') return <>{e.detail?.file} — {(e.detail?.tabs || []).map((t: any) => t.rows + ' rows added to ' + t.tab).join(', ')}</>;
+  if (e.action === 'reports.send') return <>{e.detail?.kind} for {e.detail?.day} — {e.detail?.ok ? 'to ' + (e.detail?.to || []).join(', ') : 'not sent: ' + e.detail?.note}</>;
+  if (e.action === 'reports.config') return <>{Object.entries(e.detail || {}).map(([k, v]: [string, any]) => k + (v.on ? ' on (' + (v.to || []).length + ')' : ' off')).join(', ')}</>;
   if (e.action === 'textdates') return <>{e.detail?.fixed} timestamps made real dates — {(e.detail?.columns || []).map((c: any) => c.tab + ' (' + c.rows.length + ')').join(', ')}</>;
   if (e.action === 'import') return <>{e.detail?.file} — {(e.detail?.tabs || []).length} tabs</>;
   return <>{e.tab || ''}</>;

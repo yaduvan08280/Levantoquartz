@@ -19,6 +19,13 @@ import { Tab } from '../store/workbook.js';
 import { readXlsx } from '../importer/xlsx.js';
 import { planAddRows } from '../importer/addrows.js';
 import { planTextDates, applyTextDates } from '../importer/textdates.js';
+import { KINDS, SEND_AT, PROD_THRESHOLD, getConfig, setConfig, getState, people, botReady, deliver, productionDays, type Config } from '../reports/index.js';
+import { buildReport, type ReportKind } from '../reports/build.js';
+import { currentShiftDay, addDays } from '../reports/data.js';
+import { aiPublic, aiSave, aiLog } from '../assistant/index.js';
+import { telegramPeople, disconnectPerson } from '../reports/connect.js';
+import { pauseStatus, setPaused, forgetPause } from '../reports/pause.js';
+import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, clearGradeBot, startAlertChecking, resetGradeBot, BOT_IDS, type BotId, appBotStatus, setAppBot, clearAppBot, type AppBot } from '../reports/bot.js';
 import { listTriggers } from '../gas/services.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
@@ -744,6 +751,181 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       })) } });
     }
     return { ok: true, fixed, columns: report };
+  });
+
+  /* ------------------------------------------------- telegram reports */
+  const isDay = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+  const kindOf = (v: unknown): ReportKind => {
+    const k = String(v || '') as ReportKind;
+    if (!KINDS.includes(k)) throw new HttpError(400, 'There is no report called "' + k + '".');
+    return k;
+  };
+  /* Super admins are not shown to other admins (see README): not as people to
+     send to either, and a save by such an admin keeps them where they were. */
+  const reportsPage = (me: Admin) => {
+    const hidden = hiddenFrom(me);
+    const cfg = getConfig();
+    for (const k of KINDS) cfg[k].to = cfg[k].to.filter((u) => !hidden.has(u.toLowerCase()));
+    const st = getState();
+    return {
+      ok: true, config: cfg, botReady: botReady(), sendAt: SEND_AT, threshold: PROD_THRESHOLD,
+      reportsBot: reportsBotPublic(), gradeBotReady: !!formsToken(),
+      appBots: (['marketing', 'tracker'] as AppBot[]).map(appBotStatus).filter((b) => b.ready),
+      gradeBot: (() => { const g = gradeBotStatus(); g.team = g.team.filter((p) => !hidden.has(p.username.toLowerCase())); return g; })(),
+      assistant: aiPublic(),
+      assistantLog: aiLog().filter((e) => !hidden.has(e.who.toLowerCase())),
+      yesterday: addDays(currentShiftDay(), -1),
+      people: people().filter((p) => p.active && !hidden.has(p.username.toLowerCase()))
+        .map((p) => ({ username: p.username, display: p.display, linked: !!p.chatId })),
+      connected: telegramPeople().filter((p) => !hidden.has(p.username.toLowerCase())),
+      pause: pauseStatus(),
+      log: st.log.map((e) => ({ ...e, by: e.by && hidden.has(e.by.toLowerCase()) ? '' : e.by })),
+      productionDays: productionDays()
+    };
+  };
+  app.get('/api/admin/reports', async (req) => reportsPage(await requireSuper(req)));
+
+  app.put('/api/admin/reports', async (req) => {
+    const me = await requireSuper(req);
+    const body = ((req.body || {}) as any).config || {};
+    const hidden = hiddenFrom(me);
+    const known = new Map(people().map((p) => [p.username.toLowerCase(), p.username]));
+    const was = getConfig();
+    const next = {} as Config;
+    for (const k of KINDS) {
+      const b = body[k] || {};
+      const to = (Array.isArray(b.to) ? b.to : []).map((u: unknown) => known.get(String(u).toLowerCase()))
+        .filter((u: string | undefined): u is string => !!u && !hidden.has(u.toLowerCase()));
+      const kept = was[k].to.filter((u) => hidden.has(u.toLowerCase()));
+      next[k] = { on: !!b.on, to: [...new Set([...to, ...kept])] };
+    }
+    await setConfig(next);
+    await audit(me.username, 'reports.config', { detail: Object.fromEntries(KINDS.map((k) => [k, { on: next[k].on, to: next[k].to.filter((u) => !hidden.has(u.toLowerCase())) }])) });
+    return reportsPage(me);
+  });
+
+  /* The reports bot: a second Telegram bot for the report PDFs and the
+     assistant. The token is checked with Telegram before it is kept, and is
+     never sent back. */
+  app.put('/api/admin/reports/bot', async (req) => {
+    const me = await requireSuper(req);
+    const token = String(((req.body || {}) as any).token || '');
+    try { await setReportsBot(token); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'reports.bot', { detail: { set: true, bot: reportsBotPublic().username } });
+    return reportsPage(me);
+  });
+  /* The grade reporting bot (B / C alerts, connecting Telegram). Set here,
+     no longer on the forms app's Notifications page. */
+  app.put('/api/admin/telegram/grade-bot', async (req) => {
+    const me = await requireSuper(req);
+    const token = String(((req.body || {}) as any).token || '');
+    try { await setGradeBot(token); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'telegram.gradebot', { detail: { bot: gradeBotStatus().username } });
+    return reportsPage(me);
+  });
+  app.post('/api/admin/telegram/alert-checking', async (req) => {
+    const me = await requireSuper(req);
+    try { await startAlertChecking(); } catch (e: any) { throw new HttpError(400, 'Alert checking could not be turned on: ' + (e.message || e)); }
+    await audit(me.username, 'telegram.alerts', { detail: { scanning: gradeBotStatus().scanning } });
+    return reportsPage(me);
+  });
+  app.post('/api/admin/telegram/reset', async (req) => {
+    const me = await requireSuper(req);
+    try { await resetGradeBot(); } catch (e: any) { throw new HttpError(400, 'The bot could not be reset: ' + (e.message || e)); }
+    await audit(me.username, 'telegram.reset');
+    return reportsPage(me);
+  });
+
+  /* Pause or resume one bot's notifications, or all of them (maintenance). */
+  app.post('/api/admin/telegram/pause', async (req) => {
+    const me = await requireSuper(req);
+    const b = (req.body || {}) as any;
+    const bot = String(b.bot || '');
+    if (bot !== 'all' && !BOT_IDS.includes(bot as BotId)) throw new HttpError(400, 'There is no bot called "' + bot + '".');
+    let done;
+    try { done = await setPaused(bot as BotId | 'all', b.paused !== false, me.username); } catch (e: any) { throw new HttpError(400, e.message); }
+    if (done.length) await audit(me.username, b.paused !== false ? 'telegram.pause' : 'telegram.resume', { detail: { bots: done.map((d) => d.bot), told: done.reduce((n, d) => n + d.sent, 0) } });
+    return { ...reportsPage(me), changed: done };
+  });
+  app.delete('/api/admin/telegram/grade-bot', async (req) => {
+    const me = await requireSuper(req);
+    await clearGradeBot(); await forgetPause('grade');
+    await audit(me.username, 'telegram.gradebot', { detail: { removed: true } });
+    return reportsPage(me);
+  });
+
+  /* Disconnect someone's Telegram, in every app their row covers. */
+  app.post('/api/admin/telegram/disconnect', async (req) => {
+    const me = await requireSuper(req);
+    const id = String(((req.body || {}) as any).id || '');
+    let apps: string[];
+    try { apps = await disconnectPerson(id); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'telegram.disconnect', { detail: { person: id.slice(id.indexOf(':') + 1), apps } });
+    return { ...reportsPage(me), disconnected: apps };
+  });
+
+  /* Domestic Marketing's and Container Tracker's own bots, set here only. */
+  const appBotId = (v: unknown): AppBot => {
+    const id = String(v || '');
+    if (id !== 'marketing' && id !== 'tracker') throw new HttpError(400, 'There is no app called "' + id + '".');
+    return id;
+  };
+  app.put('/api/admin/telegram/app-bot/:app', async (req) => {
+    const me = await requireSuper(req);
+    const id = appBotId((req.params as any).app);
+    try { await setAppBot(id, String(((req.body || {}) as any).token || '')); } catch (e: any) { throw new HttpError(400, e.message); }
+    await audit(me.username, 'telegram.appbot', { detail: { app: id, bot: appBotStatus(id).username } });
+    return reportsPage(me);
+  });
+  app.delete('/api/admin/telegram/app-bot/:app', async (req) => {
+    const me = await requireSuper(req);
+    const id = appBotId((req.params as any).app);
+    await clearAppBot(id); await forgetPause(id);
+    await audit(me.username, 'telegram.appbot', { detail: { app: id, removed: true } });
+    return reportsPage(me);
+  });
+
+  app.delete('/api/admin/reports/bot', async (req) => {
+    const me = await requireSuper(req);
+    await clearReportsBot(); await forgetPause('reports');
+    await audit(me.username, 'reports.bot', { detail: { set: false } });
+    return reportsPage(me);
+  });
+
+  /* The help chatbot (DeepSeek) on its own Telegram bot. The DeepSeek key and
+     the bot token are write-only: an empty box keeps the saved one. */
+  app.put('/api/admin/assistant', async (req) => {
+    const me = await requireSuper(req);
+    const b = ((req.body || {}) as any).settings || {};
+    try { await aiSave(b); } catch (e: any) { throw new HttpError(400, e.message); }
+    const a = aiPublic();
+    await audit(me.username, 'assistant.config', { detail: { on: a.on, model: a.model, bot: a.botUsername, hourly: a.hourly,
+      keyChanged: !!(b.apiKey && String(b.apiKey).trim()) } });
+    return reportsPage(me);
+  });
+
+  /* The PDF itself, for a look before (or instead of) sending. */
+  app.get('/api/admin/reports/pdf', async (req, reply) => {
+    await requireSuper(req);
+    const q = (req.query || {}) as any;
+    const kind = kindOf(q.kind);
+    const day = isDay(q.day) ? String(q.day) : addDays(currentShiftDay(), -1);
+    const b = await commit(() => buildReport(kind, day));
+    reply.header('Content-Type', 'application/pdf');
+    reply.header('Content-Disposition', 'inline; filename="' + b.filename + '"');
+    reply.header('Cache-Control', 'no-store');
+    return reply.send(b.pdf);
+  });
+
+  app.post('/api/admin/reports/send', async (req) => {
+    const me = await requireSuper(req);
+    const b = (req.body || {}) as any;
+    const kind = kindOf(b.kind);
+    const day = isDay(b.day) ? String(b.day) : addDays(currentShiftDay(), -1);
+    const e = await deliver(kind, day, me.username);
+    await audit(me.username, 'reports.send', { detail: { kind, day, to: e.to, ok: e.ok, note: e.note } });
+    if (!e.ok) throw new HttpError(400, 'Not sent: ' + (e.note || 'nobody to send it to') + '.');
+    return { ok: true, sent: e, page: reportsPage(me) };
   });
 
   app.get('/api/admin/export', async (req, reply) => {
