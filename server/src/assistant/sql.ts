@@ -27,6 +27,7 @@
 import { spawn } from 'node:child_process';
 import { readSlabs, toDate, shiftOf, resolveDay } from '../reports/data.js';
 import { bagLedger, BAG_STATE_LABEL } from '../reports/bags.js';
+import { productionLine } from '../reports/line.js';
 import { readable } from './query.js';
 import type { Asker } from './tools.js';
 
@@ -75,7 +76,7 @@ const BAG_TABLE: [string, string, boolean][] = [['bag', 'Bag number (digits only
 
 /** The tables this person can query. Built fresh each time: what exists and who may read it can change. */
 function catalog(who: Asker): Table[] {
-  const used = new Set<string>(['slabs', 'bags']);
+  const used = new Set<string>(['slabs', 'bags', 'processes']);
   const out: Table[] = [
     { name: 'slabs', title: 'Slabs (ready table)', about: 'One row per slab batched, with its latest Q.C. Final and its dispatch already joined, by the plant\'s rules. Prefer it for any slab question.',
       columns: SLAB_COLS.map(([name, header, numeric]) => ({ name, header, numeric })), count: -1,
@@ -86,6 +87,14 @@ function catalog(who: Asker): Table[] {
       rows: () => bagLedger().bags.map((b) => [b.no, b.material, b.supplier || null, b.day || null, b.kg, Math.round(b.used * 1000) / 1000, Math.round(b.left * 1000) / 1000, Math.round(b.usedPct * 10) / 10,
         BAG_STATE_LABEL[b.state], b.draws, b.firstDraw || null, b.lastDraw || null]) }
   ];
+  /* Filled in below, once each form's table has its name. */
+  const tableOf = new Map<string, string>();
+  out.push({ name: 'processes', title: 'Processes (ready table)',
+    about: 'The plant\'s processes in the order the line runs, as on the dashboard: one row per form. JOIN it on the form\'s name and ORDER BY step whenever a result is by process, form or stage: never alphabetically.',
+    columns: [{ name: 'step', header: 'Position: 1, 2, 3 ... along the production line, then the other forms', numeric: true }, { name: 'stage', header: 'The stage as the plant calls it (Oven In and Oven Out are both "Oven")', numeric: false },
+      { name: 'form', header: 'The form\'s title, as the App Submission Log writes it in its Form column', numeric: false }, { name: 'tab', header: 'The form\'s tab', numeric: false },
+      { name: 'table_name', header: 'Its table here, to query its rows', numeric: false }, { name: 'on_line', header: '1 = a stage a slab passes through; 0 = another form (bags, formulas, summaries ...)', numeric: true }],
+    count: -1, rows: () => productionLine().map((x) => [x.step, x.stage, x.form, x.tab, tableOf.get(x.tab) || null, x.onLine ? 1 : 0]) });
   for (const f of readable(who)) {
     const t = f.tab;
     const name = unique((f.book === 'newbase' ? '' : snake(f.book) + '_') + snake(t.name), used);
@@ -110,6 +119,7 @@ function catalog(who: Asker): Table[] {
       }
       return data;
     };
+    if (f.book === 'newbase') tableOf.set(t.name, name);
     let typed: Col[] | null = null;
     out.push({
       name, title: f.title, count: Math.max(0, t.rows.length - 1), rows: load,

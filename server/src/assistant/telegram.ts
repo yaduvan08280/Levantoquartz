@@ -24,7 +24,7 @@ import { rt, wb, run, commit } from '../app.js';
 import { TELEGRAM_API, ownReportsToken } from '../reports/bot.js';
 import { isSuper } from '../super.js';
 import { isPausedToken, CHAT_PAUSED_TEXT } from '../reports/pause.js';
-import { ask, aiReady, aiSettings, forget } from './index.js';
+import { ask, aiReady, aiSettings, forget, readPicture } from './index.js';
 import { addPicture, PIC_MAX_BYTES } from './customreports.js';
 
 type Kind = 'chat' | 'reports';
@@ -67,7 +67,7 @@ async function reply(token: string, chatId: number, text: string, replyTo?: numb
  * file), kept for that conversation so a report can carry it as a logo or an
  * illustration. Returns what to tell them when it cannot be used.
  */
-async function takePicture(token: string, msg: any, chatKey: string): Promise<{ ok: boolean; count: number; why?: string } | null> {
+async function takePicture(token: string, msg: any, chatKey: string): Promise<{ ok: boolean; count: number; why?: string; data?: Buffer } | null> {
   const doc = msg.document && /^image\/(jpeg|png)$/i.test(String(msg.document.mime_type || '')) ? msg.document : null;
   if (msg.document && !doc && !msg.photo) return /^image\//i.test(String(msg.document.mime_type || '')) ? { ok: false, count: 0, why: 'I can use JPEG and PNG pictures only.' } : null;
   /* A photo comes in several sizes: the largest that is still a sensible size for a page. */
@@ -81,10 +81,24 @@ async function takePicture(token: string, msg: any, chatKey: string): Promise<{ 
     if (!info || !info.ok || !info.result.file_path) return { ok: false, count: 0, why: 'Telegram did not hand over that picture. Please send it again.' };
     const res = await fetch(TELEGRAM_API + '/file/bot' + token + '/' + info.result.file_path, { signal: AbortSignal.timeout(30000) });
     if (!res.ok) return { ok: false, count: 0, why: 'That picture could not be downloaded. Please send it again.' };
-    return addPicture(chatKey, Buffer.from(await res.arrayBuffer()));
+    const data = Buffer.from(await res.arrayBuffer());
+    return { ...addPicture(chatKey, data), data };
   } catch { return { ok: false, count: 0, why: 'That picture could not be downloaded. Please send it again.' }; }
 }
-const GOT_PICTURE = 'Got the picture. Tell me which report to put it in, and where: as the logo at the top, or inside the report.';
+const GOT_PICTURE = 'Got the picture. Tell me what you want with it: a question about what it shows, or a report to put it in (as the logo at the top, or inside).';
+/* A picture sent with no words belongs to whatever is said next, for a few minutes. */
+const loose = new Map<string, { at: number; data: Buffer }>();
+const LOOSE_MS = 10 * 60 * 1000;
+type Seen = { text?: string; problem?: string; before?: boolean } | undefined;
+/** The picture that goes with a question: the one that came with it, or one sent alone just before. Read, when a model that can look is set. */
+async function pictureFor(chatKey: string, withIt?: Buffer): Promise<Seen> {
+  const before = !withIt ? loose.get(chatKey) : undefined;
+  loose.delete(chatKey);
+  const data = withIt || (before && Date.now() - before.at < LOOSE_MS ? before.data : undefined);
+  if (!data) return undefined;
+  const mime = data[0] === 0x89 ? 'image/png' : 'image/jpeg';
+  return { ...((await readPicture(data, mime)) || {}), before: !withIt };
+}
 
 /** A file (PDF or Excel) into a chat, from this bot. '' when it went, otherwise Telegram's reason. */
 function fileSender(token: string, chatId: number, replyTo?: number) {
@@ -159,14 +173,17 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
     if (k === 'reports') { await reply(token, msg.chat.id, 'You are connected, ' + (linked.display || linked.username) + '. ' + HELLO.reports); return; }
     if (isPausedToken(token)) { await reply(token, msg.chat.id, CHAT_PAUSED_TEXT); return; }
     if (/^\/(new|reset)\b/i.test(text)) { forget('tg:' + msg.chat.id); await reply(token, msg.chat.id, 'Starting fresh. ' + HELLO.chat); return; }
+    let withIt: Buffer | undefined;
     if (hasPicture) {
       const got = await takePicture(token, msg, 'tg:' + msg.chat.id);
       if (got && !got.ok) { await reply(token, msg.chat.id, got.why || 'That picture cannot be used.'); return; }
-      if (!text) { if (got) await reply(token, msg.chat.id, GOT_PICTURE); return; }
+      if (got && got.data && !text) { loose.set('tg:' + msg.chat.id, { at: Date.now(), data: got.data }); await reply(token, msg.chat.id, GOT_PICTURE); return; }
+      if (got && got.data) withIt = got.data;
     }
     if (!text) return;
     inLane(msg.chat.id, async () => {
-      const a = await whileTyping(token, msg.chat.id, () => ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false, super: isSuper(linked.username),
+      const a = await whileTyping(token, msg.chat.id, async () => ask({ username: linked.username, display: linked.display || linked.username, role: linked.role, group: false, super: isSuper(linked.username),
+        picture: await pictureFor('tg:' + msg.chat.id, withIt),
         sendFile: fileSender(token, msg.chat.id), sendText: (t) => reply(token, msg.chat.id, t) }, 'tg:' + msg.chat.id, 'Telegram', text));
       if (a) await reply(token, msg.chat.id, a);
     });
@@ -191,15 +208,19 @@ async function handle(k: Kind, token: string, u: any): Promise<void> {
   }
   if (!q && !hasPicture) return;
   if (isPausedToken(token)) { await reply(token, msg.chat.id, CHAT_PAUSED_TEXT, msg.message_id); return; }
+  const groupKey = 'tg:' + msg.chat.id + ':' + msg.from.id;
+  let groupPic: Buffer | undefined;
   if (hasPicture) {
-    const got = await takePicture(token, msg, 'tg:' + msg.chat.id + ':' + msg.from.id);
+    const got = await takePicture(token, msg, groupKey);
     if (got && !got.ok) { await reply(token, msg.chat.id, got.why || 'That picture cannot be used.', msg.message_id); return; }
-    if (!q) { if (got) await reply(token, msg.chat.id, GOT_PICTURE, msg.message_id); return; }
+    if (got && got.data && !q) { loose.set(groupKey, { at: Date.now(), data: got.data }); await reply(token, msg.chat.id, GOT_PICTURE, msg.message_id); return; }
+    if (got && got.data) groupPic = got.data;
   }
   if (!q) return;
   inLane(msg.chat.id, async () => {
     /* One conversation per person per group, so two people's threads don't mix. */
-    const a = await whileTyping(token, msg.chat.id, () => ask({ username: from.username, display: from.display || from.username, role: from.role, group: true, super: isSuper(from.username),
+    const a = await whileTyping(token, msg.chat.id, async () => ask({ username: from.username, display: from.display || from.username, role: from.role, group: true, super: isSuper(from.username),
+      picture: await pictureFor(groupKey, groupPic),
       sendFile: fileSender(token, msg.chat.id, msg.message_id), sendText: (t) => reply(token, msg.chat.id, t, msg.message_id) },
       'tg:' + msg.chat.id + ':' + msg.from.id, 'Telegram', q));
     if (a) await reply(token, msg.chat.id, a, msg.message_id);

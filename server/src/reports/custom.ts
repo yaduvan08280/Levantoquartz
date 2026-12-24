@@ -400,7 +400,13 @@ function table(r: R, b: Extract<Block, { type: 'table' }>): void {
   (doc as any).autoTable({
     startY: r.y + 2, margin: { left: M, right: M, top: M + 4, bottom: 44 },
     head: [t.columns.map((c) => clean(face, c))],
-    body: t.rows.map((row) => row.map((v, c) => clean(face, fmt(v, isPct(c))))),
+    /* Grouped: a name that repeats down a leading column is printed once, at the top of its group. */
+    body: t.rows.map((row, r) => row.map((v, c) => {
+      const text = clean(face, fmt(v, isPct(c)));
+      if (c >= t.labels - 1 || t.labels < 2 || !(t.labels < t.columns.length)) return text;
+      const same = r > 0 && t.rows[r - 1].slice(0, c + 1).every((x, k) => String(x) === String(row[k]));
+      return same ? '' : { content: text, styles: { fontStyle: 'bold' } };
+    })),
     foot: t.total ? [t.total.map((v, c) => clean(face, fmt(v, isPct(c))))] : undefined, showFoot: 'lastPage',
     theme: 'plain',
     styles: { font: face.name, fontSize: size, cellPadding: pad, textColor: th.text, lineColor: th.grid, lineWidth: line, overflow: 'linebreak' },

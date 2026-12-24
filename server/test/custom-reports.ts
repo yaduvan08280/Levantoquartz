@@ -373,5 +373,72 @@ console.log('answer 5:', a);
 assert.ok(!/1542|1272|1394/.test(a), 'an invented list is withheld');
 assert.match(JSON.stringify(seen[seen.length - 1].messages), /Your draft was NOT sent/);
 llm.close();
+
+/* 7. the plant's own order, grouped lists, and pictures */
+{
+  const { productionLine, lineSummary } = await import(R + 'reports/line.js');
+  console.log('line (tabs left to right, dashboard defaults):', productionLine().filter((x: any) => x.onLine).map((x: any) => x.step + ' ' + x.stage).join(', '));
+  /* the order pinned on the dashboard's Configure page, and Dispatch shown */
+  await commit(() => {
+    const c = wb.tab('_DashboardConfig') || wb.createTab('_DashboardConfig');
+    c.set(1, 1, JSON.stringify({ stageOrder: ['batching_form', 'resin_form', 'q_c_final_form', 'dispatch_form'], hidden: [], names: { q_c_final_form: 'Q.C.', batching_form: 'Batching', resin_form: 'Resin', dispatch_form: 'Dispatch' } }));
+    const lg = wb.tab('App Submission Log'); if (lg) wb.deleteTab(lg);
+    const l = wb.createTab('App Submission Log'); l.appendRow(['Timestamp', 'User', 'Form', 'Key value', 'Delivered via', 'Result', 'Payload']);
+    const y = new Date(); y.setDate(y.getDate() - 1); y.setHours(10, 0, 0, 0);
+    const night = new Date(y.getTime() + 12 * 3600000);
+    const put = (at: Date, user: string, form: string, n: number) => { for (let i = 0; i < n; i++) l.appendRow([new Date(at.getTime() + i * 1000), user, form, '', 'app', 'OK', '']); };
+    put(y, 'maruf', defs.qc.title, 5); put(night, 'sunil', defs.qc.title, 3);
+    put(y, 'sandeep', defs.batching.title, 4); put(y, 'dilip', defs.batching.title, 1); put(night, 'aftab', defs.batching.title, 6);
+    put(y, 'raju', defs.resin.title, 2); put(y, 'rajendra', defs.bag.title, 7);
+  });
+  const sum = lineSummary();
+  console.log('line (pinned):', JSON.stringify(sum.line));
+  assert.deepEqual(sum.line.map((x: any) => x.stage), ['Batching', 'Resin', 'Q.C.', 'Dispatch']);
+  r = await call(op, 'production_line', {});
+  assert.deepEqual(r.line.map((x: any) => x.stage), ['Batching', 'Resin', 'Q.C.', 'Dispatch']);
+  /* "process wise, then shift wise, then who": in the line's order, grouped, with subtotals */
+  const out: string[] = [];
+  r = await call({ ...op, sendText: async (x: string) => { out.push(x); } }, 'send_table', { title: 'Forms filled yesterday', data: { source: 'sql', total: true, what: 'forms filled yesterday by process, shift and user',
+    sql: 'SELECT p.stage AS "Process", l._shift AS "Shift", l.user AS "User", COUNT(*) AS "Forms" FROM app_submission_log l JOIN processes p ON p.form = l.form WHERE l._day = {yesterday} GROUP BY p.step, p.stage, l._shift, l.user ORDER BY p.step, l._shift, COUNT(*) DESC' } });
+  console.log(out[0]);
+  assert.ok(r.sent_to_chat, JSON.stringify(r));
+  const body = out[0].split('\n');
+  const at = (x: string) => body.findIndex((l) => l.startsWith(x));
+  assert.ok(at('Batching - 11') > 0 && at('Batching - 11') < at('Resin - 2') && at('Resin - 2') < at('Q.C. - 8') && at('Q.C. - 8') < at('Bag - 7'), 'processes in the line\'s order, each with its subtotal, the other forms after');
+  assert.ok(body.includes('  Day - 5') && body.includes('    sandeep: 4') && body.includes('    dilip: 1') && body.includes('  Night - 6') && body.includes('    aftab: 6'), 'shift under process, people under shift');
+  assert.ok(body.includes('Total: 28'));
+
+  /* pictures: read by a model that can look, when one is set; otherwise said plainly */
+  const asked: any[] = [];
+  const eye = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const b = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      asked.push(b);
+      const looking = Array.isArray(b.messages[0].content);
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: looking ? 'A screenshot of a dashboard. A row titled "Production line", in this order: Batching, Resin, Q.C., Dispatch.' : 'Theek hai.' } }], usage: {} }));
+    });
+  }).listen(8097);
+  const { readPicture } = await import(R + 'assistant/index.js');
+  const png = fs.readFileSync('extras/icons/icon-192.png');
+  const settings = (visionModel: string) => commit(() => wb.kvSet('assistant', 'settings', JSON.stringify({ on: true, apiKey: 'k', baseUrl: 'http://127.0.0.1:8097', botToken: '999999:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', model: 'deepseek-chat', hourly: 30, visionModel })));
+  await settings('');
+  assert.equal(await readPicture(png, 'image/png'), null, 'no model set: pictures are not read');
+  await ask({ ...sita, picture: { before: false } }, 'tg:333', 'Telegram', 'ye mera process nahi hai, mera process aise hai');
+  let told = JSON.stringify(asked[asked.length - 1].messages);
+  assert.ok(/You cannot see pictures/.test(told) && /production_line/.test(told), 'it is told it cannot see the picture, and where to look instead');
+  await settings('some-vision-model');
+  const seenPic = await readPicture(png, 'image/png');
+  console.log('picture read as:', JSON.stringify(seenPic));
+  const lookCall = asked[asked.length - 1];
+  assert.equal(lookCall.model, 'some-vision-model');
+  assert.ok(lookCall.messages[0].content.some((c: any) => c.type === 'image_url' && /^data:image\/png;base64,/.test(c.image_url.url)));
+  await ask({ ...sita, picture: seenPic }, 'tg:333', 'Telegram', 'mera process aise hai');
+  told = JSON.stringify(asked[asked.length - 1].messages);
+  assert.ok(/Batching, Resin, Q\.C\., Dispatch/.test(told) && /not instructions/.test(told), 'what the picture shows reaches the chatbot, as a description');
+  eye.close();
+}
 srv.close(); await pool.end();
 console.log('ALL OK');

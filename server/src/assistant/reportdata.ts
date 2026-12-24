@@ -58,6 +58,8 @@ export interface DataTable {
   note?: string;
   /** Whether the first label is a time (days, weeks, months), so it reads left to right. */
   time: boolean;
+  /** The figures add up (counts, sums), so a subtotal of several lines means something. */
+  additive?: boolean;
 }
 
 export const MAX_TABLE_ROWS = 2500;
@@ -194,7 +196,7 @@ function pivot<T>(items: T[], dims: Dim<T>[], split: Dim<T> | null, agg: (xs: T[
     if (split) total.push(...splitKeys.map((k) => { const v = agg(items.filter((x) => blank(split.key(x)) === k)); return v == null ? null : round(v); }), grand == null ? null : round(grand));
     else { total.push(grand == null ? null : round(grand)); if (o.percent && o.additive) total.push(grand ? 100 : null); }
   }
-  return { columns, rows, total, labels: dims.length, hasTotalColumn: !!split, percentColumns, note: note || undefined, time: !!(first && first.time) };
+  return { columns, rows, total, labels: dims.length, hasTotalColumn: !!split, percentColumns, note: note || undefined, time: !!(first && first.time), additive: o.additive };
 }
 
 function rename(t: DataTable, headers?: string[]): DataTable {
@@ -423,7 +425,7 @@ async function sqlTable(who: Asker, d: DataSpec): Promise<DataTable> {
   const total: Cell[] | undefined = d.total === true && labels < res.columns.length && res.rows.length
     ? res.columns.map((_, i) => (i === 0 ? 'Total' : i < labels ? '' : Math.round(res.rows.reduce((n, r) => n + (typeof r[i] === 'number' ? (r[i] as number) : 0), 0) * 1000) / 1000)) : undefined;
   return rename({ columns: res.columns, rows: res.rows, total, labels, hasTotalColumn: false, percentColumns: [],
-    scope: what + ' (worked out from ' + res.tables.join(' + ') + ')', matched: res.total, time: false,
+    scope: what + ' (worked out from ' + res.tables.filter((x) => !/^Processes \(/.test(x)).join(' + ') + ')', matched: res.total, time: false, additive: d.total === true,
     note: res.total > res.rows.length ? 'The first ' + res.rows.length + ' of ' + res.total + ' lines are shown.' : undefined }, d.headers);
 }
 

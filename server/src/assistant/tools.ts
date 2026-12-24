@@ -18,6 +18,7 @@ import { buildCustom, rememberLast, findSaved, savedNames, saveReport, deleteSav
 import { SLAB_DIMS, BAG_COLS, readTable, type DataSpec, type DataTable } from './reportdata.js';
 import { fmt } from '../reports/custom.js';
 import { dataSchema, runSql } from './sql.js';
+import { lineSummary } from '../reports/line.js';
 import { fontNames, PRESET_NAMES, CHART_KINDS } from '../reports/custom.js';
 import { pool } from '../db.js';
 import { formatDate } from '../store/values.js';
@@ -34,6 +35,8 @@ export interface Asker {
   sendText?: (text: string) => Promise<void>;
   /** Set by a tool that sent a list itself: what it was, for the conversation's memory. */
   sent?: string[];
+  /** A picture that came with the question (or just before it): what it shows, if it could be read. */
+  picture?: { text?: string; problem?: string; before?: boolean };
   /** Told each query a tool runs, for the question log. */
   onSql?: (sql: string) => void;
   /** Set by a tool: something the conversation should remember that is not shown (a report's spec, to change it later). The latest one replaces the one before. */
@@ -336,13 +339,50 @@ function formHelp(name: unknown) {
 }
 
 /* -------------------------------------------------- a table as text -- */
-/** Any table the reports can read, as lines for a phone chat: every row, exactly as the data has it. */
-function tableText(t: DataTable, title: string): string {
+/**
+ * Any table the reports can read, as lines for a phone chat: every row,
+ * exactly as the data has it.
+ *
+ * A table with more than one naming column (process, then shift, then person)
+ * reads far better grouped than as a flat grid: each name once, as a heading,
+ * with what belongs under it indented, and its subtotal when the figures add
+ * up. The order is the table's own.
+ */
+function tableText(t: DataTable, title: string, layout?: string): string {
   const cell = (row: (string | number | null)[], i: number) => { const v = fmt(row[i], t.percentColumns.includes(i)); return v === '' ? '-' : v; };
-  const line = (row: (string | number | null)[]) => row.map((_, i) => cell(row, i)).join(' | ');
-  const body = t.rows.length ? [t.columns.join(' | '), ...t.rows.map(line), ...(t.total ? ['', line(t.total)] : [])] : ['Nothing matches.'];
-  return [title || '', t.scope, t.note || '', '', ...body, '', t.rows.length + (t.rows.length === 1 ? ' line' : ' lines') + (t.matched !== t.rows.length ? ' (' + t.matched + ' matched)' : '')]
-    .filter((l, i) => l !== '' || i > 2).join('\n');
+  const values = t.columns.map((_, i) => i).filter((i) => i >= t.labels);
+  const grouped = String(layout || '').toLowerCase() !== 'table' && t.labels >= 2 && values.length >= 1 && t.rows.length > 1;
+  const head = [title || '', t.scope, t.note || ''];
+  const foot = t.rows.length + (t.rows.length === 1 ? ' line' : ' lines') + (t.matched !== t.rows.length ? ' (' + t.matched + ' matched)' : '');
+  if (!t.rows.length) return [...head, '', 'Nothing matches.'].filter((l, i) => l !== '' || i > 2).join('\n');
+  if (!grouped) {
+    const line = (row: (string | number | null)[]) => row.map((_, i) => cell(row, i)).join(' | ');
+    return [...head, '', t.columns.join(' | '), ...t.rows.map(line), ...(t.total ? ['', line(t.total)] : []), '', foot].filter((l, i) => l !== '' || i > 2).join('\n');
+  }
+  const single = values.length === 1;
+  const sums = t.additive === true;
+  const figures = (row: (string | number | null)[]) => values.map((i) => (single ? '' : t.columns[i] + ' ') + cell(row, i)).join(', ');
+  const subtotal = (rows: (string | number | null)[][]) => (sums
+    ? values.map((i) => (single ? '' : t.columns[i] + ' ') + fmt(Math.round(rows.reduce((n, r) => n + (typeof r[i] === 'number' ? (r[i] as number) : 0), 0) * 1000) / 1000, t.percentColumns.includes(i))).join(', ') : '');
+  const lines: string[] = [];
+  /* Depth by depth: the rows that share a name, in the order they first appear. */
+  const walk = (rows: (string | number | null)[][], depth: number) => {
+    const leaf = depth === t.labels - 1;
+    const pad = '  '.repeat(depth);
+    if (leaf) { for (const r of rows) lines.push(pad + cell(r, depth) + ': ' + figures(r)); return; }
+    const groups = new Map<string, (string | number | null)[][]>();
+    for (const r of rows) { const k = cell(r, depth); const g = groups.get(k); if (g) g.push(r); else groups.set(k, [r]); }
+    for (const [name, g] of groups) {
+      if (depth === 0 && lines.length) lines.push('');
+      const sub = subtotal(g);
+      lines.push(pad + name + (sub ? ' - ' + sub : ''));
+      walk(g, depth + 1);
+    }
+  };
+  walk(t.rows, 0);
+  const order = t.columns.slice(0, t.labels).join(' > ') + ' : ' + values.map((i) => t.columns[i]).join(', ');
+  const all = sums ? 'Total: ' + subtotal(t.rows) : '';
+  return [...head, '(' + order + ')', '', ...lines, '', ...(all ? [all] : []), foot].filter((l, i) => l !== '' || i > 2).join('\n');
 }
 const TABLE_MAX_LINES = 600, TABLE_MAX_CHARS = 30000;
 
@@ -490,6 +530,12 @@ export function toolsFor(who: Asker): Tool[] {
     'Also: sort "label" | "value_desc" | "value_asc" for groups; top: N; total: false; percent: true (a share-% column); headers: [...] to rename the columns in order. ' +
     'Days: YYYY-MM-DD, or relative: today, yesterday, today-7, this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start.';
   tools.push(betaTool({
+    name: 'production_line',
+    description: 'The plant\'s processes in the order the line runs, exactly as the dashboard\'s "Production line" shows them (which stage follows which, which forms make up a stage), then the other forms. This is what "process", "stage" or "line" means here. Look at it whenever an answer is by process, form or stage, and keep to this order; in a query, JOIN the ready table processes and ORDER BY its step.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    run: async () => json({ ...lineSummary(), note: 'In sql_query: table processes (step, stage, form, tab, table_name, on_line). "form" is spelt as the App Submission Log spells it.' })
+  }));
+  tools.push(betaTool({
     name: 'data_schema',
     description: 'Everything that can be queried with sql_query: every form and tab this person may read, in every app (the forms, and where they may, Domestic Marketing, Container Tracker and anything added later), plus the ready tables slabs and bags. With no table: the list. With a table: its columns, their kind, and example values. Always look here before writing a query; never guess a table or column name.',
     inputSchema: { type: 'object', properties: { table: { type: 'string', description: 'A table name from the list, or part of a form\'s name. Empty for the list.' } }, additionalProperties: false },
@@ -533,16 +579,17 @@ export function toolsFor(who: Asker): Tool[] {
   }));
   tools.push(betaTool({
     name: 'send_table',
-    description: 'Send a table or a full list into this chat as text, straight from the data: every row, however many, never retyped by you. Use it WHENEVER the person wants a list of rows or more than about ten lines of figures in the chat (all bags with their consumption, every row of a form, a day-by-day table). Too long for a chat (over ' + TABLE_MAX_LINES + ' lines), it goes as a PDF instead. ' + DATA_HELP,
+    description: 'Send a table or a full list into this chat as text, straight from the data: every row, however many, never retyped by you. When the person wants it "X wise, then Y wise, then who / how many" give the name columns in exactly that order: it is then shown grouped, X as headings, Y under each, with subtotals (with source "sql" set total: true when the figures add up, and ORDER BY the first column\'s natural order: for processes, forms or stages that is processes.step, never the alphabet). Use it WHENEVER the person wants a list of rows or more than about ten lines of figures in the chat (all bags with their consumption, every row of a form, a day-by-day table). Too long for a chat (over ' + TABLE_MAX_LINES + ' lines), it goes as a PDF instead. ' + DATA_HELP,
     inputSchema: { type: 'object', properties: {
       title: { type: 'string', description: 'A short heading for the list. No figures.' },
-      data: { type: 'object', description: 'What to read: see the tool description.' }
+      data: { type: 'object', description: 'What to read: see the tool description.' },
+      layout: { type: 'string', enum: ['grouped', 'table'], description: 'grouped (default when there are two or more name columns): each name once as a heading with what belongs to it underneath, in the order of the columns (e.g. process, then shift, then person) and with subtotals. table: one flat line per row.' }
     }, required: ['data'], additionalProperties: false },
-    run: async ({ title, data }) => {
+    run: async ({ title, data, layout }) => {
       if (!data || typeof data !== 'object') return json({ error: 'Give "data": { source, ... }.' });
       const t = await readTable(who, data as DataSpec);
       const heading = String(title || '').trim().slice(0, 120);
-      const text = tableText(t, heading);
+      const text = tableText(t, heading, layout);
       if (who.sendText && t.rows.length <= TABLE_MAX_LINES && text.length <= TABLE_MAX_CHARS) {
         const sent = await sendList(who, text, (heading || 'table') + ' (' + t.scope + '): ' + t.rows.length + ' lines');
         return sent as string;
