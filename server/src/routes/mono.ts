@@ -138,7 +138,9 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/me', async (req, reply) => {
     const who = await whoIs(cookieOf(req));
     if (!who) return reply.status(401).send({ ok: false, error: 'auth_required' });
-    return { ok: true, user: { userId: who.username, username: who.username, admin: true }, csrf: csrfFor(who.token) };
+    /* `feed`: Mono Sheets keeps the person's dashboard-feed choices with the
+       account. Always answered, so a browser never uploads its own over them. */
+    return { ok: true, user: { userId: who.username, username: who.username, admin: true }, csrf: csrfFor(who.token), feed: bridge.feedOf(who.username) || {} };
   });
 
   app.post('/api/auth/login', async (req, reply) => {
@@ -187,6 +189,22 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
     }
     return who;
   };
+
+  app.put('/api/me/feed', async (req, reply) => {
+    const who = await guard(req, reply);
+    if (!who) return;
+    await commit(() => bridge.setFeed(who.username, ((req.body || {}) as any).feed));
+    return { ok: true };
+  });
+
+  /* Mono Scripts can also run on a Mono server (runs on a clock, web apps,
+     mail, Google and GitHub sign-ins). None of that exists here: scripts run
+     in the browser only. Say so plainly instead of "not found". */
+  const notHere = async (req: FastifyRequest, reply: FastifyReply) => {
+    if (!(await guard(req, reply))) return;
+    return reply.status(501).send({ ok: false, error: 'This part of Mono Scripts needs a Mono server and is not available here.' });
+  };
+  for (const p of ['/api/scripts/*', '/api/google/*', '/api/github/*']) app.all(p, notHere);
 
   app.get('/api/users/check', async (req, reply) => {
     if (!(await guard(req, reply))) return;
