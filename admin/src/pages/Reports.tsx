@@ -6,7 +6,7 @@ type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker';
 const BOT_NAME: Record<BotId, string> = { grade: 'grade reporting bot', reports: 'reports bot', chat: 'help chatbot', marketing: 'Domestic Marketing bot', tracker: 'Container Tracker bot' };
 type Cfg = Record<Kind, { on: boolean; to: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
-interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; baseUrl: string; hourly: number; botSet: boolean; botUsername: string; models: string[] }
+interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; baseUrl: string; hourly: number; botSet: boolean; botUsername: string; models: string[]; visionModel: string }
 interface AiLog { at: string; who: string; channel: string; q: string; ok: boolean; note?: string; tokens?: { in: number; out: number; cached: number }; sql?: string[] }
 interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
@@ -67,7 +67,7 @@ export function Reports() {
   const savedCfg = useRef('');       // the config as last saved (or loaded)
   const savedAi = useRef('');        // the chatbot settings as last saved (without key and token)
 
-  const aiPlain = (a: Ai) => JSON.stringify({ on: a.on, model: a.model, hourly: a.hourly });
+  const aiPlain = (a: Ai) => JSON.stringify({ on: a.on, model: a.model, hourly: a.hourly, visionModel: a.visionModel || '' });
   /** A fresh page from the server. Settings being edited on screen are kept. */
   const take = (p: Page, first = false) => {
     setPage(p);
@@ -350,7 +350,14 @@ export function Reports() {
             {(ai.models.includes(ai.model) ? ai.models : [...ai.models, ai.model]).map((m) => <option key={m} value={m}>{m === 'deepseek-chat' ? 'deepseek-chat (fast, recommended)' : m === 'deepseek-reasoner' ? 'deepseek-reasoner (thinks longer, slower)' : m}</option>)}
           </select></label>
           <label className="fld">Questions per person per hour<input value={String(ai.hourly)} inputMode="numeric" onChange={(e) => setAi({ ...ai, hourly: Number(e.target.value.replace(/\D/g, '')) || 0 })} /></label>
+          <label className="fld">Model that reads pictures (optional)<input value={ai.visionModel || ''} autoComplete="off" spellCheck={false} onChange={(e) => setAi({ ...ai, visionModel: e.target.value })}
+            placeholder="empty: pictures are not read" /></label>
         </div>
+        <p className="muted" style={{ marginTop: 6 }}>
+          The chat model reads text only. To have the chatbot understand a screenshot or a photo someone sends, put here the name of a model on the same
+          DeepSeek account that accepts pictures: the picture is described by it, and the chatbot answers from the description. Left empty, the chatbot says it
+          cannot see pictures and asks for the point in words. If a picture cannot be read, the reason shows under <b>Problem</b> in the questions below.
+        </p>
         <div className="toolbar" style={{ marginTop: 10 }}>
           {ai.on && (!page.assistant.botSet || !page.assistant.keySet) && <span className="muted">It starts once both the bot token and the DeepSeek key are saved.</span>}
         </div>

@@ -13,7 +13,8 @@
  *                               and the other apps' working tabs (customers,
  *                               visits, orders, containers ...; not their
  *                               users, logs or settings)
- *   everyone else, and groups   those forms and Grade Alerts, without money
+ *   everyone else, and groups   those forms, Grade Alerts and the submission log
+ *                               (who filled which form), without money
  * Never, to anyone: password hashes, the set-password column, Telegram linking
  * codes, tokens and keys. They answer no plant question, and a copy in a chat
  * or at the AI provider is enough to take over an account or a bot. (Passwords
@@ -28,7 +29,7 @@ import type { Tab } from '../store/workbook.js';
 import { toDate, shiftOf, resolveDay, weekStart } from '../reports/data.js';
 import type { Asker } from './tools.js';
 
-const MONEY = /price|rate\b|amount|cost|value|₹|\brs\b|invoice\s*total/i;
+const MONEY = /price|rate\b|amount|cost|value|payload|₹|\brs\b|invoice\s*total/i;
 const SECRET = /pass|hash|salt|token|secret|api\s*key|telegram\s*code|\btg\s*code|link\s*code|tg\s*link/i;
 /** The super admin, in a private chat: everything but SECRET. */
 export const fullAccess = (who: Asker) => !!who.super && !who.group;
@@ -69,6 +70,10 @@ function forms(who: Asker): FormInfo[] {
   const alertsName = String((rt.global('FORMS_ALERT') || {}).TAB || 'Grade Alerts');
   const al = wb.tab(alertsName);
   if (al && !seen.has(alertsName)) out.push({ key: 'gradeAlerts', title: 'Grade Alerts', tab: al });
+  /* Who filled which form, and when: the forms app's own log. Its Payload column (every value typed, prices among them) is kept to admins like any money column. */
+  const logName = String((rt.global('FORMS_CFG') || {}).LOG_TAB || '');
+  const lg = logName ? wb.tab(logName) : null;
+  if (lg && !seen.has(logName)) out.push({ key: 'submissionLog', title: logName, tab: lg });
   return [...out, ...otherApps()];
 }
 function findForm(who: Asker, name: unknown): FormInfo {

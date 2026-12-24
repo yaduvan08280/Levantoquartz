@@ -570,6 +570,34 @@ read-only query over it (`sql_query`, `server/src/assistant/sql.ts`).
   question under Telegram & Reports → Help chatbot → Recent questions. For figures that
   matter and are asked for often, a ready tool (like `bags`) is still the safer thing.
 
+### The plant's own order, grouped lists, corrections and pictures
+
+- **Process order** (`server/src/reports/line.ts`): "process", "stage" and "line" mean the
+  production line as the dashboard draws it, read from the same settings (the Configure
+  page's order, groups, names, hidden and side stages in `_DashboardConfig`), followed by
+  the other forms. The chatbot has it as a tool (`production_line`) and as a ready table
+  for its queries (`processes`: step, stage, form, tab), and is told that anything listed
+  by process, form or stage follows it, never the alphabet. Change the order on the
+  dashboard and the chatbot follows.
+- **Grouped lists**: "process wise, then shift wise, then who filled how many" is shown
+  that way in the chat: each process once as a heading with its subtotal, the shifts
+  under it, the people under each shift, and a total. Any list with two or more name
+  columns is grouped like this (`layout: "table"` gives the flat grid); in a PDF a name
+  that repeats down a leading column is printed once.
+- **Who filled which form**: the App Submission Log is readable in chat (its Payload
+  column, like money, only by admins in a private chat).
+- **Corrections**: told that an answer is not what was meant, the chatbot is instructed
+  not to send the same thing again but to change what differs (order, grouping, names,
+  period), or to ask one short question.
+- **Pictures**: the chat model reads text only. With **Model that reads pictures** set
+  (Telegram & Reports → Help chatbot; a model on the same account that accepts images,
+  sent the OpenAI way as an `image_url` part to `/chat/completions`), a picture sent with
+  a question, or alone just before one, is described by that model and the chatbot
+  answers from the description. Left empty, or when the picture cannot be read (the
+  reason is in the question log), the chatbot is told it cannot see the picture: it
+  checks whether what it can look up already settles what the person means (a screenshot
+  of the dashboard's line does), and otherwise says so and asks for the point in words.
+
 `server/test/custom-reports.ts` runs all of this end to end on an empty database.
 
 - Only people connected to Slabworks get answers: private chat, or in a group when the
