@@ -7,7 +7,7 @@
 //  (no longer auto-boots); the sheet fetch is routed via the data layer.
 // ============================================================
 import { fetchConnectionTabs } from './data/appsScriptSource.js';
-import { loadMonoTabs, monoEnabled, monoFeedDisabled } from './data/monoSource.js';
+import { loadMonoTabs, monoEnabled, monoFeedDisabled, feedAllMonoSheets } from './data/monoSource.js';
 import { icon } from './ui/icons.js';
 import { registerCommands } from './ui/commandRegistry.js';
 import { emptyStateHTML } from './ui/emptyState.js';
@@ -103,16 +103,29 @@ async function boot() {
 function renderConnect(err) {
   if (!Dashboard.active) return;
   $('#sidebar').innerHTML = ''; $('#modeActions').innerHTML = '';
+  // Mono Sheets first — a Google Sheet is an optional extra, not a requirement.
   $('#main').innerHTML = `<div class="center"><div class="connect">
-    <h2>Connect a Google Sheet</h2>
-    <p>Paste your Apps Script <b>/exec</b> URL. You can add more sheets later from the sidebar.</p>
+    <h2>Build your dashboard</h2>
+    <p>Feed it from the sheets you already have in <b>Mono Sheets</b> — no Google account or URL needed.</p>
     ${err ? `<div class="error">${esc(err)}</div>` : ''}
-    <input id="urlInput" class="mono" placeholder="https://script.google.com/macros/s/…/exec" />
-    <button class="btn btn-primary btn-block" onclick="App.connectFromInput()">Connect &amp; build dashboard</button>
-    <div class="note">Everything (KPIs, charts, filters, insights, PDF) runs locally and free.</div>
+    <button class="btn btn-primary btn-block" onclick="App.feedMonoSheets()">Use my Mono sheets</button>
+    <button class="btn btn-ghost btn-block" style="margin-top:8px" onclick="App.openSheets()">Pick sheets in Sheets mode</button>
+    <div class="note">Tip: right-click any sheet → <b>Feed dashboard</b> to add just that one.</div>
+    <details style="margin-top:18px"><summary class="muted" style="cursor:pointer">Or connect a Google Sheet instead</summary>
+      <p style="margin-top:10px">Paste your Apps Script <b>/exec</b> URL.</p>
+      <input id="urlInput" class="mono" placeholder="https://script.google.com/macros/s/…/exec" />
+      <button class="btn btn-block" onclick="App.connectFromInput()">Connect Google Sheet</button>
+    </details>
   </div></div>`;
 }
 function connectFromInput() { const u = $('#urlInput').value.trim(); if (!u) return; S.connections = [{ id: uid(), name: u, url: u, enabled: true }]; saveConnections(); connectAll(); }
+async function feedMonoSheets() {
+  const n = await feedAllMonoSheets();
+  if (!n) { toast('No sheets with data yet — add a few rows in Sheets first'); openSheets(); return; }
+  toast(`Feeding ${n} sheet${n === 1 ? '' : 's'} to the dashboard`);
+  connectAll();
+}
+function openSheets() { window.dispatchEvent(new CustomEvent('mono:openSheet', { detail: {} })); }
 
 /* ---------- fetch + merge all sheets ---------- */
 async function buildWorkbook() {
@@ -207,10 +220,16 @@ function openSheetSource(sheetId) { window.dispatchEvent(new CustomEvent('mono:o
 function indexProfile(profile) { S.profileByTab = {}; (profile?.tabs || []).forEach((t) => { S.profileByTab[t.key] = t; }); }
 
 async function connectAll(opts = {}) {
-  if (!opts.silent && Dashboard.active) $('#main').innerHTML = `<div class="center"><div style="text-align:center"><div class="spin"></div><p class="muted" style="margin-top:14px">Reading ${S.connections.filter((c) => c.enabled).length} sheet(s)…</p></div></div>`;
+  if (!opts.silent && Dashboard.active) $('#main').innerHTML = `<div class="center"><div style="text-align:center"><div class="spin"></div><p class="muted" style="margin-top:14px">Reading your data…</p></div></div>`;
   try {
     const wb = await buildWorkbook();
-    if (!wb.tabs.length) { renderConnect('No tabs found in the connected sheet(s).'); return; }
+    if (!wb.tabs.length) {
+      // Nothing fed yet (or the last feed was disconnected) is a normal state,
+      // not an error — only a Google connection that returned nothing is.
+      S.workbook = null; S.dashboard = null;
+      renderConnect(S.connections.some((c) => c.enabled) ? 'Your Google Sheet connection returned no data.' : null);
+      return;
+    }
     // M10: a (silent) refresh that fetched byte-identical data skips the
     // regenerate AND the re-render entirely — nothing can have changed.
     // Charts keep their instances, the server does zero profiling work.
@@ -230,7 +249,12 @@ async function connectAll(opts = {}) {
     saveConnections(); saveLayout();
     if (!opts.silent) toast(saved ? 'Loaded your layout' : (gen.usedAI ? 'Designed by AI' : 'Dashboard built'));
     render();
-  } catch (e) { renderConnect(String(e.message || e)); }
+  } catch (e) {
+    // A background refresh that hiccups (network, rate limit) must not wipe a
+    // working dashboard — keep the last good one on screen.
+    if (opts.silent && S.dashboard) { toast('Couldn’t refresh — showing the last data'); return; }
+    renderConnect(String(e.message || e));
+  }
 }
 // keep user edits: keep existing pages for tabs that still exist; add new tab pages; refresh overview
 function reconcile(saved, auto) {
@@ -1062,7 +1086,7 @@ function saveFormula(editId) {
 function delFormula(id) { if (!confirm('Delete this formula?')) return; S.dashboard.formulas = (S.dashboard.formulas || []).filter((f) => f.id !== id); rebuildViews(); if (S.pageId === 'view:' + id) S.pageId = S.dashboard.pages[0]?.id; saveLayout(); render(); }
 function sendChat(msg) { ChatUI.send(msg); }
 
-const App = { connectFromInput, goPage, refresh, regenerate, exportPdf, resetLayout, toggleEdit, toggleAuto, toggleTheme, openEditor, closeModal, editorFields, addWidget, saveWidgetEdit, delWidget, delSection, moveWidget, setFilter, setSearch, setDate, clearFilters, tblSearch, tblFind, tblMore, tblAll, exportTabCsv, exportWidgetCsv, openAddSheet, addSheet, removeConn, renameConn, refreshConn, refreshMonoSheet, openFormula, formulaMode, fcols, addRule, saveFormula, delFormula, exportPivotCsv, openSheetSource, sendChat };
+const App = { connectFromInput, feedMonoSheets, openSheets, goPage, refresh, regenerate, exportPdf, resetLayout, toggleEdit, toggleAuto, toggleTheme, openEditor, closeModal, editorFields, addWidget, saveWidgetEdit, delWidget, delSection, moveWidget, setFilter, setSearch, setDate, clearFilters, tblSearch, tblFind, tblMore, tblAll, exportTabCsv, exportWidgetCsv, openAddSheet, addSheet, removeConn, renameConn, refreshConn, refreshMonoSheet, openFormula, formulaMode, fcols, addRule, saveFormula, delFormula, exportPivotCsv, openSheetSource, sendChat };
 window.App = App;
 // U4: window-level bridge so Sheets mode (a separate module that isn't
 // necessarily booted) can read live Dashboard state for the preview drawer
@@ -1089,7 +1113,10 @@ export const Dashboard = {
   // just re-rendering the stale cached workbook — otherwise edits made in Sheets
   // after the dashboard's first load never appear here. reconcile() preserves
   // the user's saved layout, so this is a data refresh, not a reset.
-  async boot() { this.active = true; if (_booted) { document.body.dataset.mode = 'dashboard'; await connectAll({ silent: true }); return; } _booted = true; await boot(); },
+  // Re-entry paints the cached dashboard at once (Sheets' DOM is still in
+  // #main otherwise — a silent refresh with unchanged data never re-renders),
+  // then refreshes; with no dashboard yet it does a normal, visible build.
+  async boot() { this.active = true; if (_booted) { document.body.dataset.mode = 'dashboard'; if (S.workbook && S.dashboard) render(); await connectAll({ silent: !!S.dashboard }); return; } _booted = true; await boot(); },
   show() { this.active = true; if (S.workbook && S.dashboard) render(); else renderConnect(); },
   hide() { this.active = false; Object.values(S.charts).forEach((c) => { try { c.destroy(); } catch {} }); S.charts = {}; },
 };

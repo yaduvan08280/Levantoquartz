@@ -95,9 +95,26 @@ export function broadcast(op, a, b) {
   const data = []; for (let r = 0; r < rows; r++) { const row = []; for (let c = 0; c < cols; c++) row.push(binScalar(op, at(a, r, c), at(b, r, c))); data.push(row); }
   return makeArray(data);
 }
+/* Implicit intersection. Outside ARRAYFORMULA an operator wants one value,
+   and a range written where one value is expected means "the cell of this
+   range on my own row" (for a column) or "in my own column" (for a row):
+   =A:A*2 typed in row 7 is A7*2. Sheets and Excel both do this, and
+   spreadsheets brought over from either rely on it; here it was #VALUE!.
+   A formula outside the range's rows has nothing to intersect and stays an
+   error, as it does there. */
+function intersect(node, v, ctx) {
+  if (!isArray(v) || node.type !== 'range' || (v.rows > 1 && v.cols > 1) || (v.rows === 1 && v.cols === 1)) return v;
+  const sid = targetSheet(node, ctx); if (sid == null) return v;
+  const dims = ctx.sheetDims(sid); const { r1, c1 } = concreteRange(node, dims.rows, dims.cols);
+  const i = v.cols === 1 ? ctx.r - r1 : ctx.c - c1;
+  if (!(i >= 0) || i >= (v.cols === 1 ? v.rows : v.cols)) return v;
+  const x = v.cols === 1 ? v.data[i][0] : v.data[0][i];
+  return x === undefined ? null : x;
+}
 function evalBinary(node, ctx) {
-  const a = evaluate(node.left, ctx), b = evaluate(node.right, ctx);
+  let a = evaluate(node.left, ctx), b = evaluate(node.right, ctx);
   if (ctx.arrayMode && (isArray(a) || isArray(b))) return broadcast(node.op, a, b);
+  a = intersect(node.left, a, ctx); b = intersect(node.right, b, ctx);
   const sa = scalar(a); if (isError(sa)) return sa; const sb = scalar(b); if (isError(sb)) return sb;
   return binScalar(node.op, sa, sb);
 }
@@ -105,7 +122,7 @@ function unaryScalar(op, v) { if (isError(v)) return v; const n = toNumber(v); i
 function evalUnary(node, ctx) {
   const v = evaluate(node.operand, ctx);
   if (ctx.arrayMode && isArray(v)) return makeArray(v.data.map((row) => row.map((x) => unaryScalar(node.op, x))));
-  return unaryScalar(node.op, scalar(v));
+  return unaryScalar(node.op, scalar(intersect(node.operand, v, ctx)));
 }
 // Element accessor with 1-row/1-col broadcasting (shared by vectorized builtins).
 export const broadcastGet = (v, r, c) => isArray(v) ? v.data[v.rows === 1 ? 0 : r]?.[v.cols === 1 ? 0 : c] : v;
@@ -117,7 +134,22 @@ export function applyLambda(lam, argVals, ctx) {
 }
 function evalCall(node, ctx) {
   const def = ctx.registry.get(node.name);
-  if (!def) { if (ctx.callCustom) { const cr = ctx.callCustom(node.name, node.args.map((a) => evaluate(a, ctx))); if (cr !== undefined) return cr; } return err(ERR.NAME, 'Unknown function: ' + node.name); }
+  if (!def) {
+    if (ctx.callCustom) {
+      // Where each argument came from, when it is a plain reference: a script's
+      // custom function receives a Date for a date-formatted cell (as in Apps
+      // Script), and only the cell's format says a number is a date.
+      const from = node.args.map((a) => {
+        if (a.type !== 'ref' && a.type !== 'range') return null;
+        const sid = targetSheet(a, ctx); if (sid == null) return null;
+        if (a.type === 'ref') return { sid, r1: a.row, c1: a.col };
+        const dims = ctx.sheetDims(sid); const { c1, r1 } = concreteRange(a, dims.rows, dims.cols); return { sid, r1, c1 };
+      });
+      const cr = ctx.callCustom(node.name, node.args.map((a) => evaluate(a, ctx)), from);
+      if (cr !== undefined) return cr;
+    }
+    return err(ERR.NAME, 'Unknown function: ' + node.name);
+  }
   if (def.min != null && node.args.length < def.min) return err(ERR.NA, node.name + ' needs at least ' + def.min + ' argument(s)');
   if (def.max != null && node.args.length > def.max) return err(ERR.VALUE, node.name + ' takes at most ' + def.max + ' argument(s)');
   if (def.lazy) return def.fn(node.args, ctx, (n, c) => evaluate(n, c || ctx));

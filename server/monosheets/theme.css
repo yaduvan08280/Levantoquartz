@@ -230,7 +230,7 @@ body[data-theme="dark"] .badge.b-bad{background:#3a2622;color:#e58a72}
 .sb-tab.active{background:var(--gold);color:#1B1A17;font-weight:600}
 .sb-tab .ct{margin-left:auto;font-size:10.5px;opacity:.7}
 .sb-empty{font-size:12px;color:var(--ink-faint);padding:8px}
-@media(max-width:760px){.sidebar{display:none}}
+/* phones: sidebar becomes a drawer — see "Phones" block at the end */
 
 /* ===== P20 — multi-workbook sidebar ===== */
 /* Hide toggle: give the grid/toolbar/formula bar the full width. */
@@ -253,7 +253,7 @@ body[data-theme="dark"] .badge.b-bad{background:#3a2622;color:#e58a72}
   cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.12);transition:color .15s,background .15s}
 .sb-corner-toggle.is-visible{display:flex}
 .sb-corner-toggle:hover{color:var(--ink);background:var(--gold-wash)}
-@media(max-width:760px){.sb-corner-toggle{display:none!important}}
+
 .sb-workspace{padding:4px}
 .sb-wb{border-radius:9px;padding:2px 2px 4px;margin-bottom:2px}
 .sb-wb.active-wb{background:var(--gold-wash)}
@@ -373,11 +373,18 @@ body[data-theme="dark"] .mono-cell:hover{background:#2e2b27}
 .ms-fxinput{flex:1;min-width:0;border:none;background:transparent;font-size:13px;padding:4px 2px;outline:none;color:var(--ink)}
 /* Cell feature badge bar */
 .ms-cell-badges{display:flex;align-items:center;gap:4px;flex-shrink:0;padding:0 2px}
-.ms-badge-chip{display:inline-flex;align-items:center;gap:2px;background:var(--gold-wash);border:1px solid var(--gold);border-radius:999px;padding:2px 5px 2px 8px;font-size:11px;font-weight:600;color:var(--ink);white-space:nowrap;line-height:1.2}
 .ms-badge-count{display:inline-flex;align-items:center;justify-content:center;background:var(--gold);color:#fff;border-radius:999px;font-size:10px;font-weight:700;min-width:16px;height:14px;padding:0 3px;margin-left:2px}
-.ms-badge-x{display:flex;align-items:center;justify-content:center;background:none;border:none;cursor:pointer;color:var(--ink-faint);font-size:12px;line-height:1;padding:1px 1px 1px 3px;border-radius:999px;transition:color .1s,background .1s}
-.ms-badge-x:hover{color:var(--bad);background:var(--bad-wash)}
-body[data-theme="dark"] .ms-badge-chip{border-color:var(--gold-deep)}
+.ms-stat-chip,.ms-feat-btn{display:inline-flex;align-items:center;gap:4px;background:var(--gold-wash);border:1px solid var(--gold);border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600;color:var(--ink);white-space:nowrap;line-height:1.4;cursor:pointer}
+.ms-feat-btn{padding:1px 5px}
+.ms-stat-chip:hover,.ms-feat-btn:hover{background:var(--gold);color:#fff}
+.ms-fx-pop{min-width:170px;max-height:60vh}
+.ms-fx-pop [data-stat]{justify-content:space-between}
+.ms-feat-row{display:flex;align-items:center;gap:6px;padding:6px 6px 6px 12px;font-size:13px;color:var(--ink)}
+.ms-feat-name{flex:1}
+.ms-feat-more{display:flex;align-items:center;padding:3px 5px;border-radius:6px;color:var(--ink-soft);cursor:pointer}
+.ms-feat-more:hover,.ms-feat-more[aria-expanded="true"]{background:var(--gold-wash);color:var(--ink)}
+.ms-feat-where{max-height:180px;overflow-y:auto;margin:0 4px 4px 12px;border-left:2px solid var(--line)}
+.ms-feat-range{padding:4px 10px;font-size:12px}
 .ms-scroll{position:relative;height:calc(100vh - 408px);min-height:320px;overflow:auto;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface2);outline:none;overflow-anchor:none}
 .ms-table{width:auto;min-width:100%;border-collapse:separate;border-spacing:0;font-size:13px;table-layout:fixed}
 .ms-table th,.ms-table td{border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);height:30px}
@@ -411,7 +418,7 @@ body[data-theme="dark"] .ms-badge-chip{border-color:var(--gold-deep)}
 .ms-tbtn{min-width:32px;height:30px;padding:0 6px;border-radius:8px;border:1px solid transparent;color:var(--ink-soft);font-size:14px;display:inline-grid;place-items:center}
 .ms-tbtn:hover{background:var(--surface);border-color:var(--line);color:var(--ink)}
 .ms-tsep{width:1px;height:20px;background:var(--line);margin:0 4px}
-.ms-ctx{position:fixed;z-index:100;min-width:194px;background:var(--surface2);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-lift);padding:5px}
+.ms-ctx{position:fixed;z-index:100;min-width:194px;max-height:calc(100dvh - 12px);overflow-y:auto;background:var(--surface2);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-lift);padding:5px}
 .ms-ctx-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:7px 12px;border-radius:7px;font-size:13px;color:var(--ink)}
 .ms-ctx-item:hover{background:var(--gold-wash)}
 .ms-ctx-sep{height:1px;background:var(--line);margin:4px 6px}
@@ -475,6 +482,96 @@ body[data-theme="dark"] .ms-cell.ms-spill{background:rgba(94,127,166,.16)}
 .ms-ed-log pre{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--ink-soft);white-space:pre-wrap;margin:0}
 .ms-stoast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;z-index:130;opacity:0;transition:opacity var(--dur-fast);box-shadow:var(--shadow-lift);pointer-events:none;max-width:70vw}
 .ms-stoast.show{opacity:1}
+.ms-stoast[data-kind="bad"]{background:var(--bad)}
+
+/* ===== Mono Scripts: Script Studio (docked side panel, never dims the sheet) ===== */
+body.studio-open #main{margin-right:min(560px,52vw)}
+.ms-studio{position:fixed;top:56px;right:0;bottom:0;width:min(560px,52vw);z-index:60;display:flex;flex-direction:column;background:var(--surface2);border-left:1px solid var(--line);box-shadow:-10px 0 30px -24px rgba(27,26,23,.5);font-size:12.5px}
+.ss-head,.ss-tools{display:flex;align-items:center;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line)}
+.ss-head{background:var(--surface)}
+.ss-title{font-weight:700;font-size:13px;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ss-sub{color:var(--ink-faint)}
+.ss-sp{flex:1}
+.ss-btn{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border:1px solid var(--line);border-radius:7px;background:var(--surface2);font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap}
+.ss-btn:hover{border-color:var(--gold)}
+.ss-btn:disabled{opacity:.45;cursor:not-allowed}
+.ss-btn.pri{background:var(--ink);border-color:var(--ink);color:#fff}
+.ss-btn.gold{background:var(--gold);border-color:var(--gold-deep);color:#1B1A17}
+.ss-btn.ok{background:var(--ok);border-color:var(--ok);color:#fff}
+.ss-btn.ghost{border-color:transparent;background:transparent}
+.ss-fn{height:26px;border:1px solid var(--line);border-radius:7px;background:var(--surface2);font-family:'JetBrains Mono',monospace;font-size:12px;max-width:200px;color:var(--ink)}
+.ss-saved{color:var(--ink-faint);cursor:pointer;font-size:11.5px}
+.ss-chip{display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:9px;font-size:10.5px;font-weight:700;background:var(--line-soft);color:var(--ink-soft)}
+.ss-chip.ok{background:var(--ok-wash);color:var(--ok)} .ss-chip.bad{background:var(--bad-wash);color:var(--bad)} .ss-chip.gold{background:var(--gold-wash);color:var(--gold-deep)}
+.ss-banner{display:flex;align-items:center;gap:8px;padding:7px 10px;font-size:12px;border-bottom:1px solid var(--line);background:var(--gold-wash)}
+.ss-banner.bad{background:var(--bad-wash)}
+.ss-main{flex:1;display:flex;min-height:0}
+.ss-rail{width:40px;flex:0 0 40px;display:flex;flex-direction:column;align-items:center;gap:4px;padding-top:8px;border-right:1px solid var(--line);background:var(--surface)}
+.ss-rail button{width:30px;height:30px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--ink-soft)}
+.ss-rail button.on,.ss-rail button:hover{background:var(--gold-wash);color:var(--ink)}
+.ss-pane{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+.ss-tabs{display:flex;gap:1px;border-bottom:1px solid var(--line);background:var(--surface);overflow-x:auto;flex:0 0 auto}
+.ss-tab{padding:6px 11px;font-size:12px;color:var(--ink-soft);cursor:pointer;white-space:nowrap;border:none;background:none}
+.ss-tab.on{background:var(--surface2);color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--gold)}
+.ss-dot{display:inline-block;width:6px;height:6px;border-radius:3px;background:var(--bad);vertical-align:middle}
+.ss-editor{position:relative;flex:1;min-height:180px;overflow:hidden;background:var(--surface2)}
+.ss-gutter{position:absolute;left:0;top:0;bottom:0;width:38px;padding:8px 0;overflow:hidden;text-align:right;font:12px/18px 'JetBrains Mono',monospace;color:#C3BDAE;background:var(--surface);border-right:1px solid var(--line-soft);user-select:none}
+.ss-gutter div{padding-right:6px} .ss-gutter div.err{color:var(--bad);font-weight:700}
+.ss-hl,.ss-src{position:absolute;left:38px;top:0;right:0;bottom:0;margin:0;padding:8px 10px;font:12px/18px 'JetBrains Mono',monospace;white-space:pre;overflow:auto;tab-size:2;font-variant-ligatures:none}
+.ss-hl{color:var(--ink);pointer-events:none}
+.ss-src{background:transparent;color:transparent;caret-color:var(--ink);border:none;outline:none;resize:none}
+.ss-src::selection{background:rgba(212,167,106,.35)}
+.ss-hl .k{color:#8A4FB2} .ss-hl .s{color:#2F7D4E} .ss-hl .c{color:var(--ink-faint);font-style:italic} .ss-hl .n{color:#B5652A} .ss-hl .f{color:#2F5F9E} .ss-hl .a{color:var(--gold-deep);font-weight:600}
+.ss-ac{position:absolute;z-index:5;min-width:180px;max-height:220px;overflow:auto;background:var(--surface2);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow-lift);font:12px 'JetBrains Mono',monospace}
+.ss-ac div{padding:4px 10px;cursor:pointer} .ss-ac div.on{background:var(--gold-wash)}
+.ss-console{flex:0 0 34%;display:flex;flex-direction:column;border-top:1px solid var(--line);min-height:0;background:var(--surface)}
+.ss-ctabs{display:flex;align-items:center;gap:2px;padding:0 6px;border-bottom:1px solid var(--line);flex:0 0 auto}
+.ss-ctabs span{padding:6px 9px;cursor:pointer;color:var(--ink-soft);font-size:12px}
+.ss-ctabs span.on{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--gold)}
+.ss-clog{flex:1;overflow:auto;padding:6px 10px;font:11.5px/1.6 'JetBrains Mono',monospace;color:var(--ink-soft)}
+.ss-line.error{color:var(--bad)} .ss-line.warn,.ss-line.warning{color:var(--warn)} .ss-line.ok{color:var(--ok);font-weight:600}
+.ss-clog a,.ss-t a{color:var(--gold-deep);cursor:pointer;text-decoration:underline}
+.ss-muted{color:var(--ink-faint)}
+.ss-note{padding:8px 2px;font-size:11.5px}
+.ss-phead{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.ss-scroll{flex:1;overflow:auto;padding:0 10px 10px;min-height:0}
+.ss-split{flex:1;display:flex;flex-direction:column;min-height:0}
+.ss-split>.ss-scroll{flex:0 1 45%}
+.ss-detail{flex:1;overflow:auto;border-top:1px solid var(--line);padding:8px 10px;display:flex;flex-direction:column;gap:6px;min-height:0}
+.ss-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ss-t{width:100%;border-collapse:collapse;font-size:12px}
+.ss-t th{text-align:left;color:var(--ink-faint);font-weight:600;padding:5px 6px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--surface2)}
+.ss-t td{padding:5px 6px;border-bottom:1px solid var(--line-soft);vertical-align:top;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.ss-t tr[data-exec],.ss-t tr[data-ver],.ss-t tr[data-cell]{cursor:pointer}
+.ss-t tr.on td{background:var(--gold-wash)}
+.ss-diff{font:11.5px/1.55 'JetBrains Mono',monospace;margin:0;white-space:pre-wrap;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px}
+.ss-diff .add{background:var(--ok-wash);display:block} .ss-diff .del{background:var(--bad-wash);display:block}
+.ss-dfile{font-weight:700;margin-top:6px}
+.ss-form{display:flex;flex-direction:column;gap:10px;padding-top:10px}
+.ss-form label{display:flex;flex-direction:column;gap:4px;font-weight:600;font-size:12px}
+.ss-form input,.ss-form textarea{border:1px solid var(--line);border-radius:7px;padding:6px 8px;background:var(--surface2);font-weight:400;font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--ink)}
+.ss-form label.ss-check,.ss-check{flex-direction:row;align-items:center;gap:6px;font-weight:500}
+.ms-cell.ss-pv{outline:1.5px dashed var(--gold-deep);outline-offset:-2px;background:#FFF8E6}
+body[data-theme="dark"] .ms-cell.ss-pv{background:#3a3320}
+.ms-recbar{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:120;display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--surface2);border:1px solid var(--gold);border-radius:12px;box-shadow:var(--shadow-lift);font-size:12.5px}
+.ms-menu-script .ms-menu-btn{color:var(--gold-deep);font-weight:600}
+/* Script-built dialogs and sidebars (HtmlService) */
+.ms-shtml{position:fixed;z-index:140}
+.ms-shtml-modal,.ms-shtml-modeless{inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.ms-shtml-back{position:absolute;inset:0;background:rgba(27,26,23,.28);pointer-events:auto}
+.ms-shtml-box{position:relative;display:flex;flex-direction:column;background:var(--surface2);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-lift);overflow:hidden;pointer-events:auto;max-width:calc(100vw - 32px)}
+.ms-shtml-sidebar{top:56px;right:0;bottom:0}
+.ms-shtml-sidebar .ms-shtml-box{height:100%;border-radius:0;border-width:0 0 0 1px}
+.ms-shtml-head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--surface);font-size:13px}
+.ms-shtml-by{color:var(--ink-faint);font-size:11.5px;flex:1}
+.ms-shtml-x{width:26px;height:26px;border-radius:7px;display:flex;align-items:center;justify-content:center}
+.ms-shtml-x:hover{background:var(--line-soft)}
+.ms-shtml iframe{flex:1;border:none;width:100%;background:#fff}
+.ms-shtml-grip{position:absolute;left:-3px;top:0;bottom:0;width:6px;cursor:ew-resize}
+@media (max-width:760px){
+  body.studio-open #main{margin-right:0}
+  .ms-studio{width:100vw;top:0;z-index:150}
+}
 
 /* ===== Mono Sheets — Settings (Phase 6) ===== */
 .ms-settings{width:min(560px,94vw);max-height:90vh;overflow:auto}
@@ -490,6 +587,8 @@ body[data-theme="dark"] .ms-cell.ms-spill{background:rgba(94,127,166,.16)}
 .ms-filt.on{color:var(--gold-deep);border-color:var(--gold);background:var(--gold-wash)}
 .ms-filtpop{position:fixed;z-index:120;width:212px;background:var(--surface2);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-lift);padding:8px}
 .ms-filt-row{display:flex;gap:6px;margin-bottom:6px}
+.ms-filt-search{width:100%;box-sizing:border-box;margin-bottom:6px;font-size:12.5px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);outline:none}
+.ms-filt-search:focus{border-color:var(--gold)}
 .ms-filt-list{max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px;margin-bottom:6px}
 .ms-filt-list label{display:flex;align-items:center;gap:6px;font-size:12.5px;padding:3px 4px;color:var(--ink)}
 .ms-filt-list label:hover{background:var(--gold-wash);border-radius:5px}
@@ -1154,3 +1253,187 @@ body.ms-painting,body.ms-painting .ms-cell{cursor:copy !important}
 .ms-cell.ms-frzc.ms-frzr{z-index:5}
 /* C1: height-preserving filler rows for the virtualized grid window */
 .ms-table tr.ms-vfill td{padding:0;border:0;background:var(--surface2)}
+
+/* ===== Phones (≤760px) =====
+   The sidebar (sheets, workbooks, dashboard tabs) becomes a slide-out drawer
+   opened by the ☰ button (shell.js setDrawer); the topbar collapses to icons;
+   ⋯ menus are always visible because touch has no hover. */
+.m-only,.ms-mtools{display:none}
+.sb-backdrop{display:none}
+@media (max-width:760px){
+  .m-only{display:inline-grid}
+  .sidebar,.sidebar.ms-hidden{display:block;position:fixed;top:0;left:0;bottom:0;height:100dvh;
+    width:min(86vw,320px);z-index:95;transform:translateX(-102%);transition:transform .22s ease;
+    box-shadow:var(--shadow-lift);padding-top:18px;overscroll-behavior:contain}
+  body.sb-open .sidebar{transform:none}
+  body.sb-open .sb-backdrop{display:block;position:fixed;inset:0;z-index:94;background:rgba(20,18,14,.4)}
+  .sb-reopen-tab,.sb-corner-toggle,#msSideBtn{display:none!important}
+
+  .topbar{gap:6px;padding:8px 10px}
+  .brand-name,.ws-name,#syncLabel,.ws-switcher button span,#msShare span{display:none}
+  .brand .logo{width:28px;height:28px}
+  .ws-switcher button{padding:7px 11px}
+  /* mode buttons (dashboard has 7) scroll sideways so settings + account stay on screen */
+  .topbar .spacer{display:none}
+  #modeActions{gap:4px;flex:1 1 0;min-width:0;overflow-x:auto;scrollbar-width:none;padding:1px}
+  #modeActions > *{flex:0 0 auto}
+  #modeActions .btn{padding:6px 9px}
+  .topbar .ibtn,.avatar{width:34px;height:34px}
+
+  /* bigger touch targets in the drawer, ⋯ menus always shown */
+  .sb-row,.sb-tab,.sb-item,.sb-wb-head{min-height:40px;font-size:14px}
+  .sb-row-menu,.sb-wb-more{opacity:1}
+  .sb-row-pop button,.ms-ctx-item{padding:11px 12px;font-size:14px}
+
+  /* menus / bars scroll sideways instead of spilling off-screen */
+  .ms-menubar-row,.ms-menubar{flex-wrap:wrap}   /* wrap, not scroll: overflow would clip the dropdowns */
+  .ms-menu-pop{max-width:calc(100vw - 16px);max-height:70dvh;overflow-y:auto}
+  .chat{top:0;width:100vw;z-index:96}
+  .panel{width:100vw;max-width:100vw}
+  .modal{width:94vw;padding:16px}
+  .fab{right:14px;bottom:14px}
+  input,select,textarea{font-size:16px}   /* stops iOS zooming into every field */
+
+  /* Sheets: the grid gets the screen. Menus, toolbar and view tabs fold away
+     behind the ⌄ button in the formula bar; scrolling the grid down also
+     tucks the topbar away (grid.js phoneFocusOnScroll). */
+  body[data-mode="sheet"] .app{height:100dvh}
+  body[data-mode="sheet"] .main{padding:4px 4px 2px}
+  body.m-focus[data-mode="sheet"] .topbar{display:none}
+  .ms{gap:4px}
+  .ms:not(.ms-tools-open) .ms-menubar-row,
+  .ms:not(.ms-tools-open) .cmdbar,
+  .ms:not(.ms-tools-open) .ms-viewtabs{display:none}
+  .ms-mtools{display:grid;place-items:center;width:32px;height:30px;flex:0 0 auto;border-radius:8px;
+    background:var(--gold-wash);color:var(--ink);transition:transform .15s}
+  .ms-tools-open .ms-mtools{background:var(--ink);color:#fff}
+  .ms-tools-open .ms-mtools svg{transform:rotate(180deg)}
+  .ms-formulabar{padding:3px 4px;gap:6px;border-radius:10px}
+  .ms-fx{display:none}
+  .ms-ref{min-width:44px;padding:4px}
+  .ms-scroll{min-height:0}
+  .cmdbar{margin:0}
+
+  /* ---- dialogs & pickers: stack, fit the screen ---- */
+  /* Border: a bottom sheet, one column */
+  .ms-bdx{left:0!important;right:0;top:auto!important;bottom:0;width:100vw;max-width:100vw;
+    max-height:86dvh;border-radius:18px 18px 0 0;padding:14px}
+  .ms-bdx-body{flex-direction:column;gap:14px}
+  .ms-bdx-left{width:auto}
+  .ms-bdx-vd{display:none}
+  .ms-bdx-presets{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .ms-bdx-pos{grid-template-columns:repeat(4,1fr)}
+  .ms-bdx-row{flex-wrap:wrap;gap:12px}
+  .ms-bdx-narrow{flex:1 1 100%}
+  /* anchored pickers: pin to the screen edges instead of the (scrolled-away) button */
+  .ms-font-panel{left:8px!important;right:8px;width:auto}
+  .ms-findbar.open{width:auto;left:4px;right:4px}
+  /* function browser: categories become a scrolling strip above the list */
+  .ms-fn-browser{flex-direction:column;height:62dvh}
+  .ms-fn-cats{width:auto;display:flex;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);flex:0 0 auto}
+  .ms-fn-cat{width:auto;white-space:nowrap}
+  .ms-fn-detail{flex:0 0 auto;max-height:35%;border-top:1px solid var(--line)}
+  /* scripts editor + any dialog header row: wrap instead of overflowing */
+  .ms-ed{width:100vw;max-height:100dvh}
+  .ms-ed-head{flex-wrap:wrap}
+  .ms-kbd-row{flex-wrap:wrap;gap:4px}
+  .ms-kbd-row kbd{flex:0 0 auto}
+}
+@media (hover:none){.sb-row-menu,.sb-wb-more{opacity:1}}
+/* Mono Scripts forms (Studio dialogs) */
+.btn-danger{background:transparent;border:1px solid var(--bad,#c0392b);color:var(--bad,#c0392b)}
+.btn-danger:hover{background:var(--bad,#c0392b);color:#fff}
+.ms-form .modal-actions{flex-wrap:wrap}
+.ms-form-info{margin:0;max-height:180px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;color:var(--ink-soft)}
+/* Studio full view: covers the app below the top bar */
+.ms-studio.full{width:100vw;left:0;z-index:120}
+body.studio-full.studio-open #main{margin-right:0}
+/* Charts placed on a sheet (Insert -> Chart) */
+.ms-chart{position:absolute;z-index:8;background:var(--surface2,#fff);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 14px -8px rgba(27,26,23,.35);cursor:move;display:flex;flex-direction:column;touch-action:none}
+.ms-chart:hover,.ms-chart.dragging{border-color:var(--accent,#c9a227);box-shadow:0 6px 18px -8px rgba(27,26,23,.45)}
+.ms-chart.dragging{opacity:.9}
+.ms-chart-bar{position:absolute;top:4px;right:4px;display:flex;gap:2px;opacity:0;transition:opacity .12s;z-index:1}
+.ms-chart:hover .ms-chart-bar{opacity:1}
+.ms-chart-btn{border:1px solid var(--line);background:var(--surface2,#fff);border-radius:6px;width:24px;height:24px;display:grid;place-items:center;cursor:pointer;color:var(--ink-soft)}
+.ms-chart-btn:hover{color:var(--ink)}
+.ms-chart-body{position:relative;flex:1;min-height:0;padding:8px}
+.ms-chart-body canvas{width:100%!important;height:100%!important}
+.ms-chart-empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--ink-soft);font-size:12px}
+/* Table chart: the data as a table inside the chart frame */
+.ms-chart-table{height:100%;overflow:auto;font-size:12.5px;color:var(--ink)}
+.ms-chart-table-title{font-weight:600;padding:2px 4px 8px}
+.ms-chart-table table{width:100%;border-collapse:collapse}
+.ms-chart-table th{position:sticky;top:0;background:var(--surface2);text-align:left;font-weight:600;padding:5px 8px;border-bottom:1px solid var(--line)}
+.ms-chart-table td{padding:4px 8px;border-bottom:1px solid var(--line)}
+.ms-chart-table td.num{text-align:right;font-variant-numeric:tabular-nums}
+.ms-chart-table td.n{color:var(--ink-faint);width:1%;text-align:right}
+.ms-chart-table.striped tbody tr:nth-child(even){background:var(--bg)}
+.ms-chart-table-more{padding:6px 8px;color:var(--ink-faint);font-size:11.5px}
+.ms-chart-grip{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,var(--line) 50%);border-bottom-right-radius:8px}
+.ms-image .ms-chart-body{padding:0;overflow:hidden;border-radius:7px}
+.ms-image img{width:100%;height:100%;object-fit:fill;display:block;user-select:none;pointer-events:none}
+.ms-image{background:transparent;box-shadow:none;border-color:transparent}
+.ms-image:hover{border-color:var(--accent,#c9a227)}
+.ms-image.has-script{cursor:pointer}
+/* Data -> Pivot table editor */
+.modal.ms-pv{width:min(520px,94vw)}
+.ms-pv-list{display:flex;flex-direction:column;gap:6px}
+.ms-pv-row{display:flex;gap:6px;align-items:center}
+.ms-pv-row select{flex:1;min-width:0}
+.ms-pv-row .pv-del{padding:4px 10px}
+.ms-pv-add{align-self:flex-start;padding:4px 10px;font-size:12px}
+/* While the script editor is open (side panel, full view or phone), its
+   dialogs, script dialogs and toasts must sit above it, not behind it. */
+body.studio-open .modal-backdrop{z-index:170}
+body.studio-open .ms-shtml{z-index:165}
+body.studio-open .ms-stoast{z-index:175}
+/* Slicers (Data -> Add a slicer) */
+.ms-slicer .ms-chart-body{display:flex;flex-direction:column;gap:4px;padding:8px 10px}
+.ms-slicer-title{font-size:11px;font-weight:600;color:var(--ink-soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:52px}
+.ms-slicer-pick{text-align:left;border:1px solid var(--line);background:var(--bg);border-radius:7px;padding:5px 8px;font-size:12.5px;color:var(--ink);cursor:pointer}
+.ms-slicer-pick:hover{border-color:var(--accent,#c9a227)}
+/* Format -> Theme */
+.ms-th-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.ms-th-sw{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-soft);border:1px solid var(--line);border-radius:9px;padding:6px 8px;background:var(--bg);cursor:pointer}
+.ms-th-sw input{width:26px;height:22px;border:0;padding:0;background:none;cursor:pointer}
+/* =IMAGE(...) inside a cell (modes 1 fit, 2 stretch, 3 original, 4 custom) */
+.ms-cellimg{display:block;margin:0 auto;pointer-events:none}
+.ms-cellimg.m1{max-width:100%;max-height:100%;object-fit:contain;height:100%;width:100%}
+.ms-cellimg.m2{width:100%;height:100%;object-fit:fill}
+.ms-cellimg.m3{max-width:none}
+/* Script Studio: deployments */
+.ss-dep-url{display:flex;gap:4px;align-items:center}
+.ss-dep-url input{flex:1;min-width:140px;font:11.5px ui-monospace,Consolas,monospace;border:1px solid var(--line);border-radius:6px;padding:4px 6px;background:var(--bg);color:var(--ink)}
+/* Script AI: a button in the lower right of the code, a box under it */
+.ss-ai-fab{position:absolute;right:16px;bottom:14px;z-index:3;width:38px;height:38px;border-radius:50%;border:1px solid var(--gold-deep);background:var(--gold);color:#1B1A17;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.14)}
+.ss-ai-fab:hover{filter:brightness(1.05)}
+.ss-ai-fab:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.ss-aibox{border-top:1px solid var(--line);background:var(--surface2);padding:8px 10px}
+.ss-aibox-row{display:flex;gap:8px;align-items:flex-start;color:var(--gold-deep)}
+.ss-aibox-row>svg{margin-top:7px;flex:none}
+.ss-aibox textarea{flex:1;resize:vertical;min-height:40px;max-height:160px;border:1px solid var(--line);border-radius:8px;padding:7px 9px;font:13px var(--font-sans,system-ui);background:var(--bg);color:var(--ink)}
+.ss-aibox textarea:focus{outline:none;border-color:var(--gold)}
+.ss-aibox-status{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0 0 22px;font-size:12px}
+.ss-ai-done{color:var(--ink)}
+.ss-ai-note{flex-basis:100%;color:var(--ink-soft);line-height:1.45}
+.ss-btn.pri.stop{background:#b3261e;border-color:#b3261e}
+.ss-btn.on{border-color:var(--gold);background:var(--line-soft)}
+.ss-input{border:1px solid var(--line);border-radius:6px;padding:4px 6px;background:var(--bg);color:var(--ink);font:12px ui-monospace,Consolas,monospace}
+/* Script debugger */
+.ss-gutter.can-bp{pointer-events:auto;cursor:pointer}
+.ss-gutter div.bp{position:relative;color:#fff;background:linear-gradient(90deg,transparent 0 4px,#c0392b 4px);border-radius:0 9px 9px 0}
+.ss-gutter div.cur{background:#f3d36b;color:#1b1a17;font-weight:700}
+.ss-gutter div.bp.cur{background:linear-gradient(90deg,transparent 0 4px,#c0392b 4px 10px,#f3d36b 10px)}
+.ss-dbg-bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.ss-dbg-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+.ss-dbg-grid .ss-t td{padding:2px 6px;font-size:11.5px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:900px){.ss-dbg-grid{grid-template-columns:1fr}}
+/* Script Studio: GitHub */
+.ss-ghform{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+.ss-ghform label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-soft)}
+.ss-ghform button{grid-column:1/-1;justify-self:start}
+.ss-ghrow{gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.ss-ghrow select{border:1px solid var(--line);border-radius:6px;padding:3px 6px;background:var(--bg);color:var(--ink)}
+/* formula autocomplete: custom functions from the workbook's scripts */
+.ms-ac-tag{font:600 9.5px/1 system-ui;letter-spacing:.02em;text-transform:uppercase;padding:2px 5px;border-radius:4px;background:#efe6cc;color:#7a5c12;margin-left:4px;vertical-align:1px}
+.ms-ac-desc{display:block;font-size:11px;color:var(--ink-soft);margin-top:2px;white-space:normal}

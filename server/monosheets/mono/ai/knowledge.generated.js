@@ -3152,22 +3152,32 @@ export default [
   "id": "fn:IMAGE",
   "type": "Formula Function",
   "title": "IMAGE",
-  "description": "Not available offline — IMAGE depends on external Google services.",
+  "description": "Shows the image at url inside the cell. mode: 1 fit (default), 2 stretch, 3 original size, 4 custom height and width in pixels.",
   "tags": [
-   "general"
+   "web"
   ],
   "resource": "functions/IMAGE.md",
   "tokens": [
    "image",
-   "general",
-   "not",
-   "available",
-   "offline",
-   "depends",
-   "on",
-   "external",
-   "google",
-   "services"
+   "web",
+   "shows",
+   "the",
+   "at",
+   "url",
+   "inside",
+   "cell",
+   "mode",
+   "fit",
+   "default",
+   "stretch",
+   "original",
+   "size",
+   "custom",
+   "height",
+   "and",
+   "width",
+   "in",
+   "pixels"
   ]
  },
  {
@@ -5358,6 +5368,54 @@ export default [
    "pi",
    "math",
    "function"
+  ]
+ },
+ {
+  "id": "fn:PIVOT_TABLE",
+  "type": "Formula Function",
+  "title": "PIVOT_TABLE",
+  "description": "Builds a pivot table from source (header row first) and spills it. rows and columns name source columns by number (\"1,3\"; \"-1\" sorts descending), values pair a summary with a column (\"SUM:4, COUNTA:1\"), filters keep listed values (\"2=North|South\"). Data -> Pivot table writes this formula.",
+  "tags": [
+   "general"
+  ],
+  "resource": "functions/PIVOT_TABLE.md",
+  "tokens": [
+   "pivot_table",
+   "general",
+   "builds",
+   "pivot",
+   "table",
+   "from",
+   "source",
+   "header",
+   "row",
+   "first",
+   "and",
+   "spills",
+   "it",
+   "rows",
+   "columns",
+   "name",
+   "by",
+   "number",
+   "sorts",
+   "descending",
+   "values",
+   "pair",
+   "summary",
+   "with",
+   "column",
+   "sum",
+   "counta",
+   "filters",
+   "keep",
+   "listed",
+   "north",
+   "south",
+   "data",
+   "writes",
+   "this",
+   "formula"
   ]
  },
  {

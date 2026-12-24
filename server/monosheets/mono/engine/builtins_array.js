@@ -5,7 +5,7 @@
 // ============================================================
 import { registry } from './registry.js';
 import { ERR, err, isError } from './errors.js';
-import { isArray, makeArray, scalar, toNumber, toBool, compare, flatten, flatOf } from './values.js';
+import { isArray, makeArray, scalar, toNumber, toBool, compare, flatten, flatOf, XL_KEY, XL_SIMPLE, xlIndex } from './values.js';
 import { applyLambda } from './interpreter.js';
 import { query } from './query.js';
 
@@ -61,27 +61,12 @@ reg({ name: 'CHOOSECOLS', min: 2, fn: (a) => { const m = mat(a[0]); const idx = 
    the scan. null is the other trap - compare() coerces it to the other side's
    zero value, so a blank cell equals 0, "" AND false, and blanks are
    registered under all three. First match wins, exactly as the scan did. */
-const XL_KEY = (v) => typeof v === 'number' ? 'n:' + v : typeof v === 'boolean' ? 'b:' + v : 's:' + String(v).toLowerCase();
-// Values compare() handles by identity rather than by its rank-1 catch-all.
-const XL_SIMPLE = (v) => v == null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && !Number.isNaN(v));
-const XL_INDEX = new WeakMap();
-function xlIndex(arrObj, L) {
-  let ix = XL_INDEX.get(arrObj);
-  if (ix !== undefined) return ix;                       // null cached too: do not rescan
-  ix = new Map();
-  for (let i = 0; i < L.length; i++) {
-    const v = L[i];
-    if (!XL_SIMPLE(v)) { ix = null; break; }              // errors / NaN / objects: keep the scan
-    if (v == null) { for (const k of ['n:0', 'b:false', 's:']) if (!ix.has(k)) ix.set(k, i); }
-    else { const k = XL_KEY(v); if (!ix.has(k)) ix.set(k, i); }
-  }
-  XL_INDEX.set(arrObj, ix);
-  return ix;
-}
 reg({ name: 'XLOOKUP', min: 3, max: 6, fn: (a) => {
   const key = scalar(a[0]); const lk = mat(a[1]); const rt = mat(a[2]); const ifnf = a.length > 3 ? a[3] : null;
   const col = lk.length >= 1 && lk[0].length === 1;
-  const L = col ? lk.map((r) => r[0]) : lk[0];
+  // flatOf is cached per array: copying the column out on every call was
+  // 5,000 cells x 3,600 lookups in one MAP - most of the formula's time.
+  const L = col ? (isArray(a[1]) ? flatOf(a[1]) : lk.map((r) => r[0])) : lk[0];
   let hit = -1;
   // A null key matches blanks, 0, "" and false all at once - rare, and the
   // scan already picks the earliest of those. Not worth indexing.

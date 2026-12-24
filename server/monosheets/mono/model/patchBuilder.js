@@ -95,11 +95,11 @@ export function buildWorkbookPatch(wb, taken, prevMeta, prevIds, limit = PATCH_C
 
   if (!Object.keys(sheets).length) {
     // nothing about the sheets moved; a name or selection change may still need saving
-    return { patch: { sheets: {}, name: wb.name, activeSheetId: wb.activeSheetId, namedRanges: wb.namedRanges }, cells: 0, replacedSheets: 0 };
+    return { patch: { sheets: {}, name: wb.name, activeSheetId: wb.activeSheetId, namedRanges: wb.namedRanges, devMeta: wb.devMeta || [], theme: wb.theme || null }, cells: 0, replacedSheets: 0 };
   }
 
   return {
-    patch: { sheets, name: wb.name, activeSheetId: wb.activeSheetId, namedRanges: wb.namedRanges },
+    patch: { sheets, name: wb.name, activeSheetId: wb.activeSheetId, namedRanges: wb.namedRanges, devMeta: wb.devMeta || [], theme: wb.theme || null },
     cells,
     replacedSheets,
   };

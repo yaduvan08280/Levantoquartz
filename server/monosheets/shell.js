@@ -68,9 +68,25 @@ function openGlobalGear(anchor) {
   setTimeout(() => document.addEventListener('mousedown', function h(ev) { if (!el.contains(ev.target) && ev.target !== anchor) { el.remove(); document.removeEventListener('mousedown', h); } }), 0);
 }
 
+/* ---------- phones: the sidebar is a slide-out drawer (CSS @media ≤760px) ---------- */
+function setDrawer(open) { document.body.classList.toggle('sb-open', !!open); }
+function wireDrawer() {
+  const back = document.createElement('div'); back.className = 'sb-backdrop';
+  back.addEventListener('click', () => setDrawer(false));
+  document.body.appendChild(back);
+  // Picking a sheet / tab / workbook closes the drawer so the grid shows; chevrons,
+  // ⋯ menus, chips and rename inputs keep it open.
+  document.getElementById('sidebar')?.addEventListener('click', (e) => {
+    if (e.target.closest('button, input, .sb-chip, .sb-row-menu, .sb-wb-more, [data-chev]')) return;
+    if (e.target.closest('.sb-row, .sb-tab, .sb-item, [data-wbhead], [data-openwb]')) setTimeout(() => setDrawer(false), 0);
+  });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') setDrawer(false); });
+}
+
 function renderTopbar() {
   const top = document.getElementById('topbar'); if (!top) return;
   top.innerHTML = `
+    <button class="ibtn m-only" id="navMenu" title="Sheets &amp; workbooks" aria-label="Open sheets and workbooks">${icon('menu', { size: 18 })}</button>
     <div class="brand"><div class="logo">M</div><div class="brand-name">MONO AI</div></div>
     <div class="ws-switcher" id="modeToggle" title="Switch mode (Ctrl/Cmd+Shift+M)">
       <button class="seg" data-mode="dashboard">${icon('layout-dashboard', { size: 13 })}<span>Dashboard</span></button>
@@ -85,6 +101,7 @@ function renderTopbar() {
     <div class="avatar" id="navAvatar" title="Account — ${(Auth.user && Auth.user.username) || ''}" role="button" tabindex="0">${icon('user', { size: 15 })}</div>`;
   top.querySelectorAll('#modeToggle .seg').forEach((b) => b.addEventListener('click', () => enter(b.dataset.mode)));
   top.querySelector('#navSearch').addEventListener('click', () => togglePalette());
+  top.querySelector('#navMenu').addEventListener('click', () => setDrawer(!document.body.classList.contains('sb-open')));
   top.querySelector('#navGear').addEventListener('click', (e) => openGlobalGear(e.currentTarget));
   top.querySelector('#navAvatar').addEventListener('click', (e) => openAccountMenu(e.currentTarget));
   wireWsName(top);
@@ -92,7 +109,7 @@ function renderTopbar() {
 
 async function enter(next) {
   if (next === mode && document.body.dataset.mode) return;
-  mode = next; localStorage.setItem(KEY, mode); paintToggle();
+  mode = next; localStorage.setItem(KEY, mode); paintToggle(); setDrawer(false); document.body.classList.remove('m-focus');
   if (mode === 'sheet') { Dashboard.hide(); await MonoSheets.mount(); }
   else { MonoSheets.unmount(); await Dashboard.boot(); }
 }
@@ -108,7 +125,7 @@ function registerShellCommands() {
 async function init() {
   applyTheme();
   await initAuth();                       // pre-app gate (UI plan §2.1) — SPA mounts only when signed in
-  renderTopbar(); paintToggle(); registerShellCommands();
+  renderTopbar(); paintToggle(); registerShellCommands(); wireDrawer();
   window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'M' || e.key === 'm')) { e.preventDefault(); enter(mode === 'dashboard' ? 'sheet' : 'dashboard'); } });
   window.addEventListener('mono:useInDashboard', async () => { await enter('dashboard'); try { if (window.App && window.App.refresh) window.App.refresh(); } catch {} });
   // U4: cross-mode collaboration — Sheets' "Feeds Dashboard" badge and

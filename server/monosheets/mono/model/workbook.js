@@ -12,7 +12,7 @@ export function addrToA1(r, c) { return colToLetters(c) + (r + 1); }
 export function isNumericRaw(raw) { if (raw == null || raw === '') return false; const s = String(raw).replace(/[,%\s₹$€£]/g, ''); return s !== '' && !Number.isNaN(Number(s)); }
 export function displayValue(raw) { return raw == null ? '' : String(raw); }
 
-import { activeJournal, warnUnjournalled } from './undoJournal.js';
+import { journalFor, warnUnjournalled } from './undoJournal.js';
 import { trackCell } from './changeTracker.js';
 import { normalizeRules } from '../features/conditionalFormat.js';
 import { CellStore } from './columnStore.js';
@@ -49,8 +49,36 @@ export function styleSignature(st) {
 }
 
 /* ---------- Sheet ---------- */
+/** Groups: { depth: { [index]: n }, collapsed: ["depth:start", ...] }. */
+export function normalizeGroups(g) {
+  const depth = {}; if (g && g.depth) for (const k in g.depth) { const n = Math.min(8, Math.max(0, Math.floor(Number(g.depth[k]) || 0))); if (n) depth[k] = n; }
+  const out = { depth, collapsed: g && Array.isArray(g.collapsed) ? [...new Set(g.collapsed.map(String))] : [] };
+  if (g && g.control === 'BEFORE') out.control = 'BEFORE';   // where the +/- toggle sits (default after)
+  return out;
+}
+/** The groups at each depth: [{ depth, start, end, collapsed }], outermost first. */
+export function groupsOf(g) {
+  const out = []; if (!g || !g.depth) return out;
+  const idx = Object.keys(g.depth).map(Number).sort((a, b) => a - b); if (!idx.length) return out;
+  const maxD = Math.max(...idx.map((i) => g.depth[i]));
+  const col = new Set(g.collapsed || []);
+  for (let d = 1; d <= maxD; d++) {
+    let start = null, prev = null;
+    const close = () => { if (start != null) out.push({ depth: d, start, end: prev, collapsed: col.has(d + ':' + start) }); };
+    for (const i of idx) { if (g.depth[i] < d) continue; if (start == null || i !== prev + 1) { close(); start = i; } prev = i; }
+    close();
+  }
+  return out;
+}
+/** Indexes hidden because a group containing them is collapsed. */
+export function collapsedIndexes(g) {
+  const out = new Set();
+  for (const gr of groupsOf(g)) if (gr.collapsed) for (let i = gr.start; i <= gr.end; i++) out.add(i);
+  return out;
+}
+
 export class MonoSheet {
-  constructor({ id, name, rows = 50, cols = 26, cells, styles, conditionalFormats, frozen, merges, validations, filter, hiddenRows, hiddenCols, protectedRanges, showFormulas, gridlines, zoom, colWidths, rowHeights, views, colTypes, rowIdMap, hidden, colMeta, tabColor } = {}) {
+  constructor({ id, name, rows = 50, cols = 26, cells, styles, conditionalFormats, frozen, merges, validations, filter, hiddenRows, hiddenCols, protectedRanges, showFormulas, gridlines, zoom, colWidths, rowHeights, views, colTypes, rowIdMap, hidden, colMeta, tabColor, bandings, devMeta, rowGroups, colGroups, charts, images, slicers } = {}) {
     this.id = id || ('sh_' + Math.random().toString(36).slice(2, 8));
     this.name = name || 'Sheet1';
     // Sheet-level visibility (Google Sheets "Hide sheet"): a hidden tab still
@@ -103,6 +131,22 @@ export class MonoSheet {
     this.hiddenRows = hiddenRows || [];          // number[]
     this.hiddenCols = hiddenCols || [];          // number[]
     this.protectedRanges = protectedRanges || []; // [{r1,c1,r2,c2,reason?}]
+    // Format -> Alternating colors: [{ id, range:{r1,c1,r2,c2}, header?, first, second, footer? }]
+    // (colours as #rrggbb; header/footer present only when shown). Cells with
+    // their own fill keep it, like Sheets.
+    this.bandings = Array.isArray(bandings) ? bandings.map((b) => ({ ...b, range: { ...b.range } })) : [];
+    // Developer metadata (scripts): [{ id, key, value, visibility, loc:{ type:'SHEET'|'ROW'|'COLUMN', start?, end? } }]
+    this.devMeta = Array.isArray(devMeta) ? devMeta.map((m) => ({ ...m, loc: { ...m.loc } })) : [];
+    // Row/column groups (Data -> Group): sparse depth per index plus the
+    // collapsed groups, keyed "depth:start". Groups are the runs of depth >= d.
+    this.rowGroups = normalizeGroups(rowGroups);
+    this.colGroups = normalizeGroups(colGroups);
+    // Charts placed on the sheet (see features/sheetCharts.js for the shape).
+    this.charts = Array.isArray(charts) ? charts.map((c) => JSON.parse(JSON.stringify(c))) : [];
+    // Images over the cells: [{ id, src (data: URL), anchor:{r,c,dx,dy}, w, h, natW, natH, altTitle?, altDesc?, script? }]
+    this.images = Array.isArray(images) ? images.map((c) => ({ ...c, anchor: { ...c.anchor } })) : [];
+    // Slicers: [{ id, range:{r1,c1,r2,c2}, col (sheet column or null), criteria:{hidden?,...}, anchor, w, h, title?, bg?, pivots? }]
+    this.slicers = Array.isArray(slicers) ? slicers.map((c) => JSON.parse(JSON.stringify(c))) : [];
     this.showFormulas = !!showFormulas;           // View → Show formulas [Ctrl+`]
     this.gridlines = gridlines !== false;         // View → Gridlines (default on)
     this.zoom = zoom || 100;                      // View → Zoom (%)
@@ -140,7 +184,7 @@ export class MonoSheet {
   // previous value. One hook instead of instrumenting each mutator, and the
   // journal keeps only the FIRST value per cell per transaction.
   _touch(k) {
-    const j = activeJournal();
+    const j = journalFor(this.id);
     if (j && j.open) j.recordCell(this.id, k, this.cells.get(k));
     else warnUnjournalled(this.id, k);
     trackCell(this.id, k);   // and remember it for the next incremental save
@@ -203,6 +247,20 @@ export class MonoSheet {
   clearNotesAndComments(r, c) { const k = cellKey(r, c); this._touch(k); const cell = this.cells.get(k); if (cell) { delete cell.note; delete cell.cm; this._clean(k, cell); } }
 
   // Hide/show rows+cols (View → Hide / Show).
+  /** Let the filter take in rows added directly below it, and return its last
+   *  row. A filter's range was fixed when it was made, so on a sheet that gains
+   *  rows all day (a form's responses) every new row sat outside the filter:
+   *  it could not be hidden and its values were missing from the dropdowns.
+   *  As in Sheets, rows that continue the block belong to it; a blank row ends
+   *  it. The grown range is kept, so the walk is only ever over new rows. */
+  growFilter() {
+    const f = this.filter; if (!f || !f.range) return -1;
+    const { c1, c2 } = f.range; let r = f.range.r2;
+    const filled = (row) => { for (let c = c1; c <= c2; c++) { const x = this.cells.get(row + ',' + c); if (x && x.raw !== undefined && x.raw !== null && x.raw !== '') return true; } return false; };
+    while (r + 1 < this.rows && filled(r + 1)) r++;
+    if (r !== f.range.r2) f.range = { ...f.range, r2: r };
+    return r;
+  }
   isRowHidden(r) { return this.hiddenRows.includes(r); }
   isColHidden(c) { return this.hiddenCols.includes(c); }
   hideRows(list) { const s = new Set(this.hiddenRows); for (const r of list) s.add(r); this.hiddenRows = [...s].sort((a, b) => a - b); }
@@ -246,7 +304,7 @@ export class MonoSheet {
       if (v.cm !== undefined) out.cm = v.cm;
       cells[k] = out;
     }
-    return { id: this.id, name: this.name, hidden: this.hidden, tabColor: this.tabColor, rows: this.rows, cols: this.cols, cells, styles, conditionalFormats: this.conditionalFormats, frozen: this.frozen, merges: this.merges, validations: this.validations, filter: this.filter, hiddenRows: this.hiddenRows, hiddenCols: this.hiddenCols, protectedRanges: this.protectedRanges, showFormulas: this.showFormulas, gridlines: this.gridlines, zoom: this.zoom, colWidths: this.colWidths, rowHeights: this.rowHeights, views: this.views.map((v) => ({ ...v })), colTypes: { ...this.colTypes }, rowIdMap: { ...this.rowIdMap }, colMeta: this.colMeta.map((m) => (m ? { ...m } : null)) };
+    return { id: this.id, name: this.name, hidden: this.hidden, tabColor: this.tabColor, rows: this.rows, cols: this.cols, cells, styles, conditionalFormats: this.conditionalFormats, frozen: this.frozen, merges: this.merges, validations: this.validations, filter: this.filter, hiddenRows: this.hiddenRows, hiddenCols: this.hiddenCols, protectedRanges: this.protectedRanges, showFormulas: this.showFormulas, gridlines: this.gridlines, zoom: this.zoom, colWidths: this.colWidths, rowHeights: this.rowHeights, views: this.views.map((v) => ({ ...v })), colTypes: { ...this.colTypes }, rowIdMap: { ...this.rowIdMap }, colMeta: this.colMeta.map((m) => (m ? { ...m } : null)), bandings: this.bandings, devMeta: this.devMeta, rowGroups: this.rowGroups, colGroups: this.colGroups, charts: this.charts, images: this.images, slicers: this.slicers };
   }
 }
 MonoSheet.DEFAULT_COL_W = 92;
@@ -298,7 +356,7 @@ export function canonicalJson(wb) {
     for (const key of CANON_META) meta[key] = sh[key] ?? null;
     return { id: sh.id, meta, cells };
   });
-  return JSON.stringify({ name: wb.name, activeSheetId: wb.activeSheetId, namedRanges: wb.namedRanges || {}, sheets });
+  return JSON.stringify({ name: wb.name, activeSheetId: wb.activeSheetId, namedRanges: wb.namedRanges || {}, devMeta: wb.devMeta || [], theme: wb.theme || null, sheets });
 }
 
 const CANON_META = [
@@ -307,17 +365,22 @@ const CANON_META = [
   'hiddenRows', 'hiddenCols', 'protectedRanges',
   'showFormulas', 'gridlines', 'zoom',
   'colWidths', 'rowHeights', 'views', 'colTypes', 'colMeta', 'rowIdMap',
+  'bandings', 'devMeta', 'rowGroups', 'colGroups', 'charts', 'images', 'slicers',
 ];
 
 /* ---------- Workbook ---------- */
 export class MonoWorkbook {
-  constructor({ id, name, sheets, activeSheetId, namedRanges, scripts, aiLog } = {}) {
+  constructor({ id, name, sheets, activeSheetId, namedRanges, scripts, aiLog, devMeta, theme } = {}) {
     this.schema = 2;
     this.id = id || ('wb_' + Math.random().toString(36).slice(2, 8));
     this.name = name || 'Untitled workbook';
     this.sheets = (sheets && sheets.length) ? sheets.map((s) => (s instanceof MonoSheet ? s : new MonoSheet(s))) : [new MonoSheet({ name: 'Sheet1' })];
     this.activeSheetId = activeSheetId && this.sheets.some((s) => s.id === activeSheetId) ? activeSheetId : this.sheets[0].id;
     this.namedRanges = namedRanges || {};   // name -> { sid, r1, c1, r2, c2 }
+    // Spreadsheet-level developer metadata (scripts); sheet/row/column ones live on the sheet.
+    this.devMeta = Array.isArray(devMeta) ? devMeta.map((m) => ({ ...m, loc: { ...m.loc } })) : [];
+    // Spreadsheet theme: null = Standard; else { font, colors: { TEXT, BACKGROUND, ACCENT1..6, HYPERLINK } }.
+    this.theme = theme && typeof theme === 'object' ? JSON.parse(JSON.stringify(theme)) : null;
     this.scripts = scripts || { files: [], props: { script: {}, document: {} } };
     this.aiLog = aiLog || [];
   }
@@ -329,7 +392,15 @@ export class MonoWorkbook {
     while (used.has(n)) n = 'Sheet' + (++i);
     const s = new MonoSheet({ name: n }); this.sheets.push(s); this.activeSheetId = s.id; return s;
   }
-  removeSheet(id) { if (this.sheets.length <= 1) return false; this.sheets = this.sheets.filter((s) => s.id !== id); if (this.activeSheetId === id) this.activeSheetId = this.sheets[0].id; return true; }
+  removeSheet(id) {
+    if (this.sheets.length <= 1) return false;
+    const index = this.sheets.findIndex((s) => s.id === id); if (index < 0) return false;
+    // The whole sheet goes into the undo journal. Nothing recorded it before,
+    // so deleting a sheet was the one action undo could not bring back.
+    const j = journalFor(id);
+    if (j && j.open) j.recordRemovedSheet(index, this.sheets[index].toJSON());
+    this.sheets = this.sheets.filter((s) => s.id !== id); if (this.activeSheetId === id) this.activeSheetId = this.sheets[0].id; return true;
+  }
   renameSheet(id, name) { const s = this.sheets.find((x) => x.id === id); if (s && name) s.name = name; }
 
   getNamedRange(name) { return this.namedRanges[String(name).toLowerCase()] || null; }
@@ -344,7 +415,7 @@ export class MonoWorkbook {
     return sh.views;
   }
 
-  toJSON() { return { schema: this.schema, id: this.id, name: this.name, activeSheetId: this.activeSheetId, namedRanges: this.namedRanges, scripts: this.scripts, aiLog: this.aiLog, sheets: this.sheets.map((s) => s.toJSON()) }; }
-  static fromJSON(o) { if (!o) return new MonoWorkbook(); return new MonoWorkbook({ id: o.id, name: o.name, activeSheetId: o.activeSheetId, namedRanges: o.namedRanges, scripts: o.scripts, aiLog: o.aiLog, sheets: (o.sheets || []).map((s) => new MonoSheet(s)) }); }
+  toJSON() { return { schema: this.schema, id: this.id, name: this.name, activeSheetId: this.activeSheetId, namedRanges: this.namedRanges, devMeta: this.devMeta, theme: this.theme, scripts: this.scripts, aiLog: this.aiLog, sheets: this.sheets.map((s) => s.toJSON()) }; }
+  static fromJSON(o) { if (!o) return new MonoWorkbook(); return new MonoWorkbook({ id: o.id, name: o.name, activeSheetId: o.activeSheetId, namedRanges: o.namedRanges, devMeta: o.devMeta, theme: o.theme, scripts: o.scripts, aiLog: o.aiLog, sheets: (o.sheets || []).map((s) => new MonoSheet(s)) }); }
 }
 export default MonoWorkbook;

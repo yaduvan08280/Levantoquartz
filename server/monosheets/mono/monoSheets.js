@@ -21,7 +21,7 @@ import { fingerprintMap } from './import/mergeImage.js';
 import * as changes from './model/changeTracker.js';
 import { buildWorkbookPatch, metaFingerprints, metaFingerprint } from './model/patchBuilder.js';
 import { remoteCellsToApply } from './model/liveMerge.js';
-import { META_KEYS } from './model/undoJournal.js';
+import { META_KEYS, untracked } from './model/undoJournal.js';
 import { ensureWorkspace, addToWorkspace, removeFromWorkspace, syncFor } from './model/workspace.js';
 import { mergeWorkbooks } from './model/mergeWorkbooks.js';
 import { setMonoEnabled, monoEnabled } from '../data/monoSource.js';
@@ -189,9 +189,10 @@ async function addWorkbook(wb, { activate = true } = {}) {
    ids and a fingerprint of each sheet's (small) metadata. Without it a change
    no cell write reveals — freezing a pane, hiding a column — could be missed. */
 const _saved = new Map();   // workbookId -> { ids: [sid], meta: Map(sid -> fingerprint) }
+let _histStash = null;      // undo history kept across unmount/mount: { store, hist: Map(workbookId -> { undo, redo }) }
 
 function markSaved(wbId, wb) {
-  _saved.set(wbId, { ids: wb.sheets.map((s) => s.id), meta: metaFingerprints(wb) });
+  _saved.set(wbId, { ids: wb.sheets.map((s) => s.id), meta: metaFingerprints(wb), scriptsRev: wb.scripts ? (wb.scripts.rev || 0) : undefined });
 }
 
 async function persist(wbId, wb) {
@@ -219,6 +220,9 @@ async function persistTaken(wbId, wb, known, taken) {
     built = buildWorkbookPatch(wb, taken, known && known.meta, known && known.ids);
   } catch { built = null; }
 
+  // Script files, triggers and properties are not cells: send them whenever
+  // their revision moved, or a patch would quietly leave them behind.
+  if (built && wb.scripts && (wb.scripts.rev || 0) !== (known && known.scriptsRev)) built.patch.scripts = wb.scripts;
   if (built && _store.patch) {
     const res = await _store.patch(wbId, built.patch);
     if (res && res.ok) { noteAcked(wbId, res, taken); markSaved(wbId, wb); return res; }
@@ -276,7 +280,7 @@ async function flushSave() {
     // someone else's save. Take theirs and say so, rather than stopping work.
     _pendingSave = null; _retryDelay = 0; clearTimeout(_retryTimer);
     onConflict(wbId);
-  } else if (code === 'forbidden') {
+  } else if (code === 'forbidden' && res.detail !== 'csrf') {
     _pendingSave = null; _retryDelay = 0; clearTimeout(_retryTimer);
     if (res.detail && String(res.detail).includes('sheet')) {
       toast('Only the owner can delete sheets — reloading the workbook.', 4000);
@@ -284,8 +288,8 @@ async function flushSave() {
     } else {
       handleRevoked(wbId);
     }
-  } else if (code === 'auth') {
-    _pendingSave = true;                       // retried on mono:reauthed
+  } else if (code === 'auth' || code === 'forbidden') {   // forbidden here = a stale CSRF token, not lost access
+    _pendingSave = true;                      // retried on mono:reauthed
     setSyncStatus('err', 'Signed out — sign in to save');
   } else {
     _pendingSave = true;
@@ -332,10 +336,20 @@ function onRemote(wbId, ev) {
   if (ev.patch.namedRanges && JSON.stringify(ev.patch.namedRanges) !== JSON.stringify(wb.namedRanges)) {
     wb.namedRanges = ev.patch.namedRanges; engine.recalcAll(); layout = true;
   }
+  if (Array.isArray(ev.patch.devMeta)) wb.devMeta = ev.patch.devMeta;
+  // Scripts changed elsewhere (a GitHub pull, a server run's properties or
+  // triggers, another editor). Take them, keeping an edit in progress here.
+  if (ev.patch.scripts && typeof ev.patch.scripts === 'object' && Array.isArray(ev.patch.scripts.files)) {
+    const keptLocal = wbId === activeId() && _scripts ? _scripts.applyRemoteScripts(ev.patch.scripts) : ((wb.scripts = ev.patch.scripts), false);
+    if (known) known.scriptsRev = (ev.patch.scripts.rev || 0);
+    if (keptLocal && _scripts) _scripts.touch();
+  }
+  if ('theme' in ev.patch && JSON.stringify(ev.patch.theme || null) !== JSON.stringify(wb.theme || null)) { wb.theme = ev.patch.theme || null; layout = true; }
   _store.bumpVersion(wbId, ev.v);
 
   if (layout) renderSidebar();
   if (wbId !== activeId() || !_grid) return;
+  _grid._rebaseMeta();     // a collaborator's change to the sheet's settings is not this user's undo step
   const sh = _grid.sheet(), sid = sh.id;
   // Mid-edit, never rebuild the grid under the caret: repaint the cells only.
   if (!_grid.editing && (layout || engine.spills.size || sh.conditionalFormats.length)) { if (layout || touched.some((c) => c.sid === sid)) _grid.render(); return; }
@@ -366,6 +380,13 @@ async function reloadKeepingPlace(wbId) {
 
 async function reloadWorkbook(wbId, keepSheetId) {
   const json = await _store.load(wbId);
+  // The server not answering (restarting, offline, signed out, busy) is not
+  // the same as losing access: keep the workbook open and try again.
+  if (!json && _store.lastStatus != null && _store.lastStatus !== 404) {
+    setSyncStatus('offline', 'Reconnecting…');
+    setTimeout(() => { if (_items.has(wbId)) resync(wbId); }, 5000);
+    return;
+  }
   if (!json || json.__denied) { handleRevoked(wbId); return; }
   const old = _items.get(wbId);
   unwireForeignKeyEverywhere(wbId, old?.wb.name);
@@ -453,6 +474,7 @@ function setFeedEnabled(sheetId, on) {
   _settings.feedEnabled = _settings.feedEnabled || {};
   if (on) _settings.feedEnabled[sheetId] = true; else delete _settings.feedEnabled[sheetId];
   saveSettings(_settings);
+  window.MonoAuth?.saveFeed?.();   // follow the account to other devices
 }
 function feedsDashboard(wb, sheetId) {
   if (!monoEnabled()) return false;
@@ -469,8 +491,8 @@ function closeRowPop() { document.getElementById('sbRowPop')?.remove(); }
 function popAt(el, anchor) {
   document.body.appendChild(el);
   const r = anchor.getBoundingClientRect();
-  el.style.left = Math.min(r.left, innerWidth - el.offsetWidth - 8) + 'px';
-  el.style.top = (r.bottom + 4) + 'px';
+  el.style.left = Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - el.offsetHeight - 8)) + 'px';
   setTimeout(() => document.addEventListener('mousedown', function h(ev) { if (!el.contains(ev.target)) { el.remove(); document.removeEventListener('mousedown', h); } }), 0);
 }
 function openRowMenu(sheetId, anchor) {
@@ -971,6 +993,7 @@ function buildUnsafe() {
   if (!it) return;
   _wb = it.wb; _engine = it.engine;
   announceWorkspaceName();
+  if (_grid && _grid.destroy) _grid.destroy();             // the old grid must stop handling keys
   _grid = new MonoGrid(main, _engine, { onChange: save });
   const acc = accessFor(_wb.id);
   _grid.access = acc;                                     // role → UI mode (edit / comment / view)
@@ -981,10 +1004,13 @@ function buildUnsafe() {
     add: (sheetId, r, c, text) => _store.addComment(_wb.id, { sheetId, r, c, text }),
     remove: (sheetId, r, c, cid) => _store.deleteComment(_wb.id, { sheetId, r, c, cid }),
   } : null;
-  _scripts = new MonoScripts({ engine: _engine, grid: _grid, save });
+  if (_scripts && _scripts.dispose) _scripts.dispose();   // one clock-trigger timer per open workbook
+  const wbIdNow = _wb.id;
+  _scripts = new MonoScripts({ engine: _engine, grid: _grid, save, persist: serverMode() ? () => saveWorkbookNow(wbIdNow) : null });
   _grid.scripts = _scripts; _grid.onUseInDashboard = useInDashboard; _grid.onSheetListChange = renderSidebar;
   _grid.onImportImage = (image, fname) => chooseImportTarget(image, fname);   // Phase E
   if (acc.canEdit) _scripts.fireOpen();                   // scripts write cells — edit roles only
+  else _scripts.started();
   _grid.render();
   paintTopbarActions();
   mountFab(_grid);
@@ -1139,7 +1165,8 @@ async function runSync(wbId, opts) {
   if (image.source?.name && !sc.lastSyncAt) renameWorkbook(wbId, image.source.name);
   if (stream) stream.finish();
 
-  const { base, stats, structural } = syncImageIntoWorkbook(it.wb, it.engine, image, prev, { adopt: firstLoad });
+  // A pull from Google is not something the user did: it stays out of undo.
+  const { base, stats, structural } = untracked(() => syncImageIntoWorkbook(it.wb, it.engine, image, prev, { adopt: firstLoad }));
 
   // The base lives in IndexedDB, NOT in settings: as full cells inside
   // localStorage it silently blew the quota on a large workbook and took
@@ -1250,8 +1277,19 @@ export const MonoSheets = {
     // Phase A/G — workspace index + one-time migration of the legacy
     // 'default' slot and single sync config. No user action, no data loss.
     const ws = await ensureWorkspace(_settings, _store, saveSettings);
+    // Stop the workbooks of the previous visit listening. Each mount makes a
+    // new store with a new client id; the old one's live stream stayed open
+    // and, no longer recognising this tab's saves as its own, took every
+    // structural edit (delete a row, insert a column) for a collaborator's -
+    // and reloaded the workbook a moment later, dropping the undo history.
+    // That is what "I deleted a row and could not undo it" was, for anyone
+    // who had been to the Dashboard and back.
+    for (const it of _items.values()) { try { it.unsub?.(); } catch { /* next */ } }
     _items.clear();
     for (const id of [...ws.order]) {
+      // Undo history from before a trip to the Dashboard (see _histStash).
+      const kept = _histStash && _histStash.hist.get(id);
+      const vOld = kept && _histStash.store && _histStash.store.versionOf ? _histStash.store.versionOf(id) : null;
       let json = null; try { json = await _store.load(id); } catch {}
       if (json && json.__denied) { ws.order = ws.order.filter((x) => x !== id); continue; }
       if (!json && serverMode()) {
@@ -1263,7 +1301,11 @@ export const MonoSheets = {
         } catch {}
       }
       if (!json || !openStored(id, json, { serverIsUpToDate: true })) ws.order = ws.order.filter((x) => x !== id);
+      // The copy just loaded is the one we left (same version, nothing of ours
+      // unsent), so the recorded steps still describe it: keep them.
+      else if (kept && vOld != null && _store.versionOf && _store.versionOf(id) === vOld && !changes.pendingCellCount() && !_inFlight.size) _items.get(id).wb._history = kept;
     }
+    _histStash = null;
     // Fresh browser but the account already owns workbooks → open those
     // instead of seeding a demo one.
     if (!_items.size && serverMode()) {
@@ -1312,6 +1354,11 @@ export const MonoSheets = {
     document.getElementById('sidebar')?.classList.remove('ms-hidden');
     document.getElementById('sbReopenTab')?.classList.remove('is-visible');
     document.getElementById('sbCornerToggle')?.classList.remove('is-visible');
+    if (_grid && _grid.destroy) _grid.destroy();
+    // Coming back from the Dashboard reloads every workbook from the server,
+    // as new objects. Their undo history is held here across the trip and
+    // handed to the reloaded copy if it turns out to be the same version.
+    _histStash = { store: _store, hist: new Map([..._items].filter(([, it]) => it.wb._history && (it.wb._history.undo.length || it.wb._history.redo.length)).map(([id, it]) => [id, it.wb._history])) };
     _grid = null; unmountFab();
   },
   focusSheet(sheetId) {

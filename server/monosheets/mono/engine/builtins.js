@@ -9,7 +9,9 @@ import { ERR, err, isError } from './errors.js';
 import { formatValue, isDatePattern } from './numberFormat.js';
 import {
   isArray, makeArray, scalar, flatten, toNumber, toText, toBool, compare, numToStr,
-  dateToSerial, todaySerial, nowSerial, serialToParts, flatOf } from './values.js';
+  dateToSerial, todaySerial, nowSerial, serialToParts, flatOf, isoSerial, XL_KEY, XL_SIMPLE, xlIndex } from './values.js';
+
+const VL_INDEX = new WeakMap();   // VLOOKUP's index is over a table's FIRST COLUMN: its own cache, apart from XLOOKUP/MATCH's
 import { concreteRange, parseCell, lettersToCol } from './references.js';
 
 const reg = (def) => registry.register(def);
@@ -17,18 +19,28 @@ const num = (v) => toNumber(scalar(v));
 const str = (v) => toText(scalar(v));
 
 /* ---------- gather helpers ---------- */
-function gatherNumbers(args) {
+/* `dates`: a date kept as ISO text ("2026-07-16", what an import or the Google
+   bridge stores) counts as its serial number, and out.iso remembers the text
+   each serial came from, so MAX/MIN/LARGE/SMALL can hand back the DATE rather
+   than 46219. Only the order functions ask for this.
+   ponytail: SUM/AVERAGE/MEDIAN still skip text dates. Give them `dates` too
+   if someone needs date arithmetic over a column; the real fix is storing
+   dates as numbers with a date format, which is a data-model change. */
+function gatherNumbers(args, dates) {
   const out = [];
   for (const a of args) {
     if (isError(a)) return a;
-    if (isArray(a)) { for (const row of a.data) for (const v of row) { if (isError(v)) return v; if (typeof v === 'number') out.push(v); else if (typeof v === 'boolean') out.push(v ? 1 : 0); } }
+    if (isArray(a)) { for (const row of a.data) for (const v of row) { if (isError(v)) return v; if (typeof v === 'number') out.push(v); else if (typeof v === 'boolean') out.push(v ? 1 : 0); else if (dates && typeof v === 'string') { const d = isoSerial(v); if (d !== null) { out.push(d); (out.iso || (out.iso = new Map())).set(d, v); } } } }
     else if (a == null) { /* skip blank */ }
     else if (typeof a === 'number') out.push(a);
     else if (typeof a === 'boolean') out.push(a ? 1 : 0);
-    else { const n = toNumber(a); if (isError(n)) return n; out.push(n); }
+    else { const n = toNumber(a); if (isError(n)) return n; out.push(n); if (dates && typeof a === 'string' && isoSerial(a) !== null) (out.iso || (out.iso = new Map())).set(n, a); }
   }
   return out;
 }
+const dated = (n, v) => (n.iso && n.iso.has(v) ? n.iso.get(v) : v);
+// (a loop, not Math.max(...n): spreading a 100,000-row column overflows the stack)
+const most = (n, pick) => { let m = n[0]; for (let i = 1; i < n.length; i++) if (pick(n[i], m)) m = n[i]; return m; };
 const flatAll = (args) => { const o = []; for (const a of args) flatten(a, o); return o; };
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 
@@ -51,13 +63,27 @@ export function critTest(v, crit) {
   if (typeof crit === 'number' || typeof crit === 'boolean') return typeof v === 'number' ? v === Number(crit) : compare(v, crit) === 0;
   const m = /^(>=|<=|<>|>|<|=)?([\s\S]*)$/.exec(String(crit));
   const op = m[1] || '='; const rhs = m[2];
-  const asNum = (rhs !== '' && !isNaN(Number(rhs))) ? Number(rhs) : null;
+  let asNum = (rhs !== '' && !isNaN(Number(rhs))) ? Number(rhs) : null;
+  // Date cells are stored as ISO text. Compared against a number (a date
+  // serial: "<"&A1+1, ">="&TODAY()) the text has to be read as its date, and
+  // a date-text criterion against a real serial likewise. Text against text
+  // is left alone: ISO dates already order correctly as text.
+  if (op !== '=' && op !== '<>') {
+    if (asNum !== null && typeof v === 'string') { const d = isoSerial(v); if (d !== null) v = d; }
+    else if (asNum === null && typeof v === 'number') { const d = isoSerial(rhs); if (d !== null) asNum = d; }
+  }
   if (op === '=' || op === '<>') {
     let eq;
     if (asNum !== null && typeof v === 'number') eq = v === asNum;
     else eq = wildcardEq(v == null ? '' : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v), rhs);
     return op === '<>' ? !eq : eq;
   }
+  // A comparison only ever matches cells of its own kind, as in Sheets and
+  // Excel: ">5" counts numbers above 5 - not text (which sorts after every
+  // number) and not blanks (which read as 0, so "<5" used to count every empty
+  // cell in the column).
+  if (v == null || v === '') return false;
+  if (asNum !== null ? typeof v !== 'number' : typeof v !== 'string') return false;
   const c = compare(v, asNum !== null ? asNum : rhs);
   return op === '>' ? c > 0 : op === '<' ? c < 0 : op === '>=' ? c >= 0 : c <= 0;
 }
@@ -119,7 +145,7 @@ reg({ name: 'AVERAGEIF', min: 2, max: 3, fn: (a) => {
    STATISTICAL
    ========================================================= */
 reg({ name: 'AVERAGE', min: 1, fn: (a) => { const n = gatherNumbers(a); if (isError(n)) return n; return n.length ? sum(n) / n.length : err(ERR.DIV0); } });
-reg({ name: 'COUNT', min: 1, fn: (a) => flatAll(a).filter((v) => typeof v === 'number').length });
+reg({ name: 'COUNT', min: 1, fn: (a) => flatAll(a).filter((v) => typeof v === 'number' || (typeof v === 'string' && isoSerial(v) !== null)).length });   // a date counts, as in Sheets
 reg({ name: 'COUNTA', min: 1, fn: (a) => flatAll(a).filter((v) => v != null && v !== '').length });
 reg({ name: 'COUNTBLANK', min: 1, max: 1, fn: (a) => flatAll(a).filter((v) => v == null || v === '').length });
 reg({ name: 'COUNTIF', min: 2, max: 2, fn: (a) => { const rng = isArray(a[0]) ? flatOf(a[0]) : [scalar(a[0])]; let n = 0; for (const v of rng) if (critTest(v, a[1])) n++; return n; } });
@@ -128,11 +154,11 @@ reg({ name: 'COUNTIFS', min: 2, fn: (a) => {
   for (let i = 0; i < first.length; i++) { let ok = true; for (let p = 0; p < a.length; p += 2) { const rng = isArray(a[p]) ? flatOf(a[p]) : [scalar(a[p])]; if (!critTest(rng[i], a[p + 1])) { ok = false; break; } } if (ok) n++; }
   return n;
 } });
-reg({ name: 'MAX', min: 1, fn: (a) => { const n = gatherNumbers(a); if (isError(n)) return n; return n.length ? Math.max(...n) : 0; } });
-reg({ name: 'MIN', min: 1, fn: (a) => { const n = gatherNumbers(a); if (isError(n)) return n; return n.length ? Math.min(...n) : 0; } });
+reg({ name: 'MAX', min: 1, fn: (a) => { const n = gatherNumbers(a, true); if (isError(n)) return n; return n.length ? dated(n, most(n, (x, m) => x > m)) : 0; } });
+reg({ name: 'MIN', min: 1, fn: (a) => { const n = gatherNumbers(a, true); if (isError(n)) return n; return n.length ? dated(n, most(n, (x, m) => x < m)) : 0; } });
 reg({ name: 'MEDIAN', min: 1, fn: (a) => { const n = gatherNumbers(a); if (isError(n)) return n; if (!n.length) return err(ERR.NUM); const s = [...n].sort((x, y) => x - y); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; } });
-reg({ name: 'LARGE', min: 2, max: 2, fn: (a) => { const n = gatherNumbers([a[0]]); if (isError(n)) return n; const k = num(a[1]); if (isError(k)) return k; const s = [...n].sort((x, y) => y - x); return k >= 1 && k <= s.length ? s[k - 1] : err(ERR.NUM); } });
-reg({ name: 'SMALL', min: 2, max: 2, fn: (a) => { const n = gatherNumbers([a[0]]); if (isError(n)) return n; const k = num(a[1]); if (isError(k)) return k; const s = [...n].sort((x, y) => x - y); return k >= 1 && k <= s.length ? s[k - 1] : err(ERR.NUM); } });
+reg({ name: 'LARGE', min: 2, max: 2, fn: (a) => { const n = gatherNumbers([a[0]], true); if (isError(n)) return n; const k = num(a[1]); if (isError(k)) return k; const s = [...n].sort((x, y) => y - x); return k >= 1 && k <= s.length ? dated(n, s[k - 1]) : err(ERR.NUM); } });
+reg({ name: 'SMALL', min: 2, max: 2, fn: (a) => { const n = gatherNumbers([a[0]], true); if (isError(n)) return n; const k = num(a[1]); if (isError(k)) return k; const s = [...n].sort((x, y) => x - y); return k >= 1 && k <= s.length ? dated(n, s[k - 1]) : err(ERR.NUM); } });
 reg({ name: 'MODE', aliases: ['MODE.SNGL'], min: 1, fn: (a) => { const n = gatherNumbers(a); if (isError(n)) return n; const cnt = new Map(); let best = null, bc = 0; for (const x of n) { const c = (cnt.get(x) || 0) + 1; cnt.set(x, c); if (c > bc) { bc = c; best = x; } } return bc > 1 ? best : err(ERR.NA); } });
 
 /* =========================================================
@@ -261,7 +287,11 @@ reg({ name: 'VLOOKUP', min: 3, max: 4, fn: (a) => {
   const key = scalar(a[0]); const tbl = asArray(a[1]); const idx = num(a[2]);
   if (isError(idx)) return idx; const approx = a.length > 3 ? toBool(scalar(a[3])) : true;
   if (idx < 1 || idx > tbl.cols) return err(ERR.REF);
-  if (!approx) { for (const row of tbl.data) if (compare(row[0], key) === 0) return row[idx - 1]; return err(ERR.NA); }
+  if (!approx) {
+    const ix = (key != null && XL_SIMPLE(key) && isArray(a[1]) && tbl.rows > 16) ? (VL_INDEX.has(a[1]) ? VL_INDEX.get(a[1]) : xlIndex(a[1], tbl.data.map((row) => row[0]), VL_INDEX)) : null;
+    if (ix) { const i = ix.get(XL_KEY(key)); return i === undefined ? err(ERR.NA) : tbl.data[i][idx - 1]; }
+    for (const row of tbl.data) if (compare(row[0], key) === 0) return row[idx - 1]; return err(ERR.NA);
+  }
   let best = null; for (const row of tbl.data) { if (compare(row[0], key) <= 0) best = row; else break; } return best ? best[idx - 1] : err(ERR.NA);
 } });
 reg({ name: 'HLOOKUP', min: 3, max: 4, fn: (a) => {
@@ -279,7 +309,12 @@ reg({ name: 'INDEX', min: 2, max: 3, fn: (a) => {
 } });
 reg({ name: 'MATCH', min: 2, max: 3, fn: (a) => {
   const key = scalar(a[0]); const arr = flatOf(asArray(a[1])); const type = a.length > 2 ? num(a[2]) : 1;
-  if (type === 0) { for (let i = 0; i < arr.length; i++) if (compare(arr[i], key) === 0) return i + 1; return err(ERR.NA); }
+  if (type === 0) {
+    // one row or one column: the same list XLOOKUP indexes (a 2-D range is scanned)
+    const ix = (key != null && XL_SIMPLE(key) && isArray(a[1]) && (a[1].rows === 1 || a[1].cols === 1)) ? xlIndex(a[1], arr) : null;
+    if (ix) { const i = ix.get(XL_KEY(key)); return i === undefined ? err(ERR.NA) : i + 1; }
+    for (let i = 0; i < arr.length; i++) if (compare(arr[i], key) === 0) return i + 1; return err(ERR.NA);
+  }
   if (type === 1) { let pos = -1; for (let i = 0; i < arr.length; i++) { if (compare(arr[i], key) <= 0) pos = i; else break; } return pos >= 0 ? pos + 1 : err(ERR.NA); }
   let pos = -1; for (let i = 0; i < arr.length; i++) { if (compare(arr[i], key) >= 0) pos = i; else break; } return pos >= 0 ? pos + 1 : err(ERR.NA);
 } });

@@ -77,8 +77,12 @@ export class ServerStore {
   async load(id = 'default') {
     try {
       const r = await fetch(this.base + '/api/workbook/' + encodeURIComponent(id));
+      // lastStatus lets a caller tell "no such workbook / no access" from a
+      // server that is restarting or out of reach (0), which must not be
+      // treated as losing access. Only the first two forget what we knew.
+      this.lastStatus = r.status;
       if (!r.ok) {
-        this._meta.delete(String(id));
+        if (r.status === 403 || r.status === 404) this._meta.delete(String(id));
         if (r.status === 403) return { __denied: true };
         return null;
       }
@@ -86,7 +90,7 @@ export class ServerStore {
       if (!j.ok) return null;
       this._meta.set(String(id), { version: j.version, role: j.role, ...(j.meta || {}) });
       return j.workbook || null;
-    } catch { return null; }
+    } catch { this.lastStatus = 0; return null; }
   }
 
   /** @returns {{ok:boolean, code?:'conflict'|'forbidden'|'auth'|'net', version?:number, detail?:string}} */

@@ -51,6 +51,28 @@ export const isBool = (v) => typeof v === 'boolean';
 export const isBlank = (v) => v == null;
 
 /* ---------- coercion ---------- */
+/** The date serial of text that is unmistakably a date - "2026-08-14",
+ *  "2026-08-14 10:30", "2026-08-14T10:30:15" - or null.
+ *
+ *  Imported date cells are stored as this text (see the importers), so
+ *  without this every piece of date arithmetic on real data was #VALUE!:
+ *  =B2+7, =TODAY()-B2, =YEAR(B2), "<"&AB9+1 in a COUNTIFS. Sheets coerces
+ *  date text the same way (="2026-08-14"+1 is the next day).
+ *  Only the ISO form is taken: 03/04/2026 means different days to different
+ *  people, and guessing would be silently wrong for half of them.
+ *  The three character checks reject ordinary text before any regex runs. */
+export function isoSerial(s) {
+  if (s.length < 10 || s.length > 29 || s.charCodeAt(4) !== 45 || s.charCodeAt(7) !== 45) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?Z?)?$/.exec(s);
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const t = Date.UTC(y, mo - 1, d);
+  const back = new Date(t);
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d) return null;   // 2026-02-30 is not a date
+  const h = m[4] ? +m[4] : 0, mi = m[5] ? +m[5] : 0, se = m[6] ? +m[6] : 0;
+  if (h > 23 || mi > 59 || se > 59) return null;
+  return Math.round((t - Date.UTC(1899, 11, 30)) / 86400000) + (h * 3600 + mi * 60 + se) / 86400;
+}
 export function toNumber(v) {
   if (isError(v)) return v;
   if (v == null) return 0;
@@ -59,6 +81,7 @@ export function toNumber(v) {
   if (typeof v === 'string') {
     let s = v.trim();
     if (s === '') return 0;
+    const iso = isoSerial(s); if (iso !== null) return iso;
     let mult = 1;
     if (/%$/.test(s)) { mult = 0.01; s = s.slice(0, -1); }
     s = s.replace(/[,₹$€£\s]/g, '');
@@ -124,4 +147,26 @@ export function nowSerial() {
 export function serialToParts(s) {
   const d = new Date(EPOCH + Math.floor(s) * 86400000);
   return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), wd: d.getUTCDay() };
+}
+
+/* ---- exact-match index (XLOOKUP, MATCH type 0, VLOOKUP exact) ----
+   One Map per lookup array, built on first use: a column looked up once per
+   row is 5,000 lookups in a 5,000-row list, 25 million compares as a scan.
+   Keyed by the array object, so it lives exactly as long as that value. */
+export const XL_KEY = (v) => typeof v === 'number' ? 'n:' + v : typeof v === 'boolean' ? 'b:' + v : 's:' + String(v).toLowerCase();
+// Values compare() handles by identity rather than by its rank-1 catch-all.
+export const XL_SIMPLE = (v) => v == null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && !Number.isNaN(v));
+const XL_INDEX = new WeakMap();
+export function xlIndex(arrObj, L, cache = XL_INDEX) {
+  let ix = cache.get(arrObj);
+  if (ix !== undefined) return ix;                       // null cached too: do not rescan
+  ix = new Map();
+  for (let i = 0; i < L.length; i++) {
+    const v = L[i];
+    if (!XL_SIMPLE(v)) { ix = null; break; }              // errors / NaN / objects: keep the scan
+    if (v == null) { for (const k of ['n:0', 'b:false', 's:']) if (!ix.has(k)) ix.set(k, i); }
+    else { const k = XL_KEY(v); if (!ix.has(k)) ix.set(k, i); }
+  }
+  cache.set(arrObj, ix);
+  return ix;
 }
