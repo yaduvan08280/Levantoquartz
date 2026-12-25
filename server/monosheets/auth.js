@@ -84,7 +84,7 @@ export function aiStatusLine() {
 }
 
 /* ---------- fetch interceptor ---------- */
-const AI_ROUTES = ['/api/copilot', '/api/chat', '/api/generate', '/api/report-narrative'];
+const AI_ROUTES = ['/api/copilot', '/api/chat', '/api/generate', '/api/report-narrative', '/api/scripts/ai'];
 let _patched = false;
 function patchFetch() {
   if (_patched) return; _patched = true;
@@ -107,7 +107,16 @@ function patchFetch() {
         }
       }
       init = { ...init, headers };
-      const res = await raw(input, init);
+      let res = await raw(input, init);
+      // Signed in again in another tab: this tab's CSRF token is stale and
+      // every write would be refused. Fetch the new one and retry once.
+      if (res.status === 403 && method !== 'GET' && typeof input === 'string') {
+        const j = await res.clone().json().catch(() => null);
+        if (j && j.error === 'csrf') {
+          const me = await raw('/api/me').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+          if (me && me.csrf && me.csrf !== Auth.csrf) { Auth.csrf = me.csrf; headers.set('x-mono-csrf', me.csrf); res = await raw(input, init); }
+        }
+      }
       // Session expired mid-work → modal re-login, state preserved (UI plan §2.3)
       if (res.status === 401 && Auth.user && !path.startsWith('/api/auth/')) showExpiryModal();
       return res;
@@ -116,6 +125,26 @@ function patchFetch() {
   };
 }
 
+/* ---------- dashboard feed list, stored per account ----------
+   The allowlist lives in localStorage('mono.settings').feedEnabled for
+   speed; the server copy makes it follow the user to other devices.
+   Server wins on sign-in; a user with no server copy yet uploads this
+   browser's picks instead (one-time migration). */
+const SETTINGS = 'mono.settings';
+function localSettings() { try { return JSON.parse(localStorage.getItem(SETTINGS) || '{}'); } catch { return {}; } }
+function applyFeed(feed) {
+  if (feed === undefined) { Auth.saveFeed(); return; }
+  const s = localSettings(); s.feedEnabled = feed || {};
+  try {
+    localStorage.setItem(SETTINGS, JSON.stringify(s));
+    if (Object.keys(s.feedEnabled).length) localStorage.setItem('mono.dash.enabled', '1');
+  } catch {}
+}
+Auth.saveFeed = () => fetch('/api/me/feed', {
+  method: 'PUT', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ feed: localSettings().feedEnabled || {} }),
+}).catch(() => {});
+
 /* ---------- boot gate ---------- */
 export async function initAuth() {
   patchFetch();
@@ -123,7 +152,7 @@ export async function initAuth() {
     const r = await fetch('/api/me');
     if (r.ok) {
       const j = await r.json();
-      Auth.user = j.user; Auth.csrf = j.csrf;
+      Auth.user = j.user; Auth.csrf = j.csrf; applyFeed(j.feed);
       return Auth.user;
     }
   } catch {}
@@ -196,7 +225,7 @@ function renderGate(resolve) {
           }
           const j = await r.json().catch(() => ({}));
           if (!r.ok) { err.textContent = j.error || 'Something went wrong. Try again.'; return; }
-          Auth.user = j.user; Auth.csrf = j.csrf;
+          Auth.user = j.user; Auth.csrf = j.csrf; applyFeed(j.feed);
           host.remove();
           resolve(Auth.user);
         } catch {
@@ -229,7 +258,7 @@ export function showExpiryModal() {
       const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: back.querySelector('#seUser').value.trim(), password: back.querySelector('#sePass').value }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { err.textContent = j.error || 'Sign-in failed.'; return; }
-      Auth.user = j.user; Auth.csrf = j.csrf;
+      Auth.user = j.user; Auth.csrf = j.csrf; applyFeed(j.feed);
       _expiryOpen = false; back.remove();
       toast('Signed back in — retrying your last save…');
       window.dispatchEvent(new CustomEvent('mono:reauthed'));

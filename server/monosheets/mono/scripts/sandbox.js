@@ -1,100 +1,124 @@
 // ============================================================
-//  Mono Scripts — sandbox (Phase 5B)
-//  Defense-in-depth for user scripts:
-//   • compileFunctions(): shadows dangerous host globals (DOM,
-//     network, storage, eval, Function, timers…) so scripts can't
-//     reach them by name.  [Not a VM — constructor-chain escape is
-//     the known limit; true isolation = QuickJS-in-a-Worker (5C).]
-//   • snapshotApi(): a SpreadsheetApp-style API over a read-only
-//     snapshot that records writes to an op-log (for the Web Worker
-//     runner, which can be killed on timeout).
-//   • applyOps(): replays a worker op-log onto the live engine.
+//  Mono Scripts — what a script can reach
+//  ------------------------------------------------------------
+//  This file is NOT the security boundary. The boundary is where the code
+//  runs: in a browser, only in the script worker (scriptWorker.js: its own
+//  thread, no DOM, a Content-Security-Policy that blocks the network,
+//  terminated at its time limit), never on the page; on the server, in a
+//  locked-down child process. A script that gets past everything below is
+//  still inside that worker, and the page takes nothing from it unchecked
+//  (workerRuntime.js).
+//
+//  What this file does is the second line, inside the worker and in Node
+//  (tests, the server's child), where user code shares a thread with Mono's
+//  own runtime: it closes the doors that were standing open, so that
+//  reaching that runtime takes real effort instead of one line.
+//
+//  1. An ALLOWLIST of names, not a denylist.
+//     The runtime used to hide ~70 dangerous globals (fetch, document, ...)
+//     by shadowing them. A browser has over a thousand, and the list missed
+//     most: addEventListener (its events carry `view`, which is the window),
+//     `event`, FontFace and RTCPeerConnection (both make network requests),
+//     every global the app itself defines. Now user code is compiled inside
+//     `with (scope)`, where `scope` answers for EVERY name that exists on the
+//     page: the plain-JavaScript ones below and Mono's API resolve, and
+//     everything else reads as undefined.
+//     A name that exists nowhere still falls through and throws
+//     ReferenceError, so a typo fails exactly as it did before.
+//     Side effect: a script may now declare `const location`, `const parent`
+//     or `const history` at top level. Those used to be a SyntaxError,
+//     because the hidden names were parameters of the wrapper function.
+//
+//  2. Built-in objects are put back after every run.
+//     `Array.prototype.map = ...` inside a script used to stay changed for
+//     the whole app until the tab was reloaded - one careless script could
+//     break the grid, and a careful one could leave a function behind for
+//     Mono's own code to call later. snapshotIntrinsics() records every
+//     built-in's properties before a run and restore() puts them back.
 // ============================================================
-import { parseCell, colToLetters } from '../engine/references.js';
 
-export const DANGEROUS = ['window', 'document', 'globalThis', 'self', 'top', 'parent', 'frames', 'location', 'navigator', 'history', 'screen', 'fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'localStorage', 'sessionStorage', 'indexedDB', 'caches', 'Worker', 'SharedWorker', 'importScripts', 'Function', 'require', 'module', 'exports', 'process', 'postMessage', 'alert', 'confirm', 'prompt', 'open', 'close', 'print', 'setTimeout', 'setInterval', 'setImmediate', 'queueMicrotask', 'requestAnimationFrame', 'crypto', 'Proxy', 'Reflect', 'WebAssembly', 'Deno', 'Bun'];
+/** Plain JavaScript a script may use. No DOM, no network, no timers (Apps
+ *  Script has none either), no Proxy/Reflect, and no SharedArrayBuffer or
+ *  Atomics: Atomics.wait() would block the page with no way to stop it. */
+export const SAFE_GLOBALS = [
+  'Object', 'Array', 'String', 'Number', 'Boolean', 'Symbol', 'BigInt', 'Math', 'JSON', 'Date', 'RegExp',
+  'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'AggregateError',
+  'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'Iterator',
+  'ArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
+  'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array',
+  'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'decodeURI', 'escape', 'unescape',
+  'Intl', 'TextEncoder', 'TextDecoder', 'NaN', 'Infinity', 'undefined',
+];
 
-const fnNames = (source) => [...new Set(Array.from(source.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g)).map((m) => m[1]))];
+function blockedEval() { throw new Error('eval is not available in Mono Scripts'); }
 
-// Compile source with dangerous globals shadowed to undefined; return {name: fn}.
-export function compileFunctions(source, api) {
-  const apiNames = Object.keys(api);
-  const shadow = DANGEROUS.filter((n) => !apiNames.includes(n));
-  const names = fnNames(source);
-  const ret = '\n;return {' + names.map((n) => JSON.stringify(n) + ':(typeof ' + n + '==="function"?' + n + ':undefined)').join(',') + '};';
-  const f = new Function(...apiNames, ...shadow, '"use strict";\n' + source + ret);
-  return f(...apiNames.map((k) => api[k]), ...shadow.map(() => undefined)) || {};
-}
-
-const a1 = (r, c) => colToLetters(c) + (r + 1);
-function pa1(s) { const p = String(s).split(':'); const A = parseCell(p[0].toUpperCase()) || { row: 0, col: 0 }; if (p.length === 1) return { r1: A.row, c1: A.col, r2: A.row, c2: A.col }; const B = parseCell(p[1].toUpperCase()) || A; return { r1: Math.min(A.row, B.row), c1: Math.min(A.col, B.col), r2: Math.max(A.row, B.row), c2: Math.max(A.col, B.col) }; }
-const coerce = (s) => { if (s == null || s === '') return ''; const n = Number(String(s).replace(/[,%\s₹$€£]/g, '')); return (!Number.isNaN(n) && String(s).trim() !== '') ? n : s; };
-const toRaw = (v) => v == null ? '' : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : String(v);
-const fmt = (x) => (x && typeof x === 'object') ? JSON.stringify(x) : String(x);
-
-// SpreadsheetApp-style API over a snapshot; records writes into sink.ops.
-// snapshot = { activeId, sheets:[{id,name,rows,cols,cells:{'r,c':display}}] }
-// sink = { ops:[], logs:[], menus:[] }
-export function snapshotApi(snap, sink) {
-  const sheetOf = (id) => snap.sheets.find((s) => s.id === id);
-  const get = (sid, r, c) => { const s = sheetOf(sid); const v = s && s.cells[r + ',' + c]; return v == null ? '' : v; };
-  const setLocal = (sid, r, c, raw) => { const s = sheetOf(sid); if (s) { if (raw === '') delete s.cells[r + ',' + c]; else s.cells[r + ',' + c] = raw; } };
-  function Range(sid, r1, c1, r2, c2) {
-    const each = (fn) => { for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) fn(r, c); };
-    const self = {
-      getValue: () => coerce(get(sid, r1, c1)),
-      getValues: () => { const o = []; for (let r = r1; r <= r2; r++) { const row = []; for (let c = c1; c <= c2; c++) row.push(coerce(get(sid, r, c))); o.push(row); } return o; },
-      getDisplayValue: () => get(sid, r1, c1),
-      setValue: (v) => { each((r, c) => { sink.ops.push({ op: 'setRaw', sid, r, c, raw: toRaw(v) }); setLocal(sid, r, c, toRaw(v)); }); return self; },
-      setValues: (vals) => { for (let r = 0; r < vals.length; r++) for (let c = 0; c < (vals[r] || []).length; c++) { const rr = r1 + r, cc = c1 + c; sink.ops.push({ op: 'setRaw', sid, r: rr, c: cc, raw: toRaw(vals[r][c]) }); setLocal(sid, rr, cc, toRaw(vals[r][c])); } return self; },
-      setFormula: (f) => { sink.ops.push({ op: 'setRaw', sid, r: r1, c: c1, raw: String(f) }); setLocal(sid, r1, c1, String(f)); return self; },
-      clearContent: () => { each((r, c) => { sink.ops.push({ op: 'setRaw', sid, r, c, raw: '' }); setLocal(sid, r, c, ''); }); return self; },
-      setBackground: (col) => { each((r, c) => sink.ops.push({ op: 'setStyle', sid, r, c, patch: { bg: col } })); return self; },
-      setFontColor: (col) => { each((r, c) => sink.ops.push({ op: 'setStyle', sid, r, c, patch: { fg: col } })); return self; },
-      setFontWeight: (w) => { each((r, c) => sink.ops.push({ op: 'setStyle', sid, r, c, patch: { b: w === 'bold' ? 1 : false } })); return self; },
-      setNumberFormat: (nf) => { each((r, c) => sink.ops.push({ op: 'setFormat', sid, r, c, nf })); return self; },
-      getA1Notation: () => a1(r1, c1) + ((r1 === r2 && c1 === c2) ? '' : ':' + a1(r2, c2)),
-      getRow: () => r1 + 1, getColumn: () => c1 + 1, getNumRows: () => r2 - r1 + 1, getNumColumns: () => c2 - c1 + 1,
-      getSheet: () => Sheet(sid),
-      offset: (dr, dc, nr, nc) => Range(sid, r1 + dr, c1 + dc, r1 + dr + ((nr == null ? r2 - r1 + 1 : nr) - 1), c1 + dc + ((nc == null ? c2 - c1 + 1 : nc) - 1)),
-    };
-    return self;
-  }
-  const lastRow = (sid) => { const s = sheetOf(sid); let m = 0; Object.keys(s ? s.cells : {}).forEach((k) => { const r = +k.split(',')[0]; if (r + 1 > m) m = r + 1; }); return m; };
-  const lastCol = (sid) => { const s = sheetOf(sid); let m = 0; Object.keys(s ? s.cells : {}).forEach((k) => { const c = +k.split(',')[1]; if (c + 1 > m) m = c + 1; }); return m; };
-  function Sheet(sid) {
-    const s = () => sheetOf(sid);
-    return {
-      getName: () => s().name, getSheetId: () => sid,
-      getRange: (a, b, nr, nc) => { if (typeof a === 'string') { const rg = pa1(a); return Range(sid, rg.r1, rg.c1, rg.r2, rg.c2); } const r = a - 1, c = b - 1; return Range(sid, r, c, r + ((nr || 1) - 1), c + ((nc || 1) - 1)); },
-      getDataRange: () => Range(sid, 0, 0, Math.max(0, lastRow(sid) - 1), Math.max(0, lastCol(sid) - 1)),
-      getLastRow: () => lastRow(sid), getLastColumn: () => lastCol(sid), getMaxRows: () => s().rows, getMaxColumns: () => s().cols,
-      appendRow: (arr) => { const r = lastRow(sid); (arr || []).forEach((v, i) => { sink.ops.push({ op: 'setRaw', sid, r, c: i, raw: toRaw(v) }); setLocal(sid, r, i, toRaw(v)); }); },
-    };
-  }
-  const Spreadsheet = () => ({
-    getName: () => snap.name || 'Workbook',
-    getSheets: () => snap.sheets.map((x) => Sheet(x.id)),
-    getSheetByName: (n) => { const x = snap.sheets.find((y) => y.name.toLowerCase() === String(n).toLowerCase()); return x ? Sheet(x.id) : null; },
-    getActiveSheet: () => Sheet(snap.activeId),
-    getRange: (s) => { const rg = pa1(s); return Range(snap.activeId, rg.r1, rg.c1, rg.r2, rg.c2); },
-    toast: (m) => sink.logs.push('toast: ' + String(m)),
+/**
+ * The object user code is compiled `with`. `extra` adds names (Mono's API,
+ * template variables) and wins over the built-ins, as a library identifier
+ * that matches a service name shadows it in Apps Script.
+ */
+export function makeScope(extra = {}) {
+  const table = Object.create(null);
+  for (const n of SAFE_GLOBALS) if (n in globalThis) table[n] = globalThis[n];
+  table.eval = blockedEval;                 // through the scope it is never a direct eval
+  for (const k of Object.keys(extra)) table[k] = extra[k];
+  return new Proxy(Object.create(null), {
+    // "Yes, I have it" for anything the page has, so the lookup stops here
+    // and never reaches the real global object.
+    has: (_, k) => typeof k === 'string' && (k in table || k in globalThis),
+    get: (_, k) => (typeof k === 'string' ? table[k] : undefined),   // Symbol.unscopables -> undefined
+    // Assigning to a page global (`name = 'x'`, `onerror = f`) lands here and
+    // goes nowhere near the page. Declared variables never reach this.
+    set: (_, k, v) => { if (typeof k === 'string') table[k] = v; return true; },
+    deleteProperty: () => true,
+    defineProperty: () => true,
+    getOwnPropertyDescriptor: () => undefined,
+    ownKeys: () => [],
   });
-  const Ui = () => ({ createMenu: (name) => { const items = []; const b = { addItem: (label, fn) => { items.push({ label: String(label), fn: String(fn) }); return b; }, addSeparator: () => { items.push('sep'); return b; }, addToUi: () => sink.menus.push({ name: String(name), items }) }; return b; }, alert: (m) => sink.logs.push('alert: ' + String(m)) });
-  const SpreadsheetApp = { getActiveSpreadsheet: Spreadsheet, getActive: Spreadsheet, getActiveSheet: () => Sheet(snap.activeId), getUi: Ui, flush: () => {} };
-  const Logger = { log: (...a) => sink.logs.push(a.map(fmt).join(' ')) };
-  const console = { log: (...a) => sink.logs.push(a.map(fmt).join(' ')), warn: (...a) => sink.logs.push('⚠ ' + a.map(fmt).join(' ')), error: (...a) => sink.logs.push('✕ ' + a.map(fmt).join(' ')) };
-  const Utilities = { getUuid: () => 'xxxxxxxx-xxxx-4xxx'.replace(/x/g, () => ((Math.random() * 16) | 0).toString(16)), sleep: () => {}, formatString: (t, ...a) => { let i = 0; return String(t).replace(/%s/g, () => String(a[i++])); } };
-  return { SpreadsheetApp, Logger, console, Utilities };
 }
 
-// Replay a worker op-log onto the live engine (main thread).
-export function applyOps(engine, ops) {
-  const batch = {};
-  for (const o of ops) {
-    if (o.op === 'setRaw') { (batch[o.sid] = batch[o.sid] || []).push({ r: o.r, c: o.c, raw: o.raw }); }
-    else if (o.op === 'setStyle') { const sh = engine.wb.sheets.find((s) => s.id === o.sid); if (sh) sh.setStyle(o.r, o.c, o.patch); }
-    else if (o.op === 'setFormat') { const sh = engine.wb.sheets.find((s) => s.id === o.sid); if (sh) sh.setFormat(o.r, o.c, o.nf); }
+/* ---------- built-ins ---------- */
+function intrinsics() {
+  const out = new Set();
+  const add = (o) => { if (o && (typeof o === 'object' || typeof o === 'function')) out.add(o); };
+  for (const n of SAFE_GLOBALS) {
+    const v = globalThis[n];
+    add(v); if (typeof v === 'function') add(v.prototype);
   }
-  for (const sid of Object.keys(batch)) engine.setCellsBatch(sid, batch[sid]);
+  add(Function); add(Function.prototype);
+  // The ones with no global name: function kinds, iterators, %TypedArray%.
+  const proto = Object.getPrototypeOf;
+  try { add(proto(async function () {})); add(proto(function* () {})); add(proto(async function* () {})); } catch {}
+  try { add(proto(function* () {}).prototype); add(proto(async function* () {}).prototype); } catch {}
+  try { add(proto([][Symbol.iterator]())); add(proto(proto([][Symbol.iterator]()))); } catch {}
+  try { add(proto(new Map()[Symbol.iterator]())); add(proto(new Set()[Symbol.iterator]())); add(proto(''[Symbol.iterator]())); add(proto(/x/[Symbol.matchAll](''))); } catch {}
+  try { add(proto(Int8Array)); add(proto(Int8Array).prototype); } catch {}
+  return [...out];
+}
+let _list = null;
+const own = Object.prototype.hasOwnProperty;      // captured now, before any script can replace it
+
+/** Record every built-in's own properties. Returns restore(), which puts back
+ *  anything changed and removes anything added. Cheap: ~70 objects. */
+export function snapshotIntrinsics() {
+  const list = _list || (_list = intrinsics());
+  const saved = list.map((o) => { try { return Object.getOwnPropertyDescriptors(o); } catch { return null; } });
+  return function restore() {
+    let touched = 0;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i], was = saved[i]; if (!was) continue;
+      let keys; try { keys = Reflect.ownKeys(o); } catch { continue; }
+      for (const k of keys) {
+        // hasOwn, not `in`: `was` is an ordinary object, so a key the script added
+        // to Object.prototype would otherwise look like one that was always there.
+        if (!own.call(was, k)) { try { if (delete o[k]) touched++; } catch {} continue; }
+        const now = Object.getOwnPropertyDescriptor(o, k), w = was[k];
+        if (now.value !== w.value || now.get !== w.get || now.set !== w.set || now.writable !== w.writable || now.enumerable !== w.enumerable || now.configurable !== w.configurable) {
+          try { Object.defineProperty(o, k, w); touched++; } catch {}
+        }
+      }
+      for (const k of Reflect.ownKeys(was)) if (!own.call(o, k)) { try { Object.defineProperty(o, k, was[k]); touched++; } catch {} }
+    }
+    return touched;
+  };
 }

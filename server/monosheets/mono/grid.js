@@ -5,8 +5,8 @@
 //  undo/redo, right-click menu, menu+tool bar, formula autocomplete,
 //  and in-formula range-picking (cross-tab + foreign IMPORTRANGE hook).
 // ============================================================
-import { colToLetters, addrToA1, MonoWorkbook, MonoSheet, isNumericRaw, canonicalJson } from './model/workbook.js';
-import { UndoJournal, applyInverse, setActiveJournal, setStrictJournal } from './model/undoJournal.js';
+import { colToLetters, addrToA1, MonoWorkbook, MonoSheet, isNumericRaw, canonicalJson, collapsedIndexes, groupsOf, normalizeGroups } from './model/workbook.js';
+import { UndoJournal, applyInverse, setActiveJournal, setStrictJournal, setOrphanHandler, orphanHandler, untracked, META_KEYS } from './model/undoJournal.js';
 import { widgetFor } from './views/grid/cellWidgets.js';
 import * as gridRenderer from './views/grid/renderer.js';
 import { getViewKind } from './views/registry.js';
@@ -17,7 +17,19 @@ import { Engine } from './engine/engine.js';
 import { FormulaAutocomplete } from './autocomplete.js';
 import * as menus from './menus.js';
 import { withDecimals } from './engine/numberFormat.js';
-import { cfStyleFor } from './features/conditionalFormat.js';
+import { cfStyleFor, filterPasses, bandFill } from './features/conditionalFormat.js';
+import { chartTable, chartSeries, chartJsConfig, chartKey, tableChartHtml, DEFAULT_SIZE } from './features/sheetCharts.js';
+import { themeOf, resolveColor, accentPalette, THEME_TYPES, STANDARD_THEME } from './features/theme.js';
+import { isImageValue } from './engine/builtins_misc.js';
+// The image inside a cell; https images come through Mono (CSP: same origin only).
+function cellImageHtml(v) {
+  const src = /^data:/i.test(v.url) ? v.url : '/api/image?url=' + encodeURIComponent(v.url);
+  const size = v.mode === 4 ? `width:${v.w}px;height:${v.h}px` : '';
+  return `<img class="ms-cellimg m${v.mode}" src="${escH(src)}" alt="" loading="lazy" draggable="false" style="${size}">`;
+}
+const SHEET_IMAGE_MAX = 2 * 1024 * 1024;   // bytes; images live inside the workbook
+import { parseA1 } from './scripts/api.js';
+import { readPivotFormula, writePivotFormula, parsePivotSpec, SUMMARIZE, DATE_RULES } from './engine/pivot.js';
 import { toast } from '../ui/toast.js';
 import { registerCommands } from '../ui/commandRegistry.js';
 import { icon } from '../ui/icons.js';
@@ -77,12 +89,20 @@ export class MonoGrid {
     this.editing = false; this.editOrigin = null; this.crossSheet = false;
     this.point = null;                     // {start,end,input} span of an inserted ref
     this.picking = null; this.dragging = false; this.dragKind = null;
-    this.clip = null; this.undoStack = []; this.redoStack = [];
+    this.clip = null;
+    // Undo history belongs to the WORKBOOK, not to this grid. A grid is thrown
+    // away and rebuilt when you switch to the Dashboard and back, or to
+    // another open workbook and back; the history used to go with it, so the
+    // first Ctrl+Z after coming back did nothing. (A workbook reloaded from
+    // the server is a new object and rightly starts with none: the recorded
+    // steps describe the copy that was replaced.)
+    const kept = this.wb._history;
+    this.undoStack = kept ? kept.undo : []; this.redoStack = kept ? kept.redo : [];
     // Undo self-check. Add ?verifyUndo=1 to the URL (or call
     // grid.setVerifyUndo(true)) and every action is checked against a real
     // snapshot, with any cell changed outside a transaction reported the
     // moment it happens. Off by default - it doubles the cost of an edit.
-    try { if (typeof location !== 'undefined' && /[?&]verifyUndo=1/.test(location.search)) this.setVerifyUndo(true); } catch {} this.scripts = null; this.onUseInDashboard = null; this.onSheetListChange = null; this.onImportImage = null; // P20: import-as-new-workbook hook
+    try { if (typeof location !== 'undefined' && /[?&]verifyUndo=1/.test(location.search)) { this.setVerifyUndo(true); window.__monoGrid = this; } } catch {} this.scripts = null; this.onUseInDashboard = null; this.onSheetListChange = null; this.onImportImage = null; // P20: import-as-new-workbook hook
     // Multi-user (UI Plan v3 §5): role-derived UI mode. monoSheets.js
     // overwrites this right after construction; the default keeps the
     // local/offline single-user build behaving exactly as before.
@@ -96,13 +116,24 @@ export class MonoGrid {
     this._fontCache = null;                           // M8: per-sheet font sets (see _fontsForSheet)
     // C1: the browser's print path must see ALL rows — the virtualized grid
     // renders only the viewport window, so print renders fully, then restores.
-    window.addEventListener('beforeprint', () => { if (this._virt) { this._printAll = true; this.render(); } });
-    window.addEventListener('afterprint', () => { if (this._printAll) { this._printAll = false; this.render(); } });
+    // Window/document listeners live as long as this grid: destroy() aborts
+    // them. A replaced grid used to keep handling every key and mouse-up
+    // against the workbook it was built for.
+    this._life = new AbortController(); const life = { signal: this._life.signal };
+    // The undo safety net (see undoJournal.js): a change to this workbook made
+    // with no transaction open - a handler that forgot pushUndo(), or one that
+    // writes after an await or an animation frame - opens one here, so it is
+    // still undoable. Changes to other workbooks are not this grid's history.
+    this._orphan = (sid) => { if (!this.destroyed && this.wb.sheets.some((s) => s.id === sid)) this._openTx(); };
+    setOrphanHandler(this._orphan);
+    window.addEventListener('beforeprint', () => { if (this._virt) { this._printAll = true; this.render(); } }, life);
+    window.addEventListener('afterprint', () => { if (this._printAll) { this._printAll = false; this.render(); } }, life);
     this.ac = new FormulaAutocomplete();
     this.ac.onPick = () => this.syncFromInput(this.editor);
+    this.ac.extra = () => (this.scripts && this.scripts.customFunctionDocs ? this.scripts.customFunctionDocs() : []);   // the workbook's own @customfunction help
     this.activeRenderer = gridRenderer;   // P9 — current renderer def
     this.activeViewSpec = null;           // P9 — active ViewSpec or null (null = default grid)
-    document.addEventListener('mousemove', (e) => this.onDocMove(e));
+    document.addEventListener('mousemove', (e) => this.onDocMove(e), life);
     document.addEventListener('mouseup', () => {
       if (this.dragKind === 'fill') this.commitFill();
       else if (this.dragKind === 'colmove' || this.dragKind === 'rowmove') this.commitHeaderMove();
@@ -110,11 +141,13 @@ export class MonoGrid {
       this.dragging = false; this.dragKind = null; this.picking = null;
       this.stopAutoScroll();
       this.endColResize(); this.endRowResize();
-    });
-    document.addEventListener('keydown', (e) => this.onGlobalKey(e));
+    }, life);
+    document.addEventListener('keydown', (e) => this.onGlobalKey(e), life);
     this.render();
   }
 
+  /** Stop reacting to the page: called when this grid is replaced. */
+  destroy() { this._closeTx(); this.wb._history = { undo: this.undoStack, redo: this.redoStack }; if (orphanHandler() === this._orphan) setOrphanHandler(null); if (this._life) this._life.abort(); this.scripts = null; this.destroyed = true; this._fxPop?.remove(); }
   sheet() { return this.wb.active; }
   sid() { return this.wb.active.id; }
 
@@ -134,7 +167,8 @@ export class MonoGrid {
   }
 
   /* ---------- render ---------- */
-  render() {
+  render() { try { return this._renderNow(); } finally { this._rebaseMeta(); } }
+  _renderNow() {
     const sh = this.sheet();
     // Save scroll position before rebuilding DOM — restored below so that
     // formatting actions (font size, bold, etc.) don't jump the viewport.
@@ -144,7 +178,7 @@ export class MonoGrid {
     // toolbar — like Sheets. It used to be crammed into the toolbar's own
     // flex row via a stretchy center slot, which is what produced the big
     // empty gap and made the toolbar not match the reference screenshot.
-    const fxHTML = `<span class="ms-ref mono" id="msRef">${addrToA1(this.active.r, this.active.c)}</span><span class="ms-fx">fx</span><input class="ms-fxinput" id="msFx" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" data-lpignore="true" data-form-type="other" name="ms-fx-${Math.random().toString(36).slice(2, 8)}" placeholder="${this.access && !this.access.canEdit ? 'read-only — select cells to inspect' : 'value, text, or =formula'}" ${this.access && !this.access.canEdit ? 'disabled' : ''} /><div id="msCellBadges" class="ms-cell-badges"></div>`;
+    const fxHTML = `<button class="ms-mtools" id="msMTools" title="Show tools" aria-label="Show menus and toolbar">${icon('chevron-down', { size: 16 })}</button><span class="ms-ref mono" id="msRef">${addrToA1(this.active.r, this.active.c)}</span><span class="ms-fx">fx</span><input class="ms-fxinput" id="msFx" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" data-lpignore="true" data-form-type="other" name="ms-fx-${Math.random().toString(36).slice(2, 8)}" placeholder="${this.access && !this.access.canEdit ? 'read-only — select cells to inspect' : 'value, text, or =formula'}" ${this.access && !this.access.canEdit ? 'disabled' : ''} /><div id="msCellBadges" class="ms-cell-badges"></div>`;
     const activeSt = sh.getStyle(this.active.r, this.active.c) || {};
     // The find bar is a child of .ms, so the innerHTML below takes it with it,
     // and every sheet tab and view tab goes through here. Note it now and put
@@ -174,6 +208,9 @@ export class MonoGrid {
     // render (backspace, font-size change, etc.).
     // Ctrl+F1 chrome toggle must survive re-renders (render() rebuilds .ms).
     if (this._chromeHidden) this.host.querySelector('.ms')?.classList.add('ms-chrome-hidden');
+    // Phones: menus/toolbar/view tabs stay folded away until the ⌄ button asks for them.
+    if (this._mTools) this.host.querySelector('.ms')?.classList.add('ms-tools-open');
+    this.host.querySelector('#msMTools')?.addEventListener('click', () => this.setPhoneTools(!this._mTools));
     this.scrollEl.style.zoom = (sh.zoom || 100) / 100;
     this.fx = this.host.querySelector('#msFx');
     this.refEl = this.host.querySelector('#msRef');
@@ -212,6 +249,8 @@ export class MonoGrid {
     // to the freshly created #msScroll each render, so it never stacks; it is
     // a cheap no-op while the grid isn't virtualized or a view is active.
     if (this.tableEl) this.scrollEl.addEventListener('scroll', () => this.onViewportScroll(), { passive: true });
+    this._lastY = this.scrollEl.scrollTop;
+    this.scrollEl.addEventListener('scroll', () => this.phoneFocusOnScroll(), { passive: true });
     // Restore scroll position now that #msScroll actually contains the table
     // (and after style.zoom has been applied, so the scroll metrics are in the
     // correct scale). applySelection() below then only scrolls if the active
@@ -219,6 +258,7 @@ export class MonoGrid {
     this.scrollEl.scrollTop  = _savedScrollTop;
     this.scrollEl.scrollLeft = _savedScrollLeft;
     this.applySelection();
+    this.renderSheetCharts();
     {
       const ro = this.access && !this.access.canEdit;
       const meta = menus.allCommandMeta().filter((m) => !ro || MonoGrid.RO_COMMANDS.has(m.cmd));
@@ -284,6 +324,7 @@ export class MonoGrid {
     const sid = sh.id; this._csCache = {};
     const fr = sh.frozen || { rows: 0, cols: 0 };
     const flt = sh.filter; const hiddenRows = this.hiddenRowSet(sh); const hiddenCols = new Set(sh.hiddenCols || []);
+    for (const c of collapsedIndexes(sh.colGroups)) hiddenCols.add(c);
     const covered = new Set(); const span = new Map();
     for (const m of (sh.merges || [])) for (let r = m.r1; r <= m.r2; r++) for (let c = m.c1; c <= m.c2; c++) { if (r === m.r1 && c === m.c1) span.set(r + ',' + c, { rs: m.r2 - m.r1 + 1, cs: m.c2 - m.c1 + 1 }); else covered.add(r + ',' + c); }
     // Column/row sizing: cumulative offsets built from each column's/row's
@@ -304,7 +345,10 @@ export class MonoGrid {
     const visColCount = visCols.length;
     const cw = this.colWindow(sh, visCols, cLeft, colW);
     this._gridCtx = { sid, fr, flt, hiddenRows, hiddenCols, covered, span, colW, rowH, cLeft, rTop, visRows, visCols, visColCount, cw };
-    return `<table class="ms-table${sh.gridlines === false ? ' ms-no-gridlines' : ''}" id="msTable"><thead>${this._theadHTML(sh, this._gridCtx)}</thead><tbody>${this._tbodyHTML(sh, this._gridCtx)}</tbody></table>`;
+    // A workbook with a theme draws its default font and colours from it.
+    const th = this.wb.theme ? themeOf(this.wb) : null;
+    const thStyle = th ? ` style="font-family:${escH(th.font)},var(--font-sans,sans-serif);color:${escH(th.colors.TEXT)};background:${escH(th.colors.BACKGROUND)}"` : '';
+    return `<table class="ms-table${sh.gridlines === false ? ' ms-no-gridlines' : ''}" id="msTable"${thStyle}><thead>${this._theadHTML(sh, this._gridCtx)}</thead><tbody>${this._tbodyHTML(sh, this._gridCtx)}</tbody></table>`;
   }
 
   _theadHTML(sh, ctx) {
@@ -423,6 +467,24 @@ export class MonoGrid {
 
   /* C1: scroll handler — re-windows the tbody at most once per animation
      frame, and only after the viewport left the rendered buffer. */
+  /* ---- phones: give the grid the screen ---- */
+  setPhoneTools(open) {
+    this._mTools = !!open;
+    this.host.querySelector('.ms')?.classList.toggle('ms-tools-open', this._mTools);
+    if (open) document.body.classList.remove('m-focus');
+  }
+  // Scrolling down tucks the topbar + tools away (like a phone browser's address
+  // bar); scrolling back up, or reaching the top, brings the topbar back.
+  phoneFocusOnScroll() {
+    if (!globalThis.matchMedia?.('(max-width:760px)').matches) return;
+    const y = this.scrollEl.scrollTop, dy = y - (this._lastY || 0);
+    if (Math.abs(dy) < 24 && y > 8) return;
+    this._lastY = y;
+    const down = dy > 0 && y > 8;
+    document.body.classList.toggle('m-focus', down);
+    if (down && this._mTools) this.setPhoneTools(false);
+  }
+
   onViewportScroll() {
     const wide = this._gridCtx && this._gridCtx.cw && this._gridCtx.cw.on;
     if ((!this._virt && !wide) || this._scrollWin) return;
@@ -546,6 +608,9 @@ export class MonoGrid {
       // Right-click on a cell already inside the current selection → preserve the
       // selection so the context menu can operate on the whole range.
       if (e.button === 2 && this.inSel(+td.dataset.r, +td.dataset.c)) return;
+      // Touch: double-tap is unreliable on phones, so tapping the already-selected
+      // cell starts editing it (opens the keyboard).
+      if (globalThis.matchMedia?.('(pointer:coarse)').matches && !this.editing && this.selKind === 'cell' && this.anchor.r === this.active.r && this.anchor.c === this.active.c && this.active.r === +td.dataset.r && this.active.c === +td.dataset.c) return this.beginEdit();
       this.onCellDown(+td.dataset.r, +td.dataset.c, e);
     });
     this.tableEl.addEventListener('dblclick', (e) => {
@@ -553,7 +618,18 @@ export class MonoGrid {
       const rowRz = e.target.closest('.ms-row-resize'); if (rowRz) { e.stopPropagation(); return this.autoFitRow(+rowRz.dataset.resizeR); }
       const td = e.target.closest('td.ms-cell'); if (td) { this.select(+td.dataset.r, +td.dataset.c); this.beginEdit(); }
     });
+    // Long-press = right-click on touch screens. iOS Safari never fires
+    // 'contextmenu', so synthesise one after 550ms of a still finger.
+    let lp = null;
+    const lpCancel = () => { clearTimeout(lp); lp = null; };
+    this.tableEl.addEventListener('touchstart', (e) => {
+      lpCancel(); if (e.touches.length !== 1) return;
+      const t = e.touches[0], target = e.target;
+      lp = setTimeout(() => { lp = null; target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: t.clientX, clientY: t.clientY })); }, 550);
+    }, { passive: true });
+    ['touchmove', 'touchend', 'touchcancel'].forEach((ev) => this.tableEl.addEventListener(ev, lpCancel, { passive: true }));
     this.tableEl.addEventListener('contextmenu', (e) => {
+      if (e.isTrusted) lpCancel();          // Android fired its own — don't open twice
       e.preventDefault();
       // Right-click reacts differently depending on what was clicked — a
       // plain cell, a row number, or a column letter — matching Google
@@ -851,6 +927,8 @@ export class MonoGrid {
     let inner;
     if (sh.showFormulas && raw && raw[0] === '=') inner = escH(raw);
     else inner = escH(this.engine.getDisplay(sid, r, c)).replace(/\n/g, '<br>'); // Alt+Enter in-cell newlines
+    // =IMAGE(...) and images placed in cells: draw the picture (raw check first keeps this free for other cells)
+    if (!sh.showFormulas && raw && raw[0] === '=' && /IMAGE\s*\(/i.test(raw)) { const v = this.engine.getValue(sid, r, c); if (isImageValue(v)) inner = cellImageHtml(v); }
     if (dv && dv.kind === 'checkbox') inner = `<input type="checkbox" class="ms-chk"${String(this.engine.getValue(sid, r, c)).toUpperCase() === 'TRUE' ? ' checked' : ''}>`;
     else if (dv && dv.kind === 'list') inner += `<span class="ms-dv">${icon('chevron-down', { size: 9 })}</span>`;
     else {
@@ -866,6 +944,7 @@ export class MonoGrid {
     return inner;
   }
   paintCell(r, c) {
+    if (this.sheet().charts && this.sheet().charts.length) this.queueChartRefresh();   // images don't depend on cells
     const td = this.cellAt(r, c); if (!td) return; const sid = this.sid();
     const stObj = this.sheet().getStyle(r, c);
     td.innerHTML = this.cellInnerHtml(sid, r, c, { stObj });
@@ -955,6 +1034,13 @@ export class MonoGrid {
     this.tableEl.querySelectorAll('th.ms-colh').forEach((th) => { const c = +th.dataset.c; if (c >= c1 && c <= c2) th.classList.add('hl'); });
     this.tableEl.querySelectorAll('th.ms-rowh').forEach((th) => { const r = +th.dataset.r; if (r >= r1 && r <= r2) th.classList.add('hl'); });
     this.refEl.textContent = (r1 === r2 && c1 === c2) ? addrToA1(r1, c1) : addrToA1(r1, c1) + ':' + addrToA1(r2, c2);
+    // onSelectionChange: only when the selection really moved, never on the
+    // first paint or a redraw of the same selection.
+    if (this.scripts && this.scripts.fireSelection) {
+      const key = this.sid() + '|' + r1 + ',' + c1 + ':' + r2 + ',' + c2;
+      if (key !== this._lastSelKey) { const first = this._lastSelKey == null; this._lastSelKey = key; if (!first) this.scripts.fireSelection({ sid: this.sid(), r1, c1, r2, c2 }); }
+      if (this.scripts.recording && this._recSel !== key) { this._recSel = key; this.scripts.record({ code: "spreadsheet.getRange('" + ((r1 === r2 && c1 === c2) ? addrToA1(r1, c1) : addrToA1(r1, c1) + ':' + addrToA1(r2, c2)) + "').activate();" }); }
+    }
     if (!this.editing) this.fx.value = this.engine.getRaw(this.sid(), aa.r, aa.c);
     this.refreshBadges();
     this.positionFillHandle();
@@ -970,6 +1056,7 @@ export class MonoGrid {
   /* ---------- keyboard ---------- */
   onGlobalKey(e) {
     if (this.editing) return;
+    if (this.scripts && this.scripts.handleKey && this.scripts.handleKey(e)) return;   // Ctrl+Alt+Shift+N macros
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') && e.target.id !== 'msScroll') return;
     const k = e.key, ctrl = e.ctrlKey || e.metaKey;
     if (ctrl && (k === 'z' || k === 'Z')) { e.preventDefault(); return this.undo(); }
@@ -1037,6 +1124,8 @@ export class MonoGrid {
     if (ctrl && (k === 'i' || k === 'I')) { e.preventDefault(); return this.toggleStyle('i'); }
     if (ctrl && (k === 'u' || k === 'U')) { e.preventDefault(); return this.toggleStyle('u'); }
     if (alt && shift && code === 'Digit5') { e.preventDefault(); return this.toggleStyle('s'); }
+    // Sheets: Alt+Shift+→ groups, Alt+Shift+← ungroups (rows, or columns when whole columns are selected)
+    if (alt && shift && !ctrl && (k === 'ArrowRight' || k === 'ArrowLeft')) { e.preventDefault(); const { r1, r2 } = this.rect(); const cols = r1 === 0 && r2 >= this.sheet().rows - 1; return this.shiftGroup(cols ? 'col' : 'row', k === 'ArrowRight' ? 1 : -1); }
 
     /* ---- number formats (Excel Ctrl+Shift+1..6 / ~) + Format cells (Ctrl+1) ---- */
     if (ctrl && shift && code === 'Digit1') { e.preventDefault(); return this.setNumberFormat('number'); }
@@ -1183,10 +1272,14 @@ export class MonoGrid {
     if (o.sid === this.sid() && !this.validateValue(o.sid, o.r, o.c, val)) { const dv = this.validationAt(o.sid, o.r, o.c); this.editing = false; this.crossSheet = false; this.editor.style.display = 'none'; this.point = null; this.ac.hide(); this.fx.value = this.engine.getRaw(o.sid, o.r, o.c); this.focusGrid(); toast('Invalid entry' + (dv && dv.values ? ' — choose: ' + dv.values.join(', ') : '')); return; }
     this.editing = false; this.crossSheet = false; this.editor.style.display = 'none'; this.point = null; this.ac.hide();
     this.pushUndo();
+    const oldValue = this.scripts ? this.engine.getDisplay(o.sid, o.r, o.c) : undefined;
     const { changed } = this.engine.setRaw(o.sid, o.r, o.c, val);
     if (o.sid !== this.sid()) { this.wb.setActive(o.sid); this.save(); this.render(); }
     else { if (this.engine.spills.size || this.sheet().conditionalFormats.length) this.render(); else { for (const ch of changed) if (ch.sid === this.sid()) this.paintCell(ch.r, ch.c); this.save(); this.focusGrid(); } }
-    if (this.scripts) this.scripts.fireEdit({ range: addrToA1(o.r, o.c), value: this.engine.getValue(o.sid, o.r, o.c) });
+    if (this.scripts) {
+      this.scripts.fireEdit({ sid: o.sid, r1: o.r, c1: o.c, r2: o.r, c2: o.c, oldValue });
+      this.scripts.record && this.scripts.recording && this.scripts.record({ code: (val && String(val)[0] === '=' ? 'spreadsheet.getCurrentCell().setFormula(' : 'spreadsheet.getCurrentCell().setValue(') + JSON.stringify(val) + ');' });
+    }
   }
   cancelEdit() { this.editing = false; this.crossSheet = false; this.editor.style.display = 'none'; this.point = null; this.ac.hide(); this.fx.value = this.engine.getRaw(this.sid(), this.active.r, this.active.c); this.focusGrid(); }
 
@@ -1237,6 +1330,7 @@ export class MonoGrid {
     this.engine.setCellsBatch(sid, list);
     this.anchor = { r: tr, c: tc }; this.active = { r: tr + rows.length - 1, c: tc + (rows[0] ? rows[0].length : 1) - 1 }; this.selKind = 'cell';
     this.save(); this.render();
+    if (this.scripts && list.length) this.scripts.fireEdit({ sid, r1: tr, c1: tc, r2: this.active.r, c2: this.active.c });
   }
   // Edit → Paste special → Values only [Ctrl+Shift+V] — computed values,
   // no formulas, no formatting.
@@ -1662,7 +1756,7 @@ export class MonoGrid {
     const pan = document.createElement('div'); pan.className = 'ms-bdx'; pan.id = 'msBdrPan';
     pan.innerHTML = `
       <div class="ms-bdx-head">
-        <div><div class="ms-bdx-title">Border</div><div class="ms-bdx-sub">Start from a style, refine on the right</div></div>
+        <div><div class="ms-bdx-title">Border</div><div class="ms-bdx-sub">Start from a style, then fine-tune it</div></div>
         <button class="ms-bdx-close" data-close>${closeSvg}</button>
       </div>
       <div class="ms-bdx-body">
@@ -1818,6 +1912,7 @@ export class MonoGrid {
     for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) { if (this.engine.getRaw(sid, r, c) === '') continue; if (sh.isProtected(r, c)) { blocked = true; continue; } list.push({ r, c, raw: '' }); }
     if (blocked && !list.length) { toast('This range is protected — Data ▸ Unprotect range to edit it'); return; }
     if (!list.length) return; this.pushUndo(); this.engine.setCellsBatch(sid, list); this.save(); this.render();
+    if (this.scripts) { this.scripts.fireEdit({ sid, r1, c1, r2, c2 }); if (this.scripts.recording) this.scripts.record({ code: "spreadsheet.getActiveRangeList().clear({contentsOnly: true, skipFilteredRows: true});" }); }
   }
 
   /* ---------- structural ---------- */
@@ -1881,6 +1976,9 @@ export class MonoGrid {
 
   _closeTx() {
     if (!this._journal || !this._journal.open) return;
+    try { this._closeTxNow(); } finally { this._rebaseMeta(); }
+  }
+  _closeTxNow() {
     const tx = this._journal.commit(this.wb);
     setActiveJournal(null);
     const before = this._verifyBefore; this._verifyBefore = null;
@@ -1915,6 +2013,391 @@ export class MonoGrid {
 
   // Undo and redo are the same operation: apply an inverse while journalling,
   // and the transaction that falls out is the step back the other way.
+  /** A Mono Scripts run finished: its whole transaction is one undo step. */
+  /** Custom-formula conditional format: the rule's formula is written for
+   *  the range's top-left cell and shifts per cell, like Sheets. Translation
+   *  is memoised: a repaint evaluates it for every visible cell. */
+  _cfEval(sid, r, c, f, rule) {
+    const dr = r - rule.range.r1, dc = c - rule.range.c1;
+    const key = f + '\u0000' + dr + ',' + dc;
+    const memo = this._cfMemo || (this._cfMemo = new Map());
+    let text = memo.get(key);
+    if (text === undefined) { text = this.engine.translateFormula('=' + String(f).replace(/^=/, ''), dr, dc); if (memo.size > 20000) memo.clear(); memo.set(key, text); }
+    return this.engine.evalFormulaAt(sid, r, c, text);
+  }
+  /* ---------- Charts on the sheet (Insert -> Chart) ----------
+     Each chart is a frame in an overlay inside #msScroll, positioned from its
+     anchor cell, so it scrolls with the cells. Frames are kept between
+     renders and a chart is redrawn only when its data or settings change. */
+  /* Objects over the grid: charts and images (sheet.charts / sheet.images). */
+  renderSheetCharts() {
+    const sh = this.sheet(); const ctx = this._gridCtx;
+    const objs = this.activeViewSpec ? [] : [...(sh.charts || []).map((o) => ['charts', o]), ...(sh.images || []).map((o) => ['images', o]), ...(sh.slicers || []).map((o) => ['slicers', o])];
+    this._chartEls = this._chartEls || new Map();
+    for (const [id, rec] of this._chartEls) if (!objs.some(([, o]) => o.id === id) || rec.sid !== sh.id) { if (rec.chart) rec.chart.destroy(); rec.el.remove(); this._chartEls.delete(id); }
+    if (!objs.length || !ctx || !this.scrollEl) return;
+    const ro = this.access && !this.access.canEdit;
+    for (const [kind, ob] of objs) {
+      let rec = this._chartEls.get(ob.id);
+      if (!rec) {
+        const el = document.createElement('div'); el.className = 'ms-chart' + (kind === 'images' ? ' ms-image' : kind === 'slicers' ? ' ms-slicer' : ''); el.dataset.chart = ob.id;
+        const editBtn = `<button class="ms-chart-btn" data-chart-act="edit" title="${kind === 'charts' ? 'Edit chart' : kind === 'images' ? 'Alt text and script' : 'Edit slicer'}">${icon('edit', { size: 13 })}</button>`;
+        const body = kind === 'charts' ? '<canvas></canvas>' : kind === 'images' ? '<img alt="" draggable="false">' : '<div class="ms-slicer-title"></div><button class="ms-slicer-pick" data-chart-act="pick"></button>';
+        el.innerHTML = `<div class="ms-chart-bar">${ro ? '' : editBtn + `<button class="ms-chart-btn" data-chart-act="delete" title="Delete">${icon('trash', { size: 13 })}</button>`}</div><div class="ms-chart-body">${body}</div>${ro ? '' : '<span class="ms-chart-grip" data-chart-act="resize" title="Resize"></span>'}`;
+        rec = { el, chart: null, key: null, sid: sh.id, kind }; this._chartEls.set(ob.id, rec);
+        this.wireChartFrame(el, ob.id, kind, ro);
+      }
+      if (rec.el.parentNode !== this.scrollEl) this.scrollEl.appendChild(rec.el);
+      const a = ob.anchor || { r: 0, c: 0, dx: 0, dy: 0 };
+      Object.assign(rec.el.style, { left: (ctx.cLeft(a.c) + (a.dx || 0)) + 'px', top: (ctx.rTop(a.r) + (a.dy || 0)) + 'px', width: (ob.w || DEFAULT_SIZE.w) + 'px', height: (ob.h || DEFAULT_SIZE.h) + 'px' });
+      if (kind === 'charts') this.drawSheetChart(ob, rec);
+      else if (kind === 'slicers') {
+        const hdr = ob.col == null ? '' : String(this.engine.getDisplay(sh.id, ob.range.r1, ob.col) || '');
+        const tt = rec.el.querySelector('.ms-slicer-title'); tt.textContent = ob.title || hdr || 'Slicer';
+        // The title's alignment and text style, as scripts (Slicer.setTitleTextStyle) set them.
+        const ts = ob.titleStyle || {};
+        Object.assign(tt.style, { textAlign: ob.titleAlign || '', fontWeight: ts.b ? '700' : '', fontStyle: ts.i ? 'italic' : '', color: ts.fg || '', fontSize: ts.fs ? ts.fs + 'px' : '', fontFamily: ts.ff || '', textDecoration: [ts.u ? 'underline' : '', ts.s ? 'line-through' : ''].filter(Boolean).join(' ') });
+        const hid = (ob.criteria && ob.criteria.hidden) || [];
+        rec.el.querySelector('.ms-slicer-pick').textContent = ob.col == null ? 'Choose a column' : ob.criteria && (hid.length || ob.criteria.criteria) ? (hid.length ? hid.length + ' hidden' : 'Filtered by condition') : 'All';
+        rec.el.style.background = ob.bg || '';
+      } else { const img = rec.el.querySelector('img'); if (img.getAttribute('src') !== ob.src) img.setAttribute('src', ob.src); img.alt = ob.altTitle || ob.altDesc || ''; rec.el.title = ob.script && !ro ? 'Click to run ' + ob.script + ' (drag to move)' : (ob.altTitle || ''); rec.el.classList.toggle('has-script', !!ob.script); }
+    }
+  }
+  drawSheetChart(ch, rec) {
+    const ctx = this._gridCtx;
+    const hidden = ctx ? (s, kind, i) => s === this.sid() && (kind === 'row' ? ctx.hiddenRows : ctx.hiddenCols).has(i) : null;
+    const table = chartTable(ch, (s, r, c) => this.engine.getValue(s, r, c), this.sid(), hidden);
+    if (ch.type === 'TABLE') {
+      // Nothing to plot: a table chart is the data, drawn as a table. Cells
+      // are shown as the sheet shows them (dates, currency), not as raw numbers.
+      const shown = chartTable(ch, (s, r, c) => this.engine.getDisplay(s, r, c), this.sid(), hidden);
+      const html = tableChartHtml(ch, table.map((row, r) => row.map((v, c) => (typeof v === 'number' ? v : shown[r][c]))), (v) => (v == null ? '' : String(v)));
+      const tkey = 'table:' + html;
+      if (rec.key === tkey) return;
+      rec.key = tkey; if (rec.chart) { rec.chart.destroy(); rec.chart = null; }
+      rec.el.querySelector('.ms-chart-body').innerHTML = html;
+      return;
+    }
+    const data = chartSeries(ch, table);
+    const key = chartKey(ch, data) + JSON.stringify(this.wb.theme || null);
+    if (rec.key === key && rec.chart) return;
+    rec.key = key;
+    const ChartJs = globalThis.Chart;
+    const body = rec.el.querySelector('.ms-chart-body');
+    if (!ChartJs) { body.textContent = 'Charts need Chart.js, which did not load (offline?).'; return; }
+    if (rec.chart) { rec.chart.destroy(); rec.chart = null; }
+    if (!data.series.length) { body.innerHTML = '<div class="ms-chart-empty">No numbers to chart in this range</div><canvas></canvas>'; return; }
+    if (!body.querySelector('canvas') || body.querySelector('.ms-chart-empty')) body.innerHTML = '<canvas></canvas>';
+    rec.chart = new ChartJs(body.querySelector('canvas'), chartJsConfig(ch, data, accentPalette(this.wb)));
+  }
+  queueChartRefresh() {
+    if (this._chartQueued) return; this._chartQueued = true;
+    const run = () => { this._chartQueued = false; const sh = this.sheet(); for (const ch of sh.charts || []) { const rec = this._chartEls && this._chartEls.get(ch.id); if (rec) this.drawSheetChart(ch, rec); } };
+    (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : setTimeout)(run);
+  }
+  chartById(id, kind = 'charts') { return (this.sheet()[kind] || []).find((c) => c.id === id); }
+  /** Cell under a point in #msScroll's content coordinates. */
+  cellAtOffset(x, y) {
+    const ctx = this._gridCtx; let r = ctx.visRows[0] || 0, c = ctx.visCols[0] || 0;
+    for (const rr of ctx.visRows) { if (ctx.rTop(rr) <= y) r = rr; else break; }
+    for (const cc of ctx.visCols) { if (ctx.cLeft(cc) <= x) c = cc; else break; }
+    return { r, c, dx: Math.round(x - ctx.cLeft(c)), dy: Math.round(y - ctx.rTop(r)) };
+  }
+  wireChartFrame(el, id, kind = 'charts', ro = false) {
+    // the cell under the object must not be selected or edited through it
+    for (const t of ['mousedown', 'mouseup', 'contextmenu']) el.addEventListener(t, (e) => e.stopPropagation());
+    // An image with an assigned script runs it on click, like Sheets.
+    const runScript = () => { const ob = this.chartById(id, kind); if (ob && ob.script && this.scripts) this.scripts.run(ob.script, { type: 'Image' }); };
+    if (ro) { el.addEventListener('click', runScript); return; }
+    el.addEventListener('pointerdown', (e) => {
+      const act = e.target.closest('[data-chart-act]')?.dataset.chartAct;
+      if (act === 'edit' || act === 'delete' || act === 'pick') return;
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      const ch = this.chartById(id, kind); if (!ch) return;
+      const sx = e.clientX, sy = e.clientY, x0 = el.offsetLeft, y0 = el.offsetTop, w0 = el.offsetWidth, h0 = el.offsetHeight;
+      const resize = act === 'resize'; let moved = false;
+      el.setPointerCapture(e.pointerId); el.classList.add('dragging');
+      const move = (ev) => {
+        const dx = ev.clientX - sx, dy = ev.clientY - sy; if (Math.abs(dx) + Math.abs(dy) > 2) moved = true;
+        const minW = kind === 'charts' ? 160 : 16, minH = kind === 'charts' ? 120 : 16;
+        if (resize) { el.style.width = Math.max(minW, w0 + dx) + 'px'; el.style.height = Math.max(minH, h0 + dy) + 'px'; const rec = this._chartEls.get(id); if (rec && rec.chart) rec.chart.resize(); }
+        else { el.style.left = Math.max(46, x0 + dx) + 'px'; el.style.top = Math.max(30, y0 + dy) + 'px'; }
+      };
+      const up = () => {
+        el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.classList.remove('dragging');
+        if (!moved) { if (!resize) runScript(); return; }
+        this.pushUndo();
+        const c2 = this.chartById(id, kind); if (!c2) return;
+        if (resize) { c2.w = el.offsetWidth; c2.h = el.offsetHeight; }
+        else c2.anchor = this.cellAtOffset(el.offsetLeft, el.offsetTop);
+        this.sheet()[kind] = [...this.sheet()[kind]];
+        this.save(); this.render();
+      };
+      el.addEventListener('pointermove', move); el.addEventListener('pointerup', up);
+    });
+    el.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-chart-act]')?.dataset.chartAct;
+      if (act === 'delete') { this.pushUndo(); this.sheet()[kind] = this.sheet()[kind].filter((c) => c.id !== id); this.save(); this.render(); toast({ charts: 'Chart', images: 'Image', slicers: 'Slicer' }[kind] + ' deleted — Ctrl+Z brings it back'); }
+      else if (act === 'edit') this.editSheetObject(kind, id);
+      else if (act === 'pick') this.openSlicerValues(id, e.target.closest('[data-chart-act]'));
+    });
+    el.addEventListener('dblclick', (e) => { e.stopPropagation(); this.editSheetObject(kind, id); });
+  }
+  /** Insert -> Image: a picture from this computer, placed over the active cell. */
+  insertSheetImage() {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/png,image/jpeg,image/gif,image/webp,image/svg+xml';
+    inp.onchange = () => {
+      const f = inp.files && inp.files[0]; if (!f) return;
+      if (f.size > SHEET_IMAGE_MAX) { toast('Images up to 2 MB can be placed on a sheet'); return; }
+      const rd = new FileReader();
+      rd.onload = () => {
+        const src = String(rd.result); const im = new Image();
+        im.onload = () => {
+          const k = Math.min(1, 480 / (im.naturalWidth || 480), 360 / (im.naturalHeight || 360));
+          const sh = this.sheet(); this.pushUndo();
+          sh.images = [...(sh.images || []), { id: 'img' + Date.now().toString(36), src, anchor: { r: this.active.r, c: this.active.c, dx: 0, dy: 0 }, w: Math.round((im.naturalWidth || 200) * k), h: Math.round((im.naturalHeight || 150) * k), natW: im.naturalWidth, natH: im.naturalHeight, altTitle: f.name }];
+          this.save(); this.render();
+        };
+        im.onerror = () => toast('That file is not an image Mono can show');
+        im.src = src;
+      };
+      rd.readAsDataURL(f);
+    };
+    inp.click();
+  }
+  editSheetImage(id) {
+    const ob = this.chartById(id, 'images'); if (!ob) return;
+    const m = this.modal(`<h3>Image</h3>
+      <div class="form-row"><label for="imTitle">Alt text title</label><input id="imTitle" value="${escH(ob.altTitle || '')}"></div>
+      <div class="form-row"><label for="imDesc">Alt text description</label><input id="imDesc" value="${escH(ob.altDesc || '')}"></div>
+      <div class="form-row"><label for="imScript">Run script function on click</label><input id="imScript" value="${escH(ob.script || '')}" placeholder="e.g. sendReport" spellcheck="false"></div>
+      <div class="modal-actions"><button class="btn btn-ghost" id="imReset">Original size</button><button class="btn btn-ghost" id="imCancel">Cancel</button><button class="btn btn-primary" id="imOk">Save</button></div>`);
+    m.querySelector('#imCancel').onclick = () => m.remove();
+    const commit = (fn) => { this.pushUndo(); const o = this.chartById(id, 'images'); if (o) fn(o); this.sheet().images = [...this.sheet().images]; m.remove(); this.save(); this.render(); };
+    m.querySelector('#imReset').onclick = () => commit((o) => { if (o.natW) { o.w = o.natW; o.h = o.natH; } });
+    m.querySelector('#imOk').onclick = () => {
+      const fn = m.querySelector('#imScript').value.trim();
+      if (fn && !/^[A-Za-z_$][\w$]*$/.test(fn)) { toast('Use a function name like sendReport'); return; }
+      commit((o) => { o.altTitle = m.querySelector('#imTitle').value; o.altDesc = m.querySelector('#imDesc').value; if (fn) o.script = fn; else delete o.script; });
+    };
+  }
+  editSheetObject(kind, id) { if (kind === 'charts') this.editSheetChart(id); else if (kind === 'images') this.editSheetImage(id); else this.editSlicer(id); }
+  /* ---------- Data -> Add a slicer ---------- */
+  addSlicer() {
+    const sh = this.sheet(); let { r1, c1, r2, c2 } = this.rect();
+    if (r1 === r2 && c1 === c2) { if (sh.filter && sh.filter.range) ({ r1, c1, r2, c2 } = sh.filter.range); else { const ext = this.usedExtent(); if (ext.r < 1) { toast('Select the data to slice first'); return; } r1 = 0; c1 = 0; r2 = ext.r; c2 = ext.c; } }
+    const id = 'slicer' + Date.now().toString(36);
+    this.pushUndo();
+    sh.slicers = [...(sh.slicers || []), { id, range: { r1, c1, r2, c2 }, col: this.active.c >= c1 && this.active.c <= c2 ? this.active.c : c1, criteria: null, anchor: { r: r1, c: Math.min(c2 + 2, sh.cols - 1), dx: 0, dy: 0 }, w: 200, h: 64 }];
+    this.save(); this.render(); this.editSlicer(id);
+  }
+  editSlicer(id) {
+    const sl = this.chartById(id, 'slicers'); if (!sl) return; const sid = this.sid();
+    const g = sl.range; const opts = []; for (let c = g.c1; c <= g.c2; c++) opts.push(`<option value="${c}"${c === sl.col ? ' selected' : ''}>${escH(String(this.engine.getDisplay(sid, g.r1, c) || 'Column ' + addrToA1(0, c).replace(/\d+$/, '')))}</option>`);
+    const m = this.modal(`<h3>Slicer</h3>
+      <div class="form-row"><label for="slRange">Data range</label><input id="slRange" value="${escH(addrToA1(g.r1, g.c1) + ':' + addrToA1(g.r2, g.c2))}" spellcheck="false"></div>
+      <div class="form-row"><label for="slCol">Column</label><select id="slCol">${opts.join('')}</select></div>
+      <div class="form-row"><label for="slTitle">Title</label><input id="slTitle" value="${escH(sl.title || '')}" placeholder="the column's header"></div>
+      <div class="modal-actions"><button class="btn btn-ghost" id="slCancel">Cancel</button><button class="btn btn-primary" id="slOk">Save</button></div>`);
+    m.querySelector('#slCancel').onclick = () => m.remove();
+    m.querySelector('#slOk').onclick = () => {
+      const r = parseA1(m.querySelector('#slRange').value.trim()); if (!r || r.sheet || r.r2 == null || r.c2 == null) { toast('Use a range on this sheet, like A1:D100'); return; }
+      const col = Number(m.querySelector('#slCol').value);
+      this.pushUndo(); const o = this.chartById(id, 'slicers'); if (!o) { m.remove(); return; }
+      o.range = { r1: r.r1, c1: r.c1, r2: r.r2, c2: r.c2 };
+      if (col !== o.col || col < r.c1 || col > r.c2) { o.col = col >= r.c1 && col <= r.c2 ? col : r.c1; o.criteria = null; }
+      const t = m.querySelector('#slTitle').value.trim(); if (t) o.title = t; else delete o.title;
+      this.sheet().slicers = [...this.sheet().slicers]; m.remove(); this.save(); this.render();
+    };
+  }
+  /** The slicer's values checklist: unticked values are hidden, like the filter menu. */
+  openSlicerValues(id, anchorEl) {
+    const sl = this.chartById(id, 'slicers'); if (!sl || sl.col == null) { this.editSlicer(id); return; }
+    const sid = this.sid(); const vals = []; const seen = new Set();
+    for (let r = sl.range.r1 + 1; r <= sl.range.r2; r++) { const v = String(this.engine.getDisplay(sid, r, sl.col)); if (!seen.has(v)) { seen.add(v); vals.push(v); } }
+    vals.sort(); const hidden = new Set((sl.criteria && sl.criteria.hidden) || []);
+    document.getElementById('msFilt')?.remove();
+    const el = document.createElement('div'); el.className = 'ms-filtpop'; el.id = 'msFilt';
+    el.innerHTML = `<div class="ms-filt-row"><button class="xmini" data-all="1">Select all</button><button class="xmini" data-all="0">Clear</button></div><div class="ms-filt-list">${vals.map((v, i) => `<label><input type="checkbox" data-v="${i}" ${hidden.has(v) ? '' : 'checked'}> ${escH(v === '' ? '(blank)' : v)}</label>`).join('')}</div><div class="ms-filt-row" style="justify-content:flex-end"><button class="btn btn-primary xmini" data-ok="1">OK</button></div>`;
+    document.body.appendChild(el); const rect = anchorEl.getBoundingClientRect(); el.style.left = Math.min(rect.left, innerWidth - 230) + 'px'; el.style.top = Math.min(rect.bottom, innerHeight - 260) + 'px';
+    el.querySelectorAll('[data-all]').forEach((b) => b.onclick = () => el.querySelectorAll('.ms-filt-list input').forEach((i) => { i.checked = b.dataset.all === '1'; }));
+    el.querySelector('[data-ok]').onclick = () => {
+      const hide = []; el.querySelectorAll('.ms-filt-list input').forEach((inp) => { if (!inp.checked) hide.push(vals[+inp.dataset.v]); });
+      this.pushUndo(); const o = this.chartById(id, 'slicers'); if (o) { o.criteria = hide.length ? { hidden: hide } : null; this.sheet().slicers = [...this.sheet().slicers]; }
+      this.save(); el.remove(); this.render();
+    };
+    setTimeout(() => document.addEventListener('mousedown', function h(ev) { if (!el.contains(ev.target)) { el.remove(); document.removeEventListener('mousedown', h); } }), 0);
+  }
+  insertSheetChart() {
+    const sh = this.sheet(); let { r1, c1, r2, c2 } = this.rect();
+    if (r1 === r2 && c1 === c2) { const ext = this.usedExtent(); if (ext.r < 1) { toast('Select the data to chart first'); return; } r1 = 0; c1 = 0; r2 = ext.r; c2 = ext.c; }
+    const id = 'chart' + Date.now().toString(36);
+    const ch = { id, type: 'COLUMN', ranges: [{ r1, c1, r2, c2 }], anchor: { r: r1, c: Math.min(c2 + 2, sh.cols - 1), dx: 0, dy: 0 }, w: DEFAULT_SIZE.w, h: DEFAULT_SIZE.h, options: {} };
+    this.pushUndo(); sh.charts = [...(sh.charts || []), ch]; this.save(); this.render();
+    this.editSheetChart(id);
+  }
+  editSheetChart(id) {
+    const ch = this.chartById(id); if (!ch) return;
+    const o = ch.options || {};
+    const rangeText = (ch.ranges || []).map((g) => addrToA1(g.r1, g.c1) + ':' + addrToA1(g.r2, g.c2)).join(', ');
+    const sel = (name, opts, cur) => `<select id="${name}">${opts.map(([v, l]) => `<option value="${v}"${String(v) === String(cur) ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+    const m = this.modal(`<h3>Chart</h3>
+      <div class="form-row"><label for="chType">Chart type</label>${sel('chType', [['COLUMN', 'Column'], ['BAR', 'Bar'], ['LINE', 'Line'], ['AREA', 'Area'], ['PIE', 'Pie'], ['SCATTER', 'Scatter'], ['COMBO', 'Combo (columns + line)'], ['HISTOGRAM', 'Histogram'], ['TABLE', 'Table']], ch.type)}</div>
+      <div class="form-row"><label for="chRange">Data range</label><input id="chRange" value="${escH(rangeText)}" spellcheck="false"></div>
+      <div class="form-row"><label for="chTitle">Title</label><input id="chTitle" value="${escH(o.title || '')}"></div>
+      <div class="form-row"><label for="chLegend">Legend</label>${sel('chLegend', [['', 'Automatic'], ['top', 'Top'], ['bottom', 'Bottom'], ['right', 'Right'], ['left', 'Left'], ['none', 'None']], (o.legend && o.legend.position) || '')}</div>
+      <div class="form-row"><label class="ss-check"><input type="checkbox" id="chStack" ${o.isStacked ? 'checked' : ''}> Stacked</label><label class="ss-check"><input type="checkbox" id="chHead" ${ch.numHeaders === 0 ? '' : 'checked'}> Use first row as headers</label></div>
+      <div class="modal-actions"><button class="btn btn-ghost" id="chCancel">Cancel</button><button class="btn btn-primary" id="chOk">Save</button></div>`);
+    m.querySelector('#chCancel').onclick = () => m.remove();
+    m.querySelector('#chOk').onclick = () => {
+      const ranges = [];
+      for (const part of m.querySelector('#chRange').value.split(',').map((x) => x.trim()).filter(Boolean)) {
+        const g = parseA1(part); if (!g || g.sheet) { toast('Use ranges on this sheet, like A1:C10'); return; }
+        ranges.push({ r1: g.r1, c1: g.c1, r2: g.r2 == null ? this.sheet().rows - 1 : g.r2, c2: g.c2 == null ? this.sheet().cols - 1 : g.c2 });
+      }
+      if (!ranges.length) { toast('Give the chart a data range'); return; }
+      this.pushUndo();
+      const c2 = this.chartById(id); if (!c2) { m.remove(); return; }
+      c2.type = m.querySelector('#chType').value; c2.ranges = ranges;
+      const opts = { ...(c2.options || {}) };
+      const title = m.querySelector('#chTitle').value.trim(); if (title) opts.title = title; else delete opts.title;
+      const lg = m.querySelector('#chLegend').value; if (lg) opts.legend = { ...(opts.legend || {}), position: lg }; else delete opts.legend;
+      if (m.querySelector('#chStack').checked) opts.isStacked = true; else delete opts.isStacked;
+      c2.options = opts; if (m.querySelector('#chHead').checked) delete c2.numHeaders; else c2.numHeaders = 0;
+      this.sheet().charts = [...this.sheet().charts];
+      m.remove(); this.save(); this.render();
+    };
+  }
+  /* ---------- Data -> Pivot table ----------
+     A pivot is one =PIVOT_TABLE(...) formula that spills (engine/pivot.js).
+     On a pivot cell this edits it; elsewhere it makes a new "Pivot Table N"
+     sheet from the selection (or the used range), like Sheets. */
+  openPivotEditor() {
+    const sh = this.sheet(); const sid = sh.id;
+    const here = readPivotFormula(sh.getRaw(this.active.r, this.active.c));
+    let target = here ? { sid, r: this.active.r, c: this.active.c } : null;
+    let spec = here;
+    if (!spec) {
+      let { r1, c1, r2, c2 } = this.rect();
+      if (r1 === r2 && c1 === c2) { const ext = this.usedExtent(); if (ext.r < 1) { toast('Select the data for the pivot table first'); return; } r1 = 0; c1 = 0; r2 = ext.r; c2 = ext.c; }
+      const q = /^[A-Za-z_][A-Za-z0-9_]*$/.test(sh.name) ? sh.name : "'" + sh.name.replace(/'/g, "''") + "'";
+      spec = { source: q + '!' + addrToA1(r1, c1) + ':' + addrToA1(r2, c2), rows: '', cols: '', values: '', filters: '' };
+    }
+    const g = parseA1(spec.source);
+    const srcSheet = g && (g.sheet ? this.wb.sheets.find((x) => x.name.toLowerCase() === g.sheet.toLowerCase()) : sh);
+    if (!g || !srcSheet) { toast('The pivot table source range is not valid'); return; }
+    const c2 = g.c2 == null ? srcSheet.cols - 1 : g.c2;
+    const heads = []; for (let c = g.c1; c <= c2; c++) heads.push(String(this.engine.getDisplay(srcSheet.id, g.r1, c) || ('Column ' + addrToA1(0, c).replace(/\d+$/, ''))));
+    const list = (t) => String(t || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const rowsSel = list(spec.rows), colsSel = list(spec.cols);
+    const vals = list(spec.values).map((x) => { const [fn, rest] = x.split(':'); const [col, show] = String(rest || '').split('%'); return { fn: fn.trim().toUpperCase(), col: Number(col), show: (show || '').trim().toLowerCase() }; });
+    const RULE_LABEL = { '': 'No date grouping', YEAR: 'Year', QUARTER: 'Quarter', MONTH: 'Month', YEAR_QUARTER: 'Year-Quarter', YEAR_MONTH: 'Year-Month', YEAR_MONTH_DAY: 'Year-Month-Day', DAY_OF_WEEK: 'Day of the week', DAY_OF_MONTH: 'Day of the month', DAY_MONTH: 'Day-Month', DAY_OF_YEAR: 'Day of the year', HOUR: 'Hour', HOUR_MINUTE: 'Hour:minute', HOUR_MINUTE_AMPM: 'Hour:minute AM/PM', MINUTE: 'Minute', SECOND: 'Second' };
+    const opts = (cur) => heads.map((h, i) => `<option value="${i + 1}"${String(cur) === String(i + 1) ? ' selected' : ''}>${escH(h)}</option>`).join('');
+    const groupRow = (kind, item) => { const desc = item.startsWith('-'); const n = Math.abs(parseInt(item, 10)); const rule = (item.split('@')[1] || '').toUpperCase(); return `<div class="ms-pv-row" data-kind="${kind}"><select class="pv-col">${opts(n)}</select><select class="pv-ord"><option value="">A → Z</option><option value="-"${desc ? ' selected' : ''}>Z → A</option></select><select class="pv-date" title="Group dates">${Object.entries(RULE_LABEL).filter(([k]) => !k || DATE_RULES.includes(k)).map(([k, l]) => `<option value="${k}"${k === rule ? ' selected' : ''}>${l}</option>`).join('')}</select><button class="btn btn-ghost pv-del" title="Remove">×</button></div>`; };
+    const valueRow = (v) => `<div class="ms-pv-row" data-kind="values"><select class="pv-fn">${SUMMARIZE.map((f) => `<option${f === v.fn ? ' selected' : ''}>${f}</option>`).join('')}</select><select class="pv-col">${opts(v.col)}</select><select class="pv-show" title="Show as">${[['', 'Show as value'], ['total', '% of grand total'], ['row', '% of row'], ['column', '% of column']].map(([k, l]) => `<option value="${k}"${k === (v.show || '') ? ' selected' : ''}>${l}</option>`).join('')}</select><button class="btn btn-ghost pv-del" title="Remove">×</button></div>`;
+    const section = (kind, label, rowsHtml) => `<div class="form-row"><label>${label}</label><div class="ms-pv-list" data-list="${kind}">${rowsHtml}</div><button class="btn btn-ghost ms-pv-add" data-add="${kind}">+ Add</button></div>`;
+    const m = this.modal(`<h3>Pivot table</h3>
+      <div class="form-row"><label for="pvSrc">Data range</label><input id="pvSrc" value="${escH(spec.source)}" spellcheck="false"></div>
+      ${section('rows', 'Rows', rowsSel.map((x) => groupRow('rows', x)).join(''))}
+      ${section('cols', 'Columns', colsSel.map((x) => groupRow('cols', x)).join(''))}
+      ${section('values', 'Values', vals.map(valueRow).join(''))}
+      <div class="form-row"><label for="pvFilt">Filters <span class="ss-muted">(optional, e.g. 2=North|South)</span></label><input id="pvFilt" value="${escH(spec.filters || '')}" spellcheck="false"></div>
+      <div class="modal-actions"><button class="btn btn-ghost" id="pvCancel">Cancel</button><button class="btn btn-primary" id="pvOk">${here ? 'Update' : 'Create'}</button></div>`);
+    m.querySelector('.modal').classList.add('ms-pv');
+    m.querySelector('#pvCancel').onclick = () => m.remove();
+    m.addEventListener('click', (e) => {
+      const add = e.target.closest('[data-add]'); if (add) { e.preventDefault(); const kind = add.dataset.add; m.querySelector(`[data-list="${kind}"]`).insertAdjacentHTML('beforeend', kind === 'values' ? valueRow({ fn: 'SUM', col: Math.min(heads.length, 2) }) : groupRow(kind, '1')); return; }
+      const del = e.target.closest('.pv-del'); if (del) { e.preventDefault(); del.closest('.ms-pv-row').remove(); }
+    });
+    m.querySelector('#pvOk').onclick = () => {
+      const read = (kind) => [...m.querySelectorAll(`[data-list="${kind}"] .ms-pv-row`)].map((row) => (row.querySelector('.pv-ord') ? row.querySelector('.pv-ord').value : '') + row.querySelector('.pv-col').value + (row.querySelector('.pv-date') && row.querySelector('.pv-date').value ? '@' + row.querySelector('.pv-date').value : ''));
+      const values = [...m.querySelectorAll('[data-list="values"] .ms-pv-row')].map((row) => row.querySelector('.pv-fn').value + ':' + row.querySelector('.pv-col').value + (row.querySelector('.pv-show').value ? '%' + row.querySelector('.pv-show').value : ''));
+      const next = { source: m.querySelector('#pvSrc').value.trim(), rows: read('rows').join(','), cols: read('cols').join(','), values: values.join(', '), filters: m.querySelector('#pvFilt').value.trim() };
+      try { parsePivotSpec(next.rows, next.cols, next.values, next.filters); } catch (err) { toast(err.message); return; }
+      if (!parseA1(next.source)) { toast('Use a data range like Sheet1!A1:D100'); return; }
+      this.commitIfEditing(); this.pushUndo();
+      if (!target) {
+        const used = new Set(this.wb.sheets.map((x) => x.name)); let n = 1; while (used.has('Pivot Table ' + n)) n++;
+        const ns = this.wb.addSheet('Pivot Table ' + n); target = { sid: ns.id, r: 0, c: 0 };
+      }
+      const ts = this.wb.sheets.find((x) => x.id === target.sid);
+      ts.setRaw(target.r, target.c, writePivotFormula(next));
+      this.wb.setActive(target.sid); this.active = { r: target.r, c: target.c }; this.anchor = { ...this.active }; this.selKind = 'cell';
+      m.remove(); this.engine.recalcAll(); this.save(); this.render(); this.notifySheetListChange();
+    };
+  }
+  /* ---------- Format -> Theme ---------- */
+  openThemeEditor() {
+    const th = themeOf(this.wb);
+    const label = { TEXT: 'Text', BACKGROUND: 'Background', ACCENT1: 'Accent 1', ACCENT2: 'Accent 2', ACCENT3: 'Accent 3', ACCENT4: 'Accent 4', ACCENT5: 'Accent 5', ACCENT6: 'Accent 6', HYPERLINK: 'Link' };
+    const m = this.modal(`<h3>Theme</h3>
+      <div class="form-row"><label for="thFont">Font</label><input id="thFont" value="${escH(th.font)}" spellcheck="false"></div>
+      <div class="ms-th-grid">${THEME_TYPES.map((k) => `<label class="ms-th-sw"><input type="color" data-th="${k}" value="${escH(th.colors[k])}"><span>${label[k]}</span></label>`).join('')}</div>
+      <p class="ss-muted" style="font-size:12px;margin:6px 0 10px">Cells coloured with a theme colour, and charts, change with the theme.</p>
+      <div class="modal-actions"><button class="btn btn-ghost" id="thReset">Reset to Standard</button><button class="btn btn-ghost" id="thCancel">Cancel</button><button class="btn btn-primary" id="thOk">Apply</button></div>`);
+    m.querySelector('#thCancel').onclick = () => m.remove();
+    const apply = (theme) => { this.pushUndo(); this.wb.theme = theme; m.remove(); this.save(); this.render(); };
+    m.querySelector('#thReset').onclick = () => apply(null);
+    m.querySelector('#thOk').onclick = () => {
+      const colors = {}; m.querySelectorAll('[data-th]').forEach((i) => { colors[i.dataset.th] = i.value.toLowerCase(); });
+      const font = m.querySelector('#thFont').value.trim() || STANDARD_THEME.font;
+      const same = font === STANDARD_THEME.font && THEME_TYPES.every((k) => colors[k] === STANDARD_THEME.colors[k]);
+      apply(same ? null : { name: 'Custom', font, colors });
+    };
+  }
+  /* ---------- Format -> Alternating colors ---------- */
+  applyAlternatingColors() {
+    const sh = this.sheet(); let { r1, c1, r2, c2 } = this.rect();
+    if (r1 === r2 && c1 === c2) { const ext = this.usedExtent(); r1 = 0; c1 = 0; r2 = Math.max(1, ext.r); c2 = Math.max(0, ext.c); }
+    if ((sh.bandings || []).some((b) => !(b.range.r2 < r1 || b.range.r1 > r2 || b.range.c2 < c1 || b.range.c1 > c2))) { toast('This range already has alternating colours — remove them first'); return; }
+    this.pushUndo();
+    sh.bandings = [...(sh.bandings || []), { id: 'band' + Date.now().toString(36), range: { r1, c1, r2, c2 }, header: '#bdbdbd', first: '#ffffff', second: '#f3f3f3' }];
+    this.save(); this.render(); toast('Alternating colours applied');
+  }
+  removeAlternatingColors() {
+    const sh = this.sheet(); const { r, c } = this.active || { r: 0, c: 0 };
+    const keep = (sh.bandings || []).filter((b) => !(r >= b.range.r1 && r <= b.range.r2 && c >= b.range.c1 && c <= b.range.c2));
+    if (keep.length === (sh.bandings || []).length) { toast('No alternating colours here'); return; }
+    this.pushUndo(); sh.bandings = keep; this.save(); this.render();
+  }
+  /* ---------- Data -> Group rows / columns (depth 1-8, like Sheets) ---------- */
+  shiftGroup(axis, delta) {
+    const sh = this.sheet(); const { r1, c1, r2, c2 } = this.rect();
+    const key = axis === 'row' ? 'rowGroups' : 'colGroups';
+    const [a, b] = axis === 'row' ? [r1, r2] : [c1, c2];
+    const g = { ...(sh[key] || {}), depth: { ...((sh[key] && sh[key].depth) || {}) }, collapsed: [...((sh[key] && sh[key].collapsed) || [])] };
+    let changed = false;
+    for (let i = a; i <= b; i++) { const d = g.depth[i] || 0; const n = Math.min(8, Math.max(0, d + delta)); if (n !== d) { changed = true; if (n) g.depth[i] = n; else delete g.depth[i]; } }
+    if (!changed) { toast(delta > 0 ? 'Groups can be at most 8 deep' : 'Nothing to ungroup here'); return; }
+    this.pushUndo(); sh[key] = normalizeGroups(g); this.save(); this.render();
+  }
+  /** Collapse or expand the innermost group around the active cell's row (else column). */
+  toggleGroupAt() {
+    const sh = this.sheet(); const { r, c } = this.active || { r: 0, c: 0 };
+    for (const [key, i] of [['rowGroups', r], ['colGroups', c]]) {
+      const hit = groupsOf(sh[key]).filter((gr) => i >= gr.start && i <= gr.end).pop();
+      if (!hit) continue;
+      const id = hit.depth + ':' + hit.start; const set = new Set(sh[key].collapsed);
+      if (set.has(id)) set.delete(id); else set.add(id);
+      this.pushUndo(); sh[key] = { ...sh[key], depth: { ...sh[key].depth }, collapsed: [...set] }; this.save(); this.render(); return;
+    }
+    toast('No group here');
+  }
+  setAllGroups(collapse) {
+    const sh = this.sheet(); this.pushUndo();
+    for (const key of ['rowGroups', 'colGroups']) if (sh[key]) sh[key] = { ...sh[key], depth: { ...sh[key].depth }, collapsed: collapse ? groupsOf(sh[key]).map((g) => g.depth + ':' + g.start) : [] };
+    this.save(); this.render();
+  }
+  pushExternalTx(tx) {
+    if (!tx) return;
+    this._closeTx();
+    this.undoStack.push(tx);
+    while (this.undoStack.length > MonoGrid.UNDO_DEPTH) this.undoStack.shift();
+    this.redoStack = [];
+    this._fontCache?.delete(this.sid());
+    this._rebaseMeta();          // the step that was just handed over already covers what it changed
+  }
   undo() { this._step(this.undoStack, this.redoStack); }
   redo() { this._step(this.redoStack, this.undoStack); }
 
@@ -1935,12 +2418,17 @@ export class MonoGrid {
   }
 
   _afterRestore() {
-    this.engine = new Engine(this.wb);
+    // Recalculate in place rather than build a new Engine: a fresh one had no
+    // custom-function resolver (Mono Scripts cells broke after every Ctrl+Z)
+    // and dropped the IMPORTRANGE links and change subscribers the workspace
+    // attached to this object. recalcAll() rebuilds graph, formulas and values.
+    this.engine.recalcAll();
     this._fontCache = null;   // M8: sheets may have been replaced
     const sh = this.sheet();
     this.active = { r: clamp(this.active.r, 0, sh.rows - 1), c: clamp(this.active.c, 0, sh.cols - 1) };
     this.anchor = { ...this.active };
     this.editing = false;
+    this._rebaseMeta();          // an undo or redo is recorded already: its changes are not a new step
     this.save(); this.render();
   }
 
@@ -2005,20 +2493,21 @@ export class MonoGrid {
     // H9 fast path (performance_resolution_report.md): the overwhelmingly
     // common cell has no style on a sheet with no conditional formats —
     // skip cf evaluation and string building entirely.
-    if (!hasCf && (!st0 || Object.keys(st0).length === 0)) return '';
+    const band = sh.bandings && sh.bandings.length ? bandFill(sh.bandings, r, c) : null;
+    if (!hasCf && !band && (!st0 || Object.keys(st0).length === 0)) return '';
     const st = st0 || {};
-    const cf = hasCf ? (cfStyleFor(this.engine.getValue(sid, r, c), cfs, r, c) || {}) : {};
+    const cf = hasCf ? (cfStyleFor(this.engine.getValue(sid, r, c), cfs, r, c, (f, rr, cc, rule) => this._cfEval(sid, rr, cc, f, rule)) || {}) : {};
     const p = [];
     if (cf.bold || st.b) p.push('font-weight:700');
-    if (st.i) p.push('font-style:italic');
-    const dec = []; if (st.u) dec.push('underline'); if (st.s) dec.push('line-through'); if (dec.length) p.push('text-decoration:' + dec.join(' '));
+    if (st.i || cf.italic) p.push('font-style:italic');
+    const dec = []; if (st.u || cf.underline) dec.push('underline'); if (st.s || cf.strike) dec.push('line-through'); if (dec.length) p.push('text-decoration:' + dec.join(' '));
     // `st.fc` and the l|c|r / t|m|b initials are what the xlsx importer used
     // to write. Nothing ever rendered them: this read st.fg, and 'c' produced
     // "text-align:c", which is invalid CSS and silently dropped. The importer
     // now writes fg and full words; these fallbacks heal workbooks already
     // saved from an earlier import, which is every xlsx opened until now.
-    const fg = cf.fg || st.fg || st.fc; if (fg) p.push('color:' + fg);
-    const bg = cf.bg || st.bg; if (bg) p.push('background:' + bg);
+    const fg = resolveColor(this.wb, cf.fg || st.fg || st.fc); if (fg) p.push('color:' + fg);
+    const bg = resolveColor(this.wb, cf.bg || st.bg || band); if (bg) p.push('background:' + bg);
     if (st.ha) p.push('text-align:' + (HA[st.ha] || st.ha));
     if (st.fs) p.push('font-size:' + st.fs + 'px');
     if (st.ff) { const _ff = st.ff; p.push('font-family:' + ((!_ff.startsWith("'") && !_ff.startsWith('"') && _ff.includes(' ')) ? "'" + _ff + "'" : _ff)); }
@@ -2358,6 +2847,7 @@ export class MonoGrid {
   }
   command(cmd) {
     if (this.access && !this.access.canEdit && !MonoGrid.RO_COMMANDS.has(cmd)) { this.guardEdit(); return; }
+    if (this.scripts && this.scripts.recording && MonoGrid.RECORDABLE[cmd]) this.scripts.record({ code: MonoGrid.RECORDABLE[cmd](this) });
     if (this.editing && cmd !== 'copy') this.commitEdit();
     switch (cmd) {
       case 'bold': return this.toggleStyle('b');
@@ -2398,6 +2888,20 @@ export class MonoGrid {
       case 'removeFilter': return this.removeFilter();
       case 'condBar': return this.openDataBar();
       case 'condScale': return this.openCondScale();
+      case 'alternatingColors': return this.applyAlternatingColors();
+      case 'insertSheetChart': return this.insertSheetChart();
+      case 'insertSheetImage': return this.insertSheetImage();
+      case 'pivotTable': return this.openPivotEditor();
+      case 'addSlicer': return this.addSlicer();
+      case 'theme': return this.openThemeEditor();
+      case 'removeAlternatingColors': return this.removeAlternatingColors();
+      case 'groupRows': return this.shiftGroup('row', 1);
+      case 'ungroupRows': return this.shiftGroup('row', -1);
+      case 'groupCols': return this.shiftGroup('col', 1);
+      case 'ungroupCols': return this.shiftGroup('col', -1);
+      case 'toggleGroup': return this.toggleGroupAt();
+      case 'collapseAllGroups': return this.setAllGroups(true);
+      case 'expandAllGroups': return this.setAllGroups(false);
       case 'merge': return this.mergeSel('all');
       case 'mergeHoriz': return this.mergeSel('h');
       case 'mergeVert': return this.mergeSel('v');
@@ -2480,6 +2984,10 @@ export class MonoGrid {
       case 'copilot':               return window.ChatUI?.toggle();
       case 'setColType':            return this.openColTypePicker();
       case 'openScripts':           return this.scripts?.openEditor();
+      case 'runScriptFunction':     return this.scripts?.pickAndRun();
+      case 'recordMacro':           return this.scripts?.startRecording();
+      case 'manageMacros':          return this.scripts?.macrosDialog();
+      case 'importAppsScript':      return this.scripts?.importDialog();
       case 'downloadXlsx':          return this.downloadXlsx();
       case 'deleteCellsShiftUp': return this.deleteCellsShiftUp();
       case 'deleteCellsShiftLeft': return this.deleteCellsShiftLeft();
@@ -2585,30 +3093,65 @@ export class MonoGrid {
     m.querySelector('#csAdd').onclick = () => { this.pushUndo(); this.sheet().conditionalFormats.push({ range: { r1, c1, r2, c2 }, type: 'scale', lo: m.querySelector('#csLo').value, hi: m.querySelector('#csHi').value }); this.save(); m.remove(); this.render(); };
   }
   renderExtMenus() {
-    if (!this.scripts) return; const bar = this.host.querySelector('.ms-menubar'); if (!bar) return;
-    const mk = (name, items) => {
-      const d = document.createElement('div'); d.className = 'ms-menu';
-      const pop = items.map((it) => it === 'sep' ? '<div class="ms-menu-sep"></div>' : `<button class="ms-menu-item">${escH(it.label)}</button>`).join('');
-      d.innerHTML = `<button class="ms-menu-btn">${escH(name)}</button><div class="ms-menu-pop">${pop}</div>`;
-      d.querySelector('.ms-menu-btn').addEventListener('click', (e) => { e.stopPropagation(); const pp = d.querySelector('.ms-menu-pop'); const open = pp.classList.contains('open'); document.querySelectorAll('.ms-menu-pop.open').forEach((x) => x.classList.remove('open')); if (!open) pp.classList.add('open'); });
-      const real = items.filter((i) => i !== 'sep'); const btns = [...d.querySelectorAll('.ms-menu-item')];
-      real.forEach((it, i) => btns[i].addEventListener('click', () => { d.querySelector('.ms-menu-pop').classList.remove('open'); it.run(); }));
-      return d;
+    // Menus a script added with Ui.createMenu(...).addToUi(), after Help as in
+    // Sheets. (This used to look for ".ms-menubar", which no render ever
+    // produced - the bar is #msMenuBar - so script menus never appeared.)
+    if (!this.scripts) return; const bar = this.host.querySelector('#msMenuBar'); if (!bar) return;
+    const item = (it) => {
+      if (it === 'sep') return '<div class="ms-menu-sep"></div>';
+      if (it.submenu) return `<div class="ms-menu-item-group"><button class="ms-menu-item">${escH(it.label)}<span class="ms-menu-arrow">›</span></button><div class="ms-menu-flyout">${it.submenu.map(item).join('')}</div></div>`;
+      return `<button class="ms-menu-item" data-script-fn="${escH(it.fn)}">${escH(it.label)}</button>`;
     };
-    bar.appendChild(mk('Extensions', [{ label: 'Mono Scripts editor', run: () => this.scripts.openEditor() }]));
-    for (const m of this.scripts.menus()) bar.appendChild(mk(m.name, m.items.map((it) => it === 'sep' ? 'sep' : { label: it.label, run: () => this.scripts.runMenu(it.fn) })));
+    for (const m of this.scripts.menus()) {
+      const d = document.createElement('div'); d.className = 'ms-menu ms-menu-script';
+      d.innerHTML = `<button class="ms-menu-btn">${escH(m.name)}</button><div class="ms-menu-pop">${m.items.map(item).join('')}</div>`;
+      d.querySelector('.ms-menu-btn').addEventListener('click', (e) => { e.stopPropagation(); const pp = d.querySelector('.ms-menu-pop'); const open = pp.classList.contains('open'); document.querySelectorAll('.ms-menu-pop.open').forEach((x) => x.classList.remove('open')); if (!open) pp.classList.add('open'); });
+      d.querySelectorAll('[data-script-fn]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); d.querySelector('.ms-menu-pop').classList.remove('open'); this.scripts.runMenu(b.dataset.scriptFn); }));
+      bar.appendChild(d);
+    }
   }
   /* ---------- Filter views + data bars ---------- */
   // View → Hide rows (manual) merged with the active filter's hidden rows —
   // rendering skips a row for either reason, exactly like Google Sheets.
   hiddenRowSet(sh) {
     const hidden = new Set(sh.hiddenRows || []);
+    for (const r of collapsedIndexes(sh.rowGroups)) hidden.add(r);
+    // Slicers filter their own range (header row excluded) by one column.
+    for (const sl of sh.slicers || []) {
+      if (sl.col == null || !sl.criteria || !sl.range) continue;
+      for (let r = sl.range.r1 + 1; r <= sl.range.r2; r++) if (!hidden.has(r) && !filterPasses(sl.criteria, this.engine.getValue(sh.id, r, sl.col), this.engine.getDisplay(sh.id, r, sl.col))) hidden.add(r);
+    }
     const f = sh.filter; if (!f) return hidden;
-    const sid = sh.id; const cols = f.cols || {}; const keys = Object.keys(cols);
-    for (let r = f.range.r1 + 1; r <= f.range.r2; r++) { for (const ck of keys) { const hl = cols[ck].hidden || []; if (hl.length && hl.includes(this.engine.getDisplay(sid, r, +ck))) { hidden.add(r); break; } } }
+    sh.growFilter();                       // rows added below the filter since it was made belong to it
+    const sid = sh.id; const cols = f.cols || {}; const keys = Object.keys(cols).filter((k) => cols[k]);
+    if (!keys.length) return hidden;
+    for (let r = f.range.r1 + 1; r <= f.range.r2; r++) {
+      for (const ck of keys) {
+        const c = +ck, spec = cols[ck];
+        const evalAt = spec.criteria === 'CUSTOM_FORMULA' ? (fm) => this._cfEval(sid, r, c, fm, { range: { r1: f.range.r1 + 1, c1: c } }) : null;
+        if (!filterPasses(spec, this.engine.getValue(sid, r, c), this.engine.getDisplay(sid, r, c), evalAt, (spec.visibleBg || spec.visibleFg) ? (sh.getCellObj(r, c)?.st || null) : null)) { hidden.add(r); break; }
+      }
+    }
     return hidden;
   }
-  createFilter() { const { r1, c1, r2, c2 } = this.rect(); this.pushUndo(); this.sheet().filter = { range: { r1, c1, r2, c2 }, cols: {} }; this.save(); this.render(); }
+  /** The range a new filter should cover. A selection one row tall is the
+      HEADER, not the data: a filter over it alone has nothing to filter, so it
+      is extended down to the last used row. A single cell is extended sideways
+      too, across the run of filled header cells it sits in, and a whole row
+      is cut back to the columns that hold data. A selection of two
+      or more rows is taken as the user's deliberate range and left alone. */
+  filterRangeFor({ r1, c1, r2, c2 }) {
+    if (r1 !== r2) return { r1, c1, r2, c2 };
+    const sh = this.sheet(), sid = sh.id;
+    const filled = (c) => c >= 0 && c < sh.cols && this.engine.getDisplay(sid, r1, c) !== '';
+    if (c1 === c2 && filled(c1)) { while (filled(c1 - 1)) c1--; while (filled(c2 + 1)) c2++; }
+    // A whole row picked from the row header reaches the sheet's last column:
+    // stop at the last column that holds anything, or every empty column to
+    // the right gets a dropdown of its own.
+    const ext = this.usedExtent();
+    return { r1, c1, r2: Math.max(r2, ext.r), c2: Math.max(c1, Math.min(c2, ext.c)) };
+  }
+  createFilter() { const range = this.filterRangeFor(this.rect()); this.pushUndo(); this.sheet().filter = { range, cols: {} }; this.save(); this.render(); }
   removeFilter() { this.pushUndo(); this.sheet().filter = null; this.save(); this.render(); }
   sortRangeBy(range, col, dir) { const sh = this.sheet(); const sid = sh.id; const { r1, c1, r2, c2 } = range; const rows = []; for (let r = r1 + 1; r <= r2; r++) { const o = { k: this.engine.getValue(sid, r, col), cells: {} }; for (let c = c1; c <= c2; c++) o.cells[c] = sh.getCellObj(r, c); rows.push(o); } rows.sort((a, b) => { const cmp = compare2(a.k, b.k); return dir === 'desc' ? -cmp : cmp; }); this.pushUndo(); for (let i = 0; i < rows.length; i++) for (let c = c1; c <= c2; c++) sh.setCellObj(r1 + 1 + i, c, rows[i].cells[c]); this.engine.recalcAll(); this.save(); this.render(); }
   // P10 — Column type picker (right-click column header → "Set column type…")
@@ -2667,15 +3210,31 @@ export class MonoGrid {
     });
   }
 
+  /** Indexes of the filter values a search keeps: case-insensitive substring,
+      with "(blank)" standing for the empty value, as the list shows it. */
+  static filterMatches(vals, q) {
+    const Q = String(q || '').trim().toLowerCase(), keep = new Set();
+    vals.forEach((v, i) => { if (!Q || String(v === '' || v == null ? '(blank)' : v).toLowerCase().includes(Q)) keep.add(i); });
+    return keep;
+  }
   openFilterMenu(c, anchor) {
-    const sh = this.sheet(); const f = sh.filter; if (!f) return; const sid = sh.id;
+    const sh = this.sheet(); const f0 = sh.filter; if (!f0) return; const sid = sh.id;
+    sh.growFilter(); const f = sh.filter;
     const vals = []; const seen = new Set(); for (let r = f.range.r1 + 1; r <= f.range.r2; r++) { const v = this.engine.getDisplay(sid, r, c); if (!seen.has(v)) { seen.add(v); vals.push(v); } }
     vals.sort(); const hidden = new Set((f.cols[c] && f.cols[c].hidden) || []);
     document.getElementById('msFilt')?.remove();
     const el = document.createElement('div'); el.className = 'ms-filtpop'; el.id = 'msFilt';
-    el.innerHTML = `<div class="ms-filt-row"><button class="xmini" data-sort="asc">A → Z</button><button class="xmini" data-sort="desc">Z → A</button></div><div class="ms-filt-row"><button class="xmini" data-all="1">Select all</button><button class="xmini" data-all="0">Clear</button></div><div class="ms-filt-list">${vals.map((v, i) => `<label><input type="checkbox" data-v="${i}" ${hidden.has(v) ? '' : 'checked'}> ${escH(v === '' ? '(blank)' : v)}</label>`).join('')}</div><div class="ms-filt-row" style="justify-content:flex-end"><button class="btn btn-primary xmini" data-ok="1">OK</button></div>`;
+    el.innerHTML = `<div class="ms-filt-row"><button class="xmini" data-sort="asc">A → Z</button><button class="xmini" data-sort="desc">Z → A</button></div><input class="ms-filt-search" placeholder="Search values" spellcheck="false" autocomplete="off" aria-label="Search values"><div class="ms-filt-row"><button class="xmini" data-all="1">Select all</button><button class="xmini" data-all="0">Clear</button></div><div class="ms-filt-list">${vals.map((v, i) => `<label><input type="checkbox" data-v="${i}" ${hidden.has(v) ? '' : 'checked'}> ${escH(v === '' ? '(blank)' : v)}</label>`).join('')}</div><div class="ms-filt-row" style="justify-content:flex-end"><button class="btn btn-primary xmini" data-ok="1">OK</button></div>`;
     document.body.appendChild(el); const rect = anchor.getBoundingClientRect(); el.style.left = Math.min(rect.left, innerWidth - 230) + 'px'; el.style.top = rect.bottom + 'px';
-    el.querySelectorAll('[data-all]').forEach((b) => b.onclick = () => el.querySelectorAll('.ms-filt-list input').forEach((i) => { i.checked = b.dataset.all === '1'; }));
+    // Search narrows the list; Select all / Clear then act on what is showing,
+    // so "Clear, type, Select all, OK" filters to the matches - as in Sheets.
+    // A value hidden by the search keeps whatever tick it had.
+    const labels = [...el.querySelectorAll('.ms-filt-list label')], search = el.querySelector('.ms-filt-search');
+    const shown = (q) => MonoGrid.filterMatches(vals, q);
+    search.oninput = () => { const keep = shown(search.value); labels.forEach((l, i) => { l.style.display = keep.has(i) ? '' : 'none'; }); };
+    search.onkeydown = (e) => { if (e.key === 'Enter') el.querySelector('[data-ok]').click(); else if (e.key === 'Escape') el.remove(); e.stopPropagation(); };
+    el.querySelectorAll('[data-all]').forEach((b) => b.onclick = () => { const keep = shown(search.value); labels.forEach((l, i) => { if (keep.has(i)) l.querySelector('input').checked = b.dataset.all === '1'; }); });
+    search.focus();
     el.querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => { el.remove(); this.sortRangeBy(f.range, c, b.dataset.sort); });
     el.querySelector('[data-ok]').onclick = () => { const hide = []; el.querySelectorAll('.ms-filt-list input').forEach((inp) => { if (!inp.checked) hide.push(vals[+inp.dataset.v]); }); this.pushUndo(); f.cols[c] = { hidden: hide }; this.save(); el.remove(); this.render(); };
     setTimeout(() => document.addEventListener('mousedown', function h(ev) { if (!el.contains(ev.target)) { el.remove(); document.removeEventListener('mousedown', h); } }), 0);
@@ -2778,12 +3337,15 @@ export class MonoGrid {
       : `<div class="ms-cm-disabled">Viewers can’t comment — you can read the thread and ask AI about the data.</div>`;
     const m = this.modal(`<h3>Comments</h3><div id="cmList" style="max-height:200px;overflow:auto;margin-bottom:8px"></div>${composer}<div class="modal-actions">${acc.isOwner ? '<button class="btn btn-ghost" id="cmClear">Clear all</button>' : ''}<button class="btn btn-ghost" id="cmClose">Close</button>${acc.canComment ? '<button class="btn btn-primary" id="cmAdd">Comment</button>' : ''}</div>`);
 
-    const mutateLocal = (fn) => {
+    // A comment thread is not part of undo (as in Google Sheets): it is
+    // written to the server as its own thing, and Ctrl+Z must not take back
+    // a remark other people may already have answered.
+    const mutateLocal = (fn) => untracked(() => {
       const obj = sh.getCellObj(r, c) || {};
       obj.cm = fn([...(obj.cm || [])]);
       if (obj.cm && !obj.cm.length) delete obj.cm;
       sh.setCellObj(r, c, obj);
-    };
+    });
     const paint = () => {
       const thread = sh.getComments(r, c);
       const list = thread.length ? thread.map((t, i) => `
@@ -2895,7 +3457,14 @@ export class MonoGrid {
     const total = (r2 - r1 + 1) * (c2 - c1 + 1);
     const sh = this.sheet(); const sid = this.sid();
     const map = {};
-    const add = (id, label, n) => { if (n <= 0) return; if (!map[id]) map[id] = { label, count: 0 }; map[id].count += n; };
+    // `where` is the range a feature lives in (the whole rule or merge, not
+    // just the part inside the selection), so the list can jump to it.
+    const add = (id, label, n, where) => {
+      if (n <= 0) return;
+      const b = map[id] || (map[id] = { label, count: 0, ranges: [] });
+      b.count += n;
+      if (where && b.ranges.length < 200) b.ranges.push(where);
+    };
     const overlap = (rg) => {
       if (!rg) return 0;
       const rows = Math.min(r2, rg.r2) - Math.max(r1, rg.r1) + 1;
@@ -2905,10 +3474,21 @@ export class MonoGrid {
 
     for (const v of (sh.validations || [])) {
       const n = overlap(v.range);
-      if (n) add(v.kind === 'list' ? 'dropdown' : 'validation', v.kind === 'list' ? 'Dropdown' : 'Validation', n);
+      if (n) add(v.kind === 'list' ? 'dropdown' : 'validation', v.kind === 'list' ? 'Dropdown' : 'Validation', n, v.range);
     }
-    for (const rl of (sh.conditionalFormats || [])) add('condformat', 'Cond. Format', overlap(rl.range));
-    for (const m of (sh.merges || [])) add('merge', 'Merged', overlap(m));
+    for (const rl of (sh.conditionalFormats || [])) add('condformat', 'Cond. Format', overlap(rl.range), rl.range);
+    for (const m of (sh.merges || [])) add('merge', 'Merged', overlap(m), m);
+
+    // Selection statistics, gathered in the same walk as the cell features.
+    const st = { sum: 0, min: Infinity, max: -Infinity, count: 0, nums: 0 };
+    const tally = (r, c) => {
+      let v = this.engine.getValue(sid, r, c);
+      if (v && v.__array) v = v.data && v.data[0] ? v.data[0][0] : null;
+      if (v == null || v === '') return;
+      st.count++;
+      if (typeof v !== 'number' || !isFinite(v)) return;
+      st.nums++; st.sum += v; if (v < st.min) st.min = v; if (v > st.max) st.max = v;
+    };
 
     // cell-attached features: only populated cells can have them.
     //
@@ -2917,76 +3497,110 @@ export class MonoGrid {
     // map to find the one selected cell cost 2.3-3.0 s PER SCROLL — the same
     // grid renders a 602,000-cell sheet in 85 ms. A selection is almost always
     // a handful of cells, and asking the store for those directly is O(range).
-    const inspect = (cell) => {
+    const inspect = (cell, r, c) => {
       if (!cell) return;
-      if (cell.note) add('note', 'Note', 1);
-      if (cell.cm && cell.cm.length) add('comment', 'Comment', 1);
-      if (cell.raw != null && this.hyperlinkUrlFor(cell.raw)) add('link', 'Link', 1);
+      const at = { r1: r, c1: c, r2: r, c2: c };
+      if (cell.note) add('note', 'Note', 1, at);
+      if (cell.cm && cell.cm.length) add('comment', 'Comment', 1, at);
+      if (cell.raw != null && this.hyperlinkUrlFor(cell.raw)) add('link', 'Link', 1, at);
     };
     if (total <= sh.cells.size) {
-      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) inspect(sh.cells.get(r + ',' + c));
-    } else for (const [k, cell] of sh.cells) {
-      const i = k.indexOf(',');
-      const r = +k.slice(0, i), c = +k.slice(i + 1);
-      if (r < r1 || r > r2 || c < c1 || c > c2) continue;
-      inspect(cell);
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) { inspect(sh.cells.get(r + ',' + c), r, c); if (total > 1) tally(r, c); }
+    } else {
+      for (const [k, cell] of sh.cells) {
+        const i = k.indexOf(',');
+        const r = +k.slice(0, i), c = +k.slice(i + 1);
+        if (r < r1 || r > r2 || c < c1 || c > c2) continue;
+        inspect(cell, r, c); tally(r, c);
+      }
+      // Values a formula spilled into neighbouring cells are not in the cell map.
+      for (const sp of this.engine.spills.values()) {
+        if (sp.sid !== sid) continue;
+        const ra = Math.max(r1, sp.r), rb = Math.min(r2, sp.r + sp.rows - 1), ca = Math.max(c1, sp.c), cb = Math.min(c2, sp.c + sp.cols - 1);
+        for (let r = ra; r <= rb; r++) for (let c = ca; c <= cb; c++) if (r !== sp.r || c !== sp.c) tally(r, c);
+      }
     }
+    this._selStats = total > 1 && st.count ? st : null;
 
-    return Object.entries(map).map(([id, { label, count }]) => ({ id, label, count, total }));
+    return Object.entries(map).map(([id, b]) => ({ id, ...b, total }));
   }
 
+  /* The right end of the formula bar: a statistic of the selection (Sum, Avg,
+     ...) and a "..." button listing what the selection contains (validation,
+     merges, notes...). The list only reports: nothing in it removes anything. */
   refreshBadges() {
     const el = this.host.querySelector('#msCellBadges');
     if (!el) return;
-    const badges = this.getBadgesForSelection();
-    if (!badges.length) { el.innerHTML = ''; return; }
-    el.innerHTML = badges.map(b => {
-      const countStr = (b.total > 1 && b.count < b.total) ? ` <span class="ms-badge-count">${b.count}</span>` : '';
-      return `<span class="ms-badge-chip"><span class="ms-badge-label">${b.label}${countStr}</span><button class="ms-badge-x" data-badge="${b.id}" title="Remove ${b.label}">&#x2715;</button></span>`;
-    }).join('');
-    el.querySelectorAll('.ms-badge-x').forEach(btn =>
-      btn.addEventListener('click', (e) => { e.stopPropagation(); this.removeBadge(btn.dataset.badge); })
-    );
+    const badges = this._badges = this.getBadgesForSelection();
+    const stats = this._statList();
+    let html = '';
+    if (stats.length) {
+      let want = 'Sum'; try { want = localStorage.getItem('mono.selStat') || 'Sum'; } catch {}
+      const s = stats.find((x) => x[0] === want) || stats[0];
+      html += `<button class="ms-stat-chip" id="msStatBtn" title="Selection statistics">${s[0]}: ${s[1]} ${icon('chevron-down', { size: 11 })}</button>`;
+    }
+    if (badges.length) html += `<button class="ms-feat-btn" id="msFeatBtn" title="What this selection contains" aria-label="What this selection contains">${icon('more-horizontal', { size: 15 })}<span class="ms-badge-count">${badges.length}</span></button>`;
+    el.innerHTML = html;
+    el.querySelector('#msStatBtn')?.addEventListener('click', (e) => { e.stopPropagation(); this._openStatMenu(e.currentTarget); });
+    el.querySelector('#msFeatBtn')?.addEventListener('click', (e) => { e.stopPropagation(); this._openFeatMenu(e.currentTarget); });
   }
 
-  removeBadge(id) {
-    const sh = this.sheet(); const sid = this.sid(); const { r1, c1, r2, c2 } = this.rect();
-    // merge and protected have their own undo+save+render — call and return
-    if (id === 'merge')     { this.unmergeSel(); return; }
-    if (id === 'protected') { this.unprotectSel(); return; }
-    this.pushUndo();
-    switch (id) {
-      case 'dropdown':
-        // Only remove list-kind rules — leave checkbox/boolean/other validations alone
-        sh.validations = (sh.validations || []).filter(v =>
-          !(v.range.r1 <= r2 && v.range.r2 >= r1 && v.range.c1 <= c2 && v.range.c2 >= c1) || v.kind !== 'list');
-        break;
-      case 'validation':
-        // Only remove non-list rules — leave dropdown rules alone
-        sh.validations = (sh.validations || []).filter(v =>
-          !(v.range.r1 <= r2 && v.range.r2 >= r1 && v.range.c1 <= c2 && v.range.c2 >= c1) || v.kind === 'list');
-        break;
-      case 'condformat':
-        sh.conditionalFormats = (sh.conditionalFormats || []).filter(rl =>
-          !(rl.range.r1 <= r2 && rl.range.r2 >= r1 && rl.range.c1 <= c2 && rl.range.c2 >= c1));
-        break;
-      case 'note':
-        this.forEachSel((r, c) => sh.setNote(r, c, ''));
-        break;
-      case 'comment':
-        this.forEachSel((r, c) => sh.clearComments(r, c));
-        break;
-      case 'link':
-        this.forEachSel((r, c) => {
-          const raw = this.engine.getRaw(sid, r, c);
-          if (!this.hyperlinkUrlFor(raw)) return;
-          // Extract display label from =HYPERLINK("url","label"), fall back to empty
-          const m = /^=\s*HYPERLINK\s*\(\s*"(?:[^"\\]|\\.)*"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\)/i.exec(raw);
-          this.engine.setRaw(sid, r, c, m ? m[1] : '');
-        });
-        break;
-    }
-    this.save(); this.render();
+  _statList() {
+    const s = this._selStats; if (!s) return [];
+    const n = (v) => String(+v.toPrecision(12));
+    const out = [];
+    if (s.nums) out.push(['Sum', n(s.sum)], ['Avg', n(s.sum / s.nums)], ['Min', n(s.min)], ['Max', n(s.max)]);
+    out.push(['Count', String(s.count)]);
+    if (s.nums) out.push(['Count Numbers', String(s.nums)]);
+    return out;
+  }
+
+  /** A small menu hanging under a formula-bar button. Closes on an outside click or Escape. */
+  _fxMenu(anchor, html) {
+    this._fxPop?.remove();
+    const pop = this._fxPop = document.createElement('div');
+    pop.className = 'ms-ctx ms-fx-pop'; pop.innerHTML = html;
+    document.body.appendChild(pop);
+    const a = anchor.getBoundingClientRect();
+    pop.style.top = (a.bottom + 4) + 'px';
+    pop.style.left = Math.max(6, Math.min(a.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 6)) + 'px';
+    const close = (e) => {
+      if (e.type === 'mousedown' && pop.contains(e.target)) return;
+      if (e.type === 'keydown' && e.key !== 'Escape') return;
+      pop.remove(); if (this._fxPop === pop) this._fxPop = null;
+      document.removeEventListener('mousedown', close, true); document.removeEventListener('keydown', close, true);
+    };
+    document.addEventListener('mousedown', close, true); document.addEventListener('keydown', close, true);
+    return pop;
+  }
+
+  _openStatMenu(anchor) {
+    const pop = this._fxMenu(anchor, this._statList().map(([k, v]) => `<button class="ms-ctx-item" data-stat="${k}"><span>${k}:</span><b>${v}</b></button>`).join(''));
+    pop.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-stat]'); if (!b) return;
+      try { localStorage.setItem('mono.selStat', b.dataset.stat); } catch {}
+      pop.remove(); this._fxPop = null; this.refreshBadges();
+    });
+  }
+
+  _openFeatMenu(anchor) {
+    const a1 = (g) => (g.r1 === g.r2 && g.c1 === g.c2 ? addrToA1(g.r1, g.c1) : addrToA1(g.r1, g.c1) + ':' + addrToA1(g.r2, g.c2));
+    const badges = this._badges || [];
+    const pop = this._fxMenu(anchor, badges.map((b, i) => {
+      const seen = new Set();
+      const where = b.ranges.filter((g) => { const k = a1(g); if (seen.has(k)) return false; seen.add(k); return true; })
+        .map((g) => `<button class="ms-ctx-item ms-feat-range mono" data-rg="${g.r1},${g.c1},${g.r2},${g.c2}" title="Select ${a1(g)}">${a1(g)}</button>`).join('');
+      return `<div class="ms-feat-row"><span class="ms-feat-name">${b.label}</span><span class="ms-badge-count">${b.count}</span>`
+        + `<button class="ms-feat-more" data-i="${i}" title="Show where" aria-label="Show where ${b.label} is" aria-expanded="false">${icon('more-horizontal', { size: 14 })}</button></div>`
+        + `<div class="ms-feat-where" data-w="${i}" hidden>${where}</div>`;
+    }).join(''));
+    pop.addEventListener('click', (e) => {
+      const more = e.target.closest('.ms-feat-more');
+      if (more) { const w = pop.querySelector(`[data-w="${more.dataset.i}"]`); w.hidden = !w.hidden; more.setAttribute('aria-expanded', String(!w.hidden)); return; }
+      const rg = e.target.closest('[data-rg]'); if (!rg) return;
+      const [ra, ca, rb, cb] = rg.dataset.rg.split(',').map(Number);
+      this.select(ra, ca); this.select(rb, cb, true); this.scrollToActive();
+    });
   }
 
   /* ---------- Vertical align + wrap (Format menu) ---------- */
@@ -3016,9 +3630,10 @@ export class MonoGrid {
   setFontSize(px) { const n = +px; this.applyStyle({ fs: n > 0 ? n : false }); }
 
   /* ---------- View: gridlines / show formulas / zoom / full screen ---------- */
-  toggleGridlines() { const sh = this.sheet(); sh.gridlines = sh.gridlines === false; this.save(); this.render(); }
-  toggleShowFormulas() { const sh = this.sheet(); sh.showFormulas = !sh.showFormulas; this.save(); this.render(); }
-  setZoom(pct) { this.sheet().zoom = pct; this.save(); this.render(); }
+  toggleGridlines() { const sh = this.sheet(); this.pushUndo(); sh.gridlines = sh.gridlines === false; this.save(); this.render(); }
+  toggleShowFormulas() { const sh = this.sheet(); this.pushUndo(); sh.showFormulas = !sh.showFormulas; this.save(); this.render(); }
+  // Zoom is how YOU look at the sheet, like scrolling: not an undo step (as in Sheets).
+  setZoom(pct) { this.sheet().zoom = pct; this._rebaseMeta(); this.save(); this.render(); }
   toggleFullScreen() { if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => toast('Full screen isn\'t available here')); else document.exitFullscreen?.(); }
 
   /* ---------- Navigation: jump to a cell reference [Ctrl+G] ---------- */
@@ -3331,7 +3946,7 @@ export class MonoGrid {
     const sh = this.sheet(); const sid = sh.id; const ext = this.usedExtent();
     this.pushUndo();
     if (!sh.filter) sh.filter = { range: { r1: 0, c1: 0, r2: ext.r, c2: ext.c }, cols: {} };
-    const f = sh.filter; const keep = this.engine.getDisplay(sid, r, c);
+    sh.growFilter(); const f = sh.filter; const keep = this.engine.getDisplay(sid, r, c);
     const hide = []; const seen = new Set();
     for (let rr = f.range.r1 + 1; rr <= f.range.r2; rr++) { const v = this.engine.getDisplay(sid, rr, c); if (v !== keep && !seen.has(v)) { seen.add(v); hide.push(v); } }
     f.cols[c] = { hidden: hide };
@@ -3490,6 +4105,66 @@ export class MonoGrid {
     return rows;
   }
 
-  save() { this.onChange(this.wb); }
+  /* The second half of the undo safety net (the first is in undoJournal.js,
+     for cells). Sheet SETTINGS - a view's configuration, a filter, frozen
+     panes, a chart - are plain properties, so nothing can intercept a write
+     to them; code is supposed to call pushUndo() first. Where it did not (the
+     Kanban/Calendar/Gallery views change their own settings and then just
+     save), the change used to be saved with no way back.
+     Every render remembers what the active sheet's settings look like. A
+     save() that arrives with no transaction open and different settings is
+     exactly that unrecorded change, and becomes an undo step here.
+     rows/cols are left out: a formula's spill grows them on its own. */
+  _metaJson() { const sh = this.sheet(), o = {}; for (const k of META_KEYS) if (k !== 'rows' && k !== 'cols') o[k] = sh[k]; return JSON.stringify(o); }
+  _rebaseMeta() { try { this._metaBase = { sid: this.sid(), json: this._metaJson() }; } catch { this._metaBase = null; } }
+  _catchUnrecordedMeta() {
+    const base = this._metaBase;
+    if (!base || this.destroyed || (this._journal && this._journal.open) || base.sid !== this.sid()) return;
+    const now = this._metaJson();
+    if (now === base.json) return;
+    const sh = this.sheet(), before = JSON.parse(base.json);
+    before.rows = sh.rows; before.cols = sh.cols;
+    this.undoStack.push({
+      label: '', meta: new Map([[sh.id, before]]), cells: new Map(), struct: [], removedSheets: [], sheetsMoved: false,
+      sheetIds: this.wb.sheets.map((x) => x.id), activeSheetId: this.wb.activeSheetId, wbName: this.wb.name,
+      namedRanges: JSON.parse(JSON.stringify(this.wb.namedRanges || {})), devMeta: JSON.parse(JSON.stringify(this.wb.devMeta || [])), theme: JSON.parse(JSON.stringify(this.wb.theme || null)),
+    });
+    while (this.undoStack.length > MonoGrid.UNDO_DEPTH) this.undoStack.shift();
+    this.redoStack = [];
+    this._metaBase = { sid: base.sid, json: now };
+  }
+  save() { this._catchUnrecordedMeta(); this.onChange(this.wb); }
 }
+// Macro recorder: the code Sheets' own recorder writes for each command.
+MonoGrid.RECORDABLE = {
+  bold: (g) => "spreadsheet.getActiveRangeList().setFontWeight('" + ((g.sheet().getStyle(g.active.r, g.active.c) || {}).b ? 'normal' : 'bold') + "');",
+  italic: (g) => "spreadsheet.getActiveRangeList().setFontStyle('" + ((g.sheet().getStyle(g.active.r, g.active.c) || {}).i ? 'normal' : 'italic') + "');",
+  underline: (g) => "spreadsheet.getActiveRangeList().setFontLine('" + ((g.sheet().getStyle(g.active.r, g.active.c) || {}).u ? 'none' : 'underline') + "');",
+  strike: (g) => "spreadsheet.getActiveRangeList().setFontLine('" + ((g.sheet().getStyle(g.active.r, g.active.c) || {}).s ? 'none' : 'line-through') + "');",
+  alignL: () => "spreadsheet.getActiveRangeList().setHorizontalAlignment('left');",
+  alignC: () => "spreadsheet.getActiveRangeList().setHorizontalAlignment('center');",
+  alignR: () => "spreadsheet.getActiveRangeList().setHorizontalAlignment('right');",
+  vAlignTop: () => "spreadsheet.getActiveRangeList().setVerticalAlignment('top');",
+  vAlignMiddle: () => "spreadsheet.getActiveRangeList().setVerticalAlignment('middle');",
+  vAlignBottom: () => "spreadsheet.getActiveRangeList().setVerticalAlignment('bottom');",
+  wrapWrap: () => "spreadsheet.getActiveRangeList().setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);",
+  wrapClip: () => "spreadsheet.getActiveRangeList().setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);",
+  wrapOverflow: () => "spreadsheet.getActiveRangeList().setWrapStrategy(SpreadsheetApp.WrapStrategy.OVERFLOW);",
+  nfPercent: () => "spreadsheet.getActiveRangeList().setNumberFormat('0.00%');",
+  nfNumber: () => "spreadsheet.getActiveRangeList().setNumberFormat('#,##0.00');",
+  nfDate: () => "spreadsheet.getActiveRangeList().setNumberFormat('dd/MM/yyyy');",
+  nfTime: () => "spreadsheet.getActiveRangeList().setNumberFormat('HH:mm:ss');",
+  nfScientific: () => "spreadsheet.getActiveRangeList().setNumberFormat('0.00E+00');",
+  clearFormat: () => 'spreadsheet.getActiveRangeList().clearFormat();',
+  deleteValues: () => 'spreadsheet.getActiveRangeList().clear({contentsOnly: true, skipFilteredRows: true});',
+  freezeRow: () => 'spreadsheet.getActiveSheet().setFrozenRows(1);',
+  freezeCol: () => 'spreadsheet.getActiveSheet().setFrozenColumns(1);',
+  unfreeze: () => 'spreadsheet.getActiveSheet().setFrozenRows(0);\n  spreadsheet.getActiveSheet().setFrozenColumns(0);',
+  sortAsc: (g) => 'spreadsheet.getActiveRange().sort({column: ' + (g.active.c + 1) + ', ascending: true});',
+  sortDesc: (g) => 'spreadsheet.getActiveRange().sort({column: ' + (g.active.c + 1) + ', ascending: false});',
+  merge: () => 'spreadsheet.getActiveRange().merge();',
+  unmerge: () => 'spreadsheet.getActiveRange().breakApart();',
+  trimWhitespace: () => 'spreadsheet.getActiveRange().trimWhitespace();',
+  removeDuplicates: () => 'spreadsheet.getActiveRange().removeDuplicates();',
+};
 export default MonoGrid;

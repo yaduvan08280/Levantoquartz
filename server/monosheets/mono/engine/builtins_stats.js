@@ -14,7 +14,7 @@
 // ============================================================
 import { registry } from './registry.js';
 import { ERR, err, isError } from './errors.js';
-import { isArray, makeArray, scalar, flatten, toNumber, flatOf} from './values.js';
+import { isArray, makeArray, scalar, flatten, toNumber, flatOf, isoSerial } from './values.js';
 import { critTest } from './builtins.js';
 import { gammaln } from './builtins_math2.js';
 
@@ -102,15 +102,19 @@ reg({ name: 'MODE.MULT', min: 1, fn: (a) => {
 /* ---- multi-criteria aggregates (reuse SUMIFS criteria semantics) ---- */
 function ifsAggregate(a, fold, empty) {
   const first = isArray(a[0]) ? flatOf(a[0]) : [scalar(a[0])];
-  let acc = null, n = 0;
+  let acc = null, n = 0, iso = null;
   for (let i = 0; i < first.length; i++) {
     let ok = true;
     for (let p = 1; p < a.length; p += 2) {
       const rng = isArray(a[p]) ? flatOf(a[p]) : [scalar(a[p])];
       if (!critTest(rng[i], a[p + 1])) { ok = false; break; }
     }
-    if (ok && typeof first[i] === 'number') { acc = acc === null ? first[i] : fold(acc, first[i]); n++; }
+    let v = first[i];
+    // a date kept as ISO text takes part as its serial; MAXIFS/MINIFS give the date back
+    if (typeof v === 'string') { const d = isoSerial(v); if (d === null) continue; (iso || (iso = new Map())).set(d, v); v = d; }
+    if (ok && typeof v === 'number') { acc = acc === null ? v : fold(acc, v); n++; }
   }
+  if (iso && iso.has(acc)) acc = iso.get(acc);
   return { acc, n, empty };
 }
 reg({ name: 'AVERAGEIFS', min: 3, fn: (a) => { const first = isArray(a[0]) ? flatOf(a[0]) : [scalar(a[0])]; let t = 0, n = 0; for (let i = 0; i < first.length; i++) { let ok = true; for (let p = 1; p < a.length; p += 2) { const rng = isArray(a[p]) ? flatOf(a[p]) : [scalar(a[p])]; if (!critTest(rng[i], a[p + 1])) { ok = false; break; } } if (ok && typeof first[i] === 'number') { t += first[i]; n++; } } return n ? t / n : err(ERR.DIV0); }, help: { syntax: 'AVERAGEIFS(average_range, criteria_range1, criterion1, …)' } });

@@ -146,14 +146,19 @@ function parseSharedStrings(doc) {
 }
 
 /* ---------- date serial ---------- */
-function serialToDate(n) {
+export function serialToDate(n) {
   // Excel epoch 1899-12-30 (accounts for the 1900 leap-year bug)
   const ms = Math.round((n - 25569) * 86400 * 1000);
   const d = new Date(ms);
   if (isNaN(d)) return null;
   const pad = (x) => String(x).padStart(2, '0');
-  if (n < 1) return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
-  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+  const time = pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
+  if (n < 1) return time;
+  const date = d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+  // A timestamp keeps its time of day. This used to return the date alone, so
+  // every "24/11/2026 08:30:02" in an imported form-response sheet arrived as
+  // "2026-11-24" and the time was gone for good.
+  return time === '00:00:00' ? date : date + ' ' + time;
 }
 
 /* ---------- Google Sheets' unexportable-formula stub ----------

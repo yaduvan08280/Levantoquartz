@@ -18,9 +18,10 @@ function wrapChild(n, parentPrec, parentRightAssoc, side) {
 }
 function serRange(n) {
   const sp = n.sheet ? sheetPrefix(n.sheet) : '';
-  if (n.kind === 'cols') return sp + colToLetters(n.c1) + ':' + colToLetters(n.c2);
-  if (n.kind === 'rows') return sp + (n.r1 + 1) + ':' + (n.r2 + 1);
-  if (n.kind === 'colsFrom') return sp + formatCell(n.c1, n.r1, n.a1 && n.a1.colAbs, n.a1 && n.a1.rowAbs) + ':' + colToLetters(n.c2);
+  const d = (on) => (on ? '$' : '');
+  if (n.kind === 'cols') return sp + d(n.abs1) + colToLetters(n.c1) + ':' + d(n.abs2) + colToLetters(n.c2);
+  if (n.kind === 'rows') return sp + d(n.abs1) + (n.r1 + 1) + ':' + d(n.abs2) + (n.r2 + 1);
+  if (n.kind === 'colsFrom') return sp + formatCell(n.c1, n.r1, n.a1 && n.a1.colAbs, n.a1 && n.a1.rowAbs) + ':' + d(n.abs2) + colToLetters(n.c2);
   return sp + formatCell(n.c1, n.r1, n.a1 && n.a1.colAbs, n.a1 && n.a1.rowAbs) + ':' + formatCell(n.c2, n.r2, n.a2 && n.a2.colAbs, n.a2 && n.a2.rowAbs);
 }
 export function serialize(node) {

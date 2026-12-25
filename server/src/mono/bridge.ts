@@ -29,7 +29,12 @@ const COMPUTED_REASON = 'Calculated by the app';
 const LIVE_PATCH_MAX = 512 * 1024;
 /* Layout a sheet carries that is not cell data and not owned by the store. */
 const KEPT_META = ['tabColor', 'merges', 'validations', 'filter', 'conditionalFormats', 'hiddenRows', 'hiddenCols',
-  'showFormulas', 'gridlines', 'zoom', 'colWidths', 'rowHeights', 'views', 'colTypes', 'colMeta'];
+  'showFormulas', 'gridlines', 'zoom', 'colWidths', 'rowHeights', 'views', 'colTypes', 'colMeta',
+  /* alternating colours, row and column groups, charts, images and slicers placed on a sheet */
+  'bandings', 'devMeta', 'rowGroups', 'colGroups', 'charts', 'images', 'slicers'];
+/* What a workbook carries beside its sheets and is kept across a restart (in the settings table). */
+const BOOK_KEPT = ['namedRanges', 'devMeta', 'theme'] as const;
+const KV_SCOPE = 'mono';
 
 export interface Change { tab: string; row: number; col: number; old: string; neu: string }
 export interface Origin { clientId: string; book: string; sent: Map<Tab, Map<string, string>>; replaced: Set<Tab> }
@@ -41,7 +46,7 @@ export class BridgeError extends Error {
 export class Bridge {
   private versions = new Map<string, number>();
   private watchers = new Map<string, Set<ServerResponse>>();
-  private bookMeta = new Map<string, { namedRanges?: any; activeSheetId?: string }>();
+  private bookMeta = new Map<string, { namedRanges?: any; devMeta?: any; theme?: any; activeSheetId?: string }>();
   /** The workbook version at which each tab's rows or columns last moved. */
   private movedAt = new Map<Tab, number>();
   /** Set by a request that is applying Mono Sheets' own patch. */
@@ -81,6 +86,32 @@ export class Bridge {
   }
 
   sheetId(tab: Tab): string { return tab.mono.id || 't' + tab.id; }
+
+  /** A workbook's own settings: named ranges, theme and the like. Read from the settings table the first time. */
+  private metaOf(book: string): { namedRanges?: any; devMeta?: any; theme?: any; activeSheetId?: string } {
+    let bm = this.bookMeta.get(book);
+    if (!bm) {
+      bm = {};
+      try { const kept = JSON.parse(this.wb.kvGet(KV_SCOPE, 'book.' + book) || '{}'); for (const k of BOOK_KEPT) if (kept && kept[k] !== undefined) (bm as any)[k] = kept[k]; } catch { /* nothing kept */ }
+      this.bookMeta.set(book, bm);
+    }
+    return bm;
+  }
+
+  /** Take the workbook-level part of a save. Written to the settings table only when it changed. */
+  private keepBookMeta(book: string, src: any): void {
+    const bm = this.metaOf(book);
+    const before = JSON.stringify(BOOK_KEPT.map((k) => (bm as any)[k]));
+    if (src && src.namedRanges && typeof src.namedRanges === 'object') bm.namedRanges = src.namedRanges;
+    if (src && Array.isArray(src.devMeta)) bm.devMeta = src.devMeta;
+    if (src && 'theme' in src) bm.theme = src.theme && typeof src.theme === 'object' ? src.theme : null;
+    if (src && typeof src.activeSheetId === 'string') bm.activeSheetId = src.activeSheetId;
+    if (JSON.stringify(BOOK_KEPT.map((k) => (bm as any)[k])) !== before) {
+      const kept: Record<string, any> = {};
+      for (const k of BOOK_KEPT) if ((bm as any)[k] !== undefined) kept[k] = (bm as any)[k];
+      this.wb.kvSet(KV_SCOPE, 'book.' + book, JSON.stringify(kept));
+    }
+  }
 
   private tabBySheet(book: string, sid: string): Tab | null {
     return this.tabsOf(book).find((t) => this.sheetId(t) === sid) || null;
@@ -127,11 +158,11 @@ export class Bridge {
 
   workbookJson(book: string): any {
     const tabs = this.tabsOf(book);
-    const bm = this.bookMeta.get(book) || {};
+    const bm = this.metaOf(book);
     return {
       schema: 2, id: book, name: this.bookName(book),
       activeSheetId: bm.activeSheetId && tabs.some((t) => this.sheetId(t) === bm.activeSheetId) ? bm.activeSheetId : undefined,
-      namedRanges: bm.namedRanges || {},
+      namedRanges: bm.namedRanges || {}, devMeta: bm.devMeta || [], theme: bm.theme || null,
       scripts: { files: [], props: { script: {}, document: {} } }, aiLog: [],
       sheets: tabs.map((t) => this.sheetJson(t))
     };
@@ -360,9 +391,16 @@ export class Bridge {
         if (tab.isComputed(row, col)) { tab.touched.add(row * 8192 + col); continue; }
         const known = raw === '' ? undefined : held.get(col - 1);
         if (known && known.has(raw)) {
+          /* The value arrives with the format it had where it came from, not
+             with whatever the cell it lands in was showing before. */
           const f = heldFmt.get(col - 1);
-          tab.set(row, col, known.get(raw)!, f && f.has(raw) ? f.get(raw) : undefined);
-        } else tab.setEntered(row, col, raw);
+          tab.set(row, col, known.get(raw)!);
+          tab.setFormat(row, col, (f && f.get(raw)) || '');
+        } else {
+          tab.setEntered(row, col, raw);
+          /* A cell left empty keeps no format of the value that moved away. */
+          if (raw === '') tab.setFormat(row, col, '');
+        }
         if (n++ < 400) changes.push({ tab: tab.name, row, col, old: now, neu: editValue(tab.get(row, col)) });
       }
     }
@@ -415,10 +453,7 @@ export class Bridge {
       }
       if (delta.meta) this.applyMeta(tab, delta.meta);
     }
-    const bm = this.bookMeta.get(book) || {};
-    if (patch && patch.namedRanges && typeof patch.namedRanges === 'object') bm.namedRanges = patch.namedRanges;
-    if (patch && typeof patch.activeSheetId === 'string') bm.activeSheetId = patch.activeSheetId;
-    this.bookMeta.set(book, bm);
+    this.keepBookMeta(book, patch);
     this.origin = origin;
     return changes;
   }
@@ -449,11 +484,21 @@ export class Bridge {
       this.applyWhole(tab, sheet, changes, origin);
       if (book !== LOG_BOOK && tab.position !== i) { tab.position = i; tab.dirtyMeta = true; }
     });
-    const bm = this.bookMeta.get(book) || {};
-    if (json && json.namedRanges) bm.namedRanges = json.namedRanges;
-    if (json && typeof json.activeSheetId === 'string') bm.activeSheetId = json.activeSheetId;
-    this.bookMeta.set(book, bm);
+    this.keepBookMeta(book, json);
     this.origin = origin;
     return changes;
+  }
+
+  /* ------------------------------------------------ per-person settings -- */
+
+  /** Which sheets a person lets feed Mono's own dashboard: follows the account, as Mono Sheets expects. */
+  feedOf(username: string): Record<string, unknown> | undefined {
+    try { const v = this.wb.kvGet(KV_SCOPE, 'feed.' + username.toLowerCase()); return v ? JSON.parse(v) : undefined; } catch { return undefined; }
+  }
+  setFeed(username: string, feed: unknown): void {
+    const clean = feed && typeof feed === 'object' && !Array.isArray(feed) ? feed : {};
+    const text = JSON.stringify(clean);
+    if (text.length > 64 * 1024) return;
+    if (this.wb.kvGet(KV_SCOPE, 'feed.' + username.toLowerCase()) !== text) this.wb.kvSet(KV_SCOPE, 'feed.' + username.toLowerCase(), text);
   }
 }

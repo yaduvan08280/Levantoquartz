@@ -21,13 +21,14 @@ import './builtins_datetime2.js';        // GS-parity: DATEDIF, NETWORKDAYS, WOR
 import './builtins_financial.js';        // GS-parity: TVM, cash flows, depreciation, T-bills
 import './builtins_engineering.js';      // GS-parity: base conversions, bitwise, complex numbers
 import './builtins_misc.js';             // GS-parity: OFFSET/XMATCH/CELL, D-functions, service stubs
+import './pivot.js';                     // PIVOT_TABLE (Data -> Pivot table, scripts' PivotTable)
 import './builtins_arrayflags.js';       // MUST be last: arrayAware flags + key vectorization for all modules
 import { Graph } from './depgraph.js';
-import { activeJournal } from '../model/undoJournal.js';
+import { journalFor } from '../model/undoJournal.js';
 import { trackSheetRebuilt } from '../model/changeTracker.js';
 import { ERR, err, isError } from './errors.js';
-import { numToStr, makeArray } from './values.js';
-import { formatValue } from './numberFormat.js';
+import { numToStr, makeArray, isoSerial } from './values.js';
+import { formatValue, resolveSpec, isDatePattern } from './numberFormat.js';
 import { concreteRange, parseCell, shiftIndex } from './references.js';
 import { shiftRowIdsInsert, shiftRowIdsDelete, ensureRowIds } from '../model/rowId.js';
 import { cellTypeFor } from '../model/cellTypes.js';
@@ -61,7 +62,7 @@ function parseShared(body) {
 // analytically: the inverse of "insert 3 rows at 5" is a relabelling, and
 // needs no data at all. A delete additionally keeps the band it removed.
 function recordStruct(sh, op) {
-  const j = activeJournal();
+  const j = journalFor(op.sid);
   if (j && j.open) j.recordStruct(op);
   // Every cell below the insert/delete point moves, so no cell-level patch can
   // describe this sheet any more - the next save sends it whole.
@@ -76,6 +77,69 @@ function bandCells(sh, axis, at, count) {
     if (idx >= at && idx < at + count) out[k] = { ...cell };
   }
   return out;
+}
+
+// Insert/delete rows or columns move everything on the sheet that names a
+// range or an index, like Sheets: merges, rules, validations, protection,
+// the filter, alternating colours, groups, developer metadata, hidden
+// rows/columns and sizes. A range wholly inside deleted rows goes away.
+// (Undo restores all of this from the journal's metadata snapshot.)
+export function shiftSheetMeta(sh, axis, at, count) {
+  const A = axis === 'row' ? ['r1', 'r2'] : ['c1', 'c2'];
+  const del = count < 0, n = Math.abs(count), end = at + n - 1;
+  const idx = (i) => (del ? (i < at ? i : i > end ? i - n : null) : (i >= at ? i + n : i));
+  // returns false when the range disappears
+  const range = (rg) => {
+    if (!rg || rg[A[0]] == null) return true;
+    let a = rg[A[0]], b = rg[A[1]] == null ? a : rg[A[1]];
+    if (!del) { if (a >= at) a += n; if (b >= at) b += n; }
+    else {
+      if (a >= at && b <= end) return false;
+      const na = a < at ? a : a > end ? a - n : at;
+      const nb = b < at ? b : b > end ? b - n : at - 1;
+      a = na; b = nb; if (b < a) return false;
+    }
+    rg[A[0]] = a; if (rg[A[1]] != null) rg[A[1]] = b;
+    return true;
+  };
+  const list = (arr, get) => (Array.isArray(arr) ? arr.filter((x) => range(get(x))) : arr);
+  sh.merges = list(sh.merges, (m) => m);
+  sh.protectedRanges = list(sh.protectedRanges, (p) => p);
+  sh.validations = list(sh.validations, (v) => v.range);
+  sh.conditionalFormats = list(sh.conditionalFormats, (r) => r.range);
+  sh.bandings = list(sh.bandings, (b) => b.range);
+  // Charts: their data ranges on this sheet follow; the anchor cell moves
+  // (a chart whose anchor row is deleted moves to the first row after it).
+  const k = axis === 'row' ? 'r' : 'c';
+  const moveAnchor = (o) => { if (o.anchor) { const j = idx(o.anchor[k]); o.anchor[k] = j != null ? j : Math.max(0, at); } };
+  if (Array.isArray(sh.charts)) for (const ch of sh.charts) {
+    ch.ranges = (ch.ranges || []).filter((g) => g.sid && g.sid !== sh.id ? true : range(g));
+    moveAnchor(ch);
+  }
+  if (Array.isArray(sh.images)) for (const im of sh.images) moveAnchor(im);
+  if (Array.isArray(sh.slicers)) sh.slicers = sh.slicers.filter((sl) => {
+    moveAnchor(sl);
+    if (!range(sl.range)) return false;                    // its data is gone
+    if (axis === 'col' && sl.col != null) { const j = idx(sl.col); sl.col = j; if (j == null) sl.criteria = null; }
+    return true;
+  });
+  if (sh.filter && sh.filter.range) {
+    if (!range(sh.filter.range)) sh.filter = null;
+    else if (axis === 'col' && sh.filter.cols) { const out = {}; for (const k in sh.filter.cols) { const j = idx(Number(k)); if (j != null) out[j] = sh.filter.cols[k]; } sh.filter.cols = out; }
+  }
+  const keyed = (obj) => { if (!obj) return obj; const out = {}; for (const k in obj) { const j = idx(Number(k)); if (j != null) out[j] = obj[k]; } return out; };
+  const arr = (a) => (Array.isArray(a) ? a.map(idx).filter((x) => x != null) : a);
+  if (axis === 'row') { sh.hiddenRows = arr(sh.hiddenRows); sh.rowHeights = keyed(sh.rowHeights); }
+  else { sh.hiddenCols = arr(sh.hiddenCols); sh.colWidths = keyed(sh.colWidths); }
+  const g = axis === 'row' ? 'rowGroups' : 'colGroups';
+  if (sh[g] && sh[g].depth) {
+    const col = (sh[g].collapsed || []).map((x) => { const [d, st] = String(x).split(':').map(Number); const j = idx(st); return j == null ? null : d + ':' + j; }).filter(Boolean);
+    sh[g] = { ...sh[g], depth: keyed(sh[g].depth), collapsed: col };
+  }
+  if (Array.isArray(sh.devMeta)) {
+    const T = axis === 'row' ? 'ROW' : 'COLUMN';
+    sh.devMeta = sh.devMeta.filter((m) => { if (!m.loc || m.loc.type !== T) return true; const rg = { [A[0]]: m.loc.start, [A[1]]: m.loc.end }; if (!range(rg)) return false; m.loc.start = rg[A[0]]; m.loc.end = rg[A[1]]; return true; });
+  }
 }
 
 export class Engine {
@@ -183,11 +247,19 @@ export class Engine {
   }
 
   setCustomResolver(fn) { this.customResolver = fn; }
-  callCustom(name, argValues) {
+  callCustom(name, argValues, from) {
     if (!this.customResolver) return undefined;
     const cellJs = (v) => v == null ? '' : (v && v.__error ? v.type : v);
     const jsArgs = argValues.map((a) => (a && a.__array) ? a.data.map((row) => row.map(cellJs)) : cellJs(a));
-    let out; try { out = this.customResolver(name, jsArgs); } catch (e) { return err(ERR.ERROR, String(e && e.message || e)); }
+    // The number format of each referenced cell, in the same shape as the
+    // argument, so the script side can turn date cells into Dates. Only for
+    // numbers: nothing else can be a date.
+    const fmts = from ? jsArgs.map((a, i) => {
+      const o = from[i]; if (!o) return null; const sh = this.sheetById(o.sid); if (!sh) return null;
+      if (Array.isArray(a)) { let any = false; const g = a.map((row, dr) => row.map((v, dc) => { const nf = typeof v === 'number' ? sh.getFormat(o.r1 + dr, o.c1 + dc) : null; if (nf) any = true; return nf; })); return any ? g : null; }
+      return typeof a === 'number' ? sh.getFormat(o.r1, o.c1) : null;
+    }) : null;
+    let out; try { out = this.customResolver(name, jsArgs, fmts); } catch (e) { return err(ERR.ERROR, String(e && e.message || e)); }
     if (out === undefined) return undefined;
     const toVal = (x) => x == null ? '' : (typeof x === 'number' || typeof x === 'string' || typeof x === 'boolean') ? x : String(x);
     if (Array.isArray(out)) { const rows = Array.isArray(out[0]) ? out : [out]; return makeArray(rows.map((r) => (Array.isArray(r) ? r : [r]).map(toVal))); }
@@ -208,7 +280,9 @@ export class Engine {
       sheetDims(s) { const sh = self.sheetById(s); return sh ? { rows: sh.rows, cols: sh.cols } : { rows: 0, cols: 0 }; },
       importRange(k, rt) { return self.importRange(k, rt); },
       resolveName(node) { return self.resolveName(node); },
-      callCustom(name, args) { return self.callCustom(name, args); },
+      // _customAt: which cell is asking. In a browser the answer comes back
+      // later from the script worker, and that cell is then recalculated.
+      callCustom(name, args, from) { self._customAt = self.key(sid, r, c); return self.callCustom(name, args, from); },
     };
   }
   valueAt(sid, r, c) {
@@ -287,6 +361,16 @@ export class Engine {
     }
   }
 
+  /** Evaluate a formula as if it sat in (sid, r, c), without storing it or
+   *  adding it to the dependency graph. Used by custom-formula conditional
+   *  formats. Parses go through the shared memo, so repainting is cheap. */
+  evalFormulaAt(sid, r, c, text) {
+    const src = String(text ?? '').replace(/^\s*=/, '');
+    const ast = parseShared(src);
+    if (ast.__parseError) return err(ERR.ERROR, ast.__parseError);
+    try { const v = evaluate(ast, this.ctxFor(sid, r, c)); return v === undefined ? null : v; } catch (e) { return err(ERR.ERROR, String(e && e.message || e)); }
+  }
+
   evalCellAt(addr) {
     const { sid, r, c } = this.parseKey(addr);
     const ast = this.asts.get(addr);
@@ -305,14 +389,49 @@ export class Engine {
     for (let dr = 0; dr < sp.rows; dr++) for (let dc = 0; dc < sp.cols; dc++) { if (!dr && !dc) continue; const tk = this.key(sp.sid, sp.r + dr, sp.c + dc); if (this.spillOwner.get(tk) === addr) { this.spillOwner.delete(tk); for (const d of this.graph.dependentsOf(tk)) this._pending.add(d); } }
     this.spills.delete(addr);
   }
+  /** A spill of the same shape as last time: swap the data in, and wake only
+   *  the readers of cells whose value actually changed. Most recalculations
+   *  of a big MAP/FILTER change a row or two, or nothing; tearing down and
+   *  rebuilding every cell's bookkeeping, and re-running every formula that
+   *  reads any of them, was most of the time an edit took on a real workbook.
+   *  Returns false (nothing touched) if a cell has since been typed over. */
+  _respill(addr, prev, val, sid, r, c) {
+    const sh = this.sheetById(sid), rows = val.rows, cols = val.cols, nd = val.data, od = prev.data;
+    for (let dr = 0; dr < rows; dr++) for (let dc = 0; dc < cols; dc++) { if (!dr && !dc) continue; if (sh.getRaw(r + dr, c + dc) !== '') return false; }
+    for (let dr = 0; dr < rows; dr++) {
+      const nrow = nd[dr], orow = od[dr];
+      for (let dc = 0; dc < cols; dc++) {
+        if (!dr && !dc) continue;
+        const a = nrow[dc], b = orow ? orow[dc] : undefined;
+        if (a === b || (a == null && b == null)) continue;
+        const tk = this.key(sid, r + dr, c + dc);
+        if (this.spillOwner.get(tk) !== addr) this.spillOwner.set(tk, addr);
+        for (const d of this.graph.dependentsOf(tk)) this._pending.add(d);
+      }
+    }
+    this.spills.set(addr, { rows, cols, data: nd, sid, r, c });
+    return true;
+  }
   evalCellWithSpill(addr) {
     const { sid, r, c } = this.parseKey(addr);
-    if (this.spills.has(addr)) this._removeSpill(addr);
+    // The old spill is set aside, not torn down: while this formula runs its
+    // own spill cells must read as empty (=SEQUENCE(COUNTA(A:A)) in A1 would
+    // otherwise count its own output), but if the result comes back the same
+    // shape, the 3,600 owner/wish entries are still right and are kept.
+    const prev = this.spills.get(addr);
+    if (prev) this.spills.delete(addr);
     const ast = this.asts.get(addr);
     let val;
     if (ast === undefined) val = this.literalValue(this.sheetById(sid)?.getRaw(r, c));
     else if (ast.__parseError) val = err(ERR.ERROR, ast.__parseError);
     else { try { val = evaluate(ast, this.ctxFor(sid, r, c)); } catch (e) { val = err(ERR.ERROR, String(e && e.message || e)); } }
+    if (prev && val && val.__array && val.rows === prev.rows && val.cols === prev.cols && (val.rows > 1 || val.cols > 1) && this._respill(addr, prev, val, sid, r, c)) {
+      val = val.data[0][0];
+      if (val === undefined) val = null;
+      this.values.set(addr, val);
+      return;
+    }
+    if (prev) { this.spills.set(addr, prev); this._removeSpill(addr); }
     if (val && val.__array) {
       if (val.rows <= 1 && val.cols <= 1) { val = val.data[0] ? val.data[0][0] : null; this._clearWish(addr); }
       else {
@@ -399,10 +518,14 @@ export class Engine {
     if (!raw || raw[0] !== '=') return raw;
     return this._transformFormula(raw, (n) => {
       if (n.type === 'ref') { if (!n.colAbs) n.col += dCol; if (!n.rowAbs) n.row += dRow; if (n.col < 0 || n.row < 0) return { type: 'err', value: err(ERR.REF) }; return n; }
-      if (n.kind === 'cells') { n.c1 += dCol; n.r1 += dRow; n.c2 += dCol; n.r2 += dRow; if (n.c1 < 0 || n.r1 < 0 || n.c2 < 0 || n.r2 < 0) return { type: 'err', value: err(ERR.REF) }; return n; }
-      if (n.kind === 'colsFrom') { n.c1 += dCol; n.c2 += dCol; n.r1 += dRow; if (n.c1 < 0 || n.c2 < 0 || n.r1 < 0) return { type: 'err', value: err(ERR.REF) }; return n; }
-      if (n.kind === 'cols') { n.c1 += dCol; n.c2 += dCol; return n; }
-      if (n.kind === 'rows') { n.r1 += dRow; n.r2 += dRow; return n; }
+      // A part pinned with $ stays where it is; only the relative parts move.
+      // (This moved everything, so filling =VLOOKUP(B2,$D$1:$E$9,2,0) down a
+      // column slid the lookup table one row further each time.)
+      const A = n.a1 || {}, B = n.a2 || {};
+      if (n.kind === 'cells') { if (!A.colAbs) n.c1 += dCol; if (!A.rowAbs) n.r1 += dRow; if (!B.colAbs) n.c2 += dCol; if (!B.rowAbs) n.r2 += dRow; if (n.c1 < 0 || n.r1 < 0 || n.c2 < 0 || n.r2 < 0) return { type: 'err', value: err(ERR.REF) }; return n; }
+      if (n.kind === 'colsFrom') { if (!A.colAbs) n.c1 += dCol; if (!n.abs2) n.c2 += dCol; if (!A.rowAbs) n.r1 += dRow; if (n.c1 < 0 || n.c2 < 0 || n.r1 < 0) return { type: 'err', value: err(ERR.REF) }; return n; }
+      if (n.kind === 'cols') { if (!n.abs1) n.c1 += dCol; if (!n.abs2) n.c2 += dCol; if (n.c1 < 0 || n.c2 < 0) return { type: 'err', value: err(ERR.REF) }; return n; }
+      if (n.kind === 'rows') { if (!n.abs1) n.r1 += dRow; if (!n.abs2) n.r2 += dRow; if (n.r1 < 0 || n.r2 < 0) return { type: 'err', value: err(ERR.REF) }; return n; }
       return n;
     });
   }
@@ -453,7 +576,7 @@ export class Engine {
     // Re-inserting rows cannot recover the original bounds, so the old text is
     // the one thing a structural op must journal. Formula cells are a tiny
     // fraction of a data sheet, so this stays cheap.
-    const j = activeJournal();
+    const j = journalFor(edit.sid);
     const journalling = !!(j && j.open);
     for (const s of this.wb.sheets) {
       for (const [k, cell] of s.cells) {
@@ -469,6 +592,7 @@ export class Engine {
     const sh = this.sheetById(sid); if (!sh) return;
     ensureRowIds(sh);                                        // P10: maintain stable IDs
     recordStruct(sh, { kind: 'insertRows', sid, at, count });
+    shiftSheetMeta(sh, 'row', at, count);
     this._shiftAllFormulas({ sid, axis: 'row', at, count });
     shiftRowIdsInsert(sh, at, count);                        // P10
     // CellStore, not Map: rebuilding into a plain Map here silently
@@ -484,6 +608,7 @@ export class Engine {
     const sh = this.sheetById(sid); if (!sh) return;
     ensureRowIds(sh);                                        // P10: maintain stable IDs
     recordStruct(sh, { kind: 'deleteRows', sid, at, count, removed: bandCells(sh, 'row', at, count) });
+    shiftSheetMeta(sh, 'row', at, -count);
     this._shiftAllFormulas({ sid, axis: 'row', at, count: -count });
     shiftRowIdsDelete(sh, at, count);                        // P10
     // CellStore, not Map: rebuilding into a plain Map here silently
@@ -495,6 +620,7 @@ export class Engine {
   insertCols(sid, at, count = 1) {
     const sh = this.sheetById(sid); if (!sh) return;
     recordStruct(sh, { kind: 'insertCols', sid, at, count });
+    shiftSheetMeta(sh, 'col', at, count);
     this._shiftAllFormulas({ sid, axis: 'col', at, count });
     // CellStore, not Map: rebuilding into a plain Map here silently
     // reverted the sheet to ~146 B/cell and threw away the tiling.
@@ -505,6 +631,7 @@ export class Engine {
   deleteCols(sid, at, count = 1) {
     const sh = this.sheetById(sid); if (!sh) return;
     recordStruct(sh, { kind: 'deleteCols', sid, at, count, removed: bandCells(sh, 'col', at, count) });
+    shiftSheetMeta(sh, 'col', at, -count);
     this._shiftAllFormulas({ sid, axis: 'col', at, count: -count });
     // CellStore, not Map: rebuilding into a plain Map here silently
     // reverted the sheet to ~146 B/cell and threw away the tiling.
@@ -569,7 +696,17 @@ export class Engine {
   _remapAllFormulas(sid, axis, perm) {
     // set() back rather than mutating in place: cells is a CellStore, and a
     // tiled cell is decoded into a fresh object on get/iterate.
-    for (const s of this.wb.sheets) for (const [k, cell] of s.cells) if (cell.raw && cell.raw[0] === '=') { cell.raw = this.remapFormulaByPermutation(cell.raw, s.id, { sid, axis, perm }); s.cells.set(k, cell); }
+    // The old formula text is journalled (as _shiftAllFormulas does): moving a
+    // column rewrites every formula that points at it, on every sheet, and the
+    // relabelling alone cannot bring that text back.
+    const j = journalFor(sid);
+    const journalling = !!(j && j.open);
+    for (const s of this.wb.sheets) for (const [k, cell] of s.cells) if (cell.raw && cell.raw[0] === '=') {
+      const next = this.remapFormulaByPermutation(cell.raw, s.id, { sid, axis, perm });
+      if (next === cell.raw) continue;
+      if (journalling) j.recordCell(s.id, k, cell);
+      cell.raw = next; s.cells.set(k, cell);
+    }
   }
   moveCols(sid, from, count = 1, to = 0) {
     const sh = this.sheetById(sid); if (!sh) return;
@@ -577,6 +714,11 @@ export class Engine {
     if (from < 0 || count < 1 || from + count > n) return;
     if (to >= from && to <= from + count) return;            // dropping inside/adjacent-noop
     const perm = this._orderToPerm(this._buildMoveOrder(n, from, count, to));
+    // Dragging a column or row somewhere else replaced the whole cell map
+    // with nothing recorded: undo put the widths back and left every cell
+    // where it had been dropped. A move is a permutation, so its inverse is
+    // the inverse permutation - no cell data needed.
+    recordStruct(sh, { kind: 'permute', sid, axis: 'col', perm });
     this._remapAllFormulas(sid, 'col', perm);
     // CellStore, not Map: rebuilding into a plain Map here silently
     // reverted the sheet to ~146 B/cell and threw away the tiling.
@@ -596,6 +738,7 @@ export class Engine {
     if (from < 0 || count < 1 || from + count > n) return;
     if (to >= from && to <= from + count) return;
     const perm = this._orderToPerm(this._buildMoveOrder(n, from, count, to));
+    recordStruct(sh, { kind: 'permute', sid, axis: 'row', perm });
     this._remapAllFormulas(sid, 'row', perm);
     // CellStore, not Map: rebuilding into a plain Map here silently
     // reverted the sheet to ~146 B/cell and threw away the tiling.
@@ -693,7 +836,28 @@ export class Engine {
     if (typeof v === 'number') return formatValue(v, this.sheetById(sid)?.getFormat(r, c));
     if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
     if (v && v.__array) { const f = v.data?.[0]?.[0]; return f == null ? '' : typeof f === 'number' ? numToStr(f) : isError(f) ? f.type : String(f); }
+    if (typeof v === 'string') { const d = this.dateDisplay(sid, r, c, v); if (d !== null) return d; }
     return String(v);
+  }
+  /* A date cell is stored as ISO text ("2026-11-24 08:30:02") and carries the
+     date format it had in the workbook it came from ("dd/MM/yyyy HH:mm:ss").
+     Show it the way that format says, as Sheets does - it used to show the
+     ISO text whatever the format was.
+     One exception, on purpose: text with NO time part under a format that
+     shows a time is left as it is. Workbooks imported before the importer
+     kept the time of day hold date-only text in timestamp columns, and
+     printing "00:00:00" after every one would state a time that was never
+     true. isoSerial() rejects ordinary text in three character checks, so
+     the format is only looked up for cells that really are dates. */
+  dateDisplay(sid, r, c, text) {
+    const serial = isoSerial(text); if (serial === null) return null;
+    const nf = this.sheetById(sid)?.getFormat(r, c); if (!nf) return null;
+    const spec = resolveSpec(nf);
+    const preset = spec === 'date' || spec === 'time' || spec === 'datetime';
+    if (!preset && !(typeof spec === 'string' && spec !== 'sci' && spec !== 'plain' && isDatePattern(spec))) return null;
+    const showsTime = spec === 'time' || spec === 'datetime' || (!preset && /h|s|AM\/PM/i.test(spec.replace(/"[^"]*"/g, '')));
+    if (showsTime && text.length === 10) return null;
+    return formatValue(serial, nf);
   }
 }
 export default Engine;

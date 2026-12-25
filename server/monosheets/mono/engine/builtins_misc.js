@@ -230,8 +230,23 @@ dfun('DGET', null, { raw: (cells) => (cells.length === 0 ? err(ERR.VALUE, 'No ma
    WEB / EXTERNAL-SERVICE STUBS — these need Google's servers;
    a clear message beats #NAME?.
    ========================================================= */
-const EXTERNAL = ['GOOGLEFINANCE', 'GOOGLETRANSLATE', 'DETECTLANGUAGE', 'SPARKLINE', 'IMAGE', 'IMPORTDATA', 'IMPORTHTML', 'IMPORTXML', 'IMPORTFEED', 'GETPIVOTDATA'];
+const EXTERNAL = ['GOOGLEFINANCE', 'GOOGLETRANSLATE', 'DETECTLANGUAGE', 'SPARKLINE', 'IMPORTDATA', 'IMPORTHTML', 'IMPORTXML', 'IMPORTFEED', 'GETPIVOTDATA'];
 for (const name of EXTERNAL) {
   reg({ name, min: 0, fn: () => err(ERR.NA, `${name} needs external Google services and is not available in Mono Sheets`), help: { syntax: `${name}(…)`, desc: `Not available offline — ${name} depends on external Google services.` } });
 }
+/* IMAGE(url, [mode], [height], [width]) - a picture in the cell. The value
+   shows as empty text; the grid draws it. mode 1 fits keeping its shape,
+   2 stretches, 3 is original size, 4 uses height x width in pixels.
+   https images load through Mono (/api/image); data: images load as is. */
+export const isImageValue = (v) => !!(v && typeof v === 'object' && v.__image);
+reg({ name: 'IMAGE', min: 1, max: 4, help: { syntax: 'IMAGE(url, [mode], [height], [width])', desc: 'Shows the image at url inside the cell. mode: 1 fit (default), 2 stretch, 3 original size, 4 custom height and width in pixels.' },
+  fn: (a) => {
+    const url = str(a[0]); if (isError(url)) return url;
+    if (!/^(https:\/\/|data:image\/(png|jpeg|gif|webp);base64,)/i.test(url)) return err(ERR.VALUE, 'IMAGE needs an https:// address (or a data:image URL)');
+    const mode = a.length > 1 && a[1] !== '' && a[1] != null ? Number(a[1]) : 1;
+    if (![1, 2, 3, 4].includes(mode)) return err(ERR.VALUE, 'IMAGE mode must be 1, 2, 3 or 4');
+    const h = Number(a[2]), w = Number(a[3]);
+    if (mode === 4 && !(h > 0 && w > 0)) return err(ERR.VALUE, 'IMAGE mode 4 needs a height and width');
+    return { __image: true, url, mode, h: mode === 4 ? h : null, w: mode === 4 ? w : null, toString: () => '' };
+  } });
 reg({ name: 'ENCODEURL', min: 1, max: 1, fn: (a) => { const t = str(a[0]); if (isError(t)) return t; return encodeURIComponent(t); }, help: { syntax: 'ENCODEURL(text)' } });

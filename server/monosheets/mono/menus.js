@@ -985,8 +985,8 @@ export function showContextMenu(grid, x, y, kind = 'cell') {
   const el = document.createElement('div'); el.className = 'ms-ctx'; el.id = 'msCtx';
   el.innerHTML = renderCtxItems(items);
   document.body.appendChild(el);
-  el.style.left = Math.min(x, innerWidth  - el.offsetWidth  - 6) + 'px';
-  el.style.top  = Math.min(y, innerHeight - el.offsetHeight - 6) + 'px';
+  el.style.left = Math.max(6, Math.min(x, innerWidth  - el.offsetWidth  - 6)) + 'px';
+  el.style.top  = Math.max(6, Math.min(y, innerHeight - el.offsetHeight - 6)) + 'px';
   wireCtxItems(el, items, grid, closeContext);
   // Close only when clicking OUTSIDE the menus — not on mousedown inside them,
   // which would remove the DOM before the click event fires on the button.
@@ -1106,7 +1106,9 @@ const MENU_BAR_DEF = [
     { cmd: 'insertCheckbox',     label: 'Checkbox' },
     { cmd: 'insertDropdown',     label: 'Dropdown' },
     'sep',
-    { cmd: 'insertChart',        label: 'Chart / Dashboard' },
+    { cmd: 'insertSheetChart',   label: 'Chart' },
+    { cmd: 'insertSheetImage',   label: 'Image over cells' },
+    { cmd: 'insertChart',        label: 'Chart in Dashboard',       kbd: 'F11' },
   ]},
   { label: 'Format', id: 'format', items: [
     { cmd: 'bold',               label: 'Bold',                     kbd: 'Ctrl+B' },
@@ -1151,6 +1153,9 @@ const MENU_BAR_DEF = [
     { cmd: 'cond',               label: 'Conditional formatting' },
     { cmd: 'condScale',          label: 'Color scale' },
     { cmd: 'condBar',            label: 'Data bars' },
+    { cmd: 'theme',              label: 'Theme' },
+    { cmd: 'alternatingColors',  label: 'Alternating colours' },
+    { cmd: 'removeAlternatingColors', label: 'Remove alternating colours' },
     'sep',
     { cmd: 'borderOuter',        label: 'Outline border',           kbd: 'Ctrl+Shift+&' },
     { cmd: 'borderNone',         label: 'Remove borders',           kbd: 'Ctrl+Shift+-' },
@@ -1164,6 +1169,17 @@ const MENU_BAR_DEF = [
     { cmd: 'toggleFilter',       label: 'Toggle filter',            kbd: 'Ctrl+Shift+L' },
     { cmd: 'createFilter',       label: 'Create filter',            kbd: 'Ctrl+Shift+T' },
     { cmd: 'removeFilter',       label: 'Remove filter' },
+    'sep',
+    { cmd: 'pivotTable',         label: 'Pivot table' },
+    { cmd: 'addSlicer',          label: 'Add a slicer' },
+    'sep',
+    { cmd: 'groupRows',          label: 'Group rows',               kbd: 'Alt+Shift+→' },
+    { cmd: 'ungroupRows',        label: 'Ungroup rows',             kbd: 'Alt+Shift+←' },
+    { cmd: 'groupCols',          label: 'Group columns' },
+    { cmd: 'ungroupCols',        label: 'Ungroup columns' },
+    { cmd: 'toggleGroup',        label: 'Collapse / expand group' },
+    { cmd: 'collapseAllGroups',  label: 'Collapse all groups' },
+    { cmd: 'expandAllGroups',    label: 'Expand all groups' },
     'sep',
     { cmd: 'recalc',             label: 'Recalculate now',          kbd: 'F9' },
     'sep',
@@ -1185,7 +1201,14 @@ const MENU_BAR_DEF = [
     { cmd: 'shortcutsHelp',      label: 'Keyboard shortcuts',       kbd: 'Ctrl+?' },
   ]},
   { label: 'Extensions', id: 'extensions', items: [
-    { cmd: 'openScripts',        label: 'Mono Scripts' },
+    { cmd: 'openScripts',        label: 'Mono Scripts',             kbd: 'Alt+Shift+S' },
+    { cmd: 'runScriptFunction',  label: 'Run function…',            kbd: 'Alt+Shift+R' },
+    { label: 'Macros', sub: [
+      { cmd: 'recordMacro',      label: 'Record macro' },
+      { cmd: 'manageMacros',     label: 'Manage macros' },
+    ]},
+    'sep',
+    { cmd: 'importAppsScript',   label: 'Import Apps Script project' },
   ]},
   { label: 'Help', id: 'help', items: [
     { cmd: 'shortcutsHelp',      label: 'Keyboard shortcuts',       kbd: 'Ctrl+?' },
@@ -1230,7 +1253,11 @@ export function wireMenuBar(grid, root) {
       const pop = b.nextElementSibling;
       const open = pop && pop.classList.contains('open');
       closeMenus();
-      if (pop && !open) pop.classList.add('open');
+      if (pop && !open) {
+        pop.classList.add('open'); pop.style.left = '';
+        const over = pop.getBoundingClientRect().right - (innerWidth - 8);   // keep it on-screen (phones)
+        if (over > 0) pop.style.left = -over + 'px';
+      }
     });
   });
   bar.querySelectorAll('[data-cmd]').forEach((b) => {

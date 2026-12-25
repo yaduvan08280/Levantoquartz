@@ -143,6 +143,10 @@ export function wireCommandBar(root, onCommand) {
     });
   });
   root.querySelectorAll('[data-cmd]').forEach((btn) => {
+    // Menu-bar items have their own click handler (menus.wireMenuBar). Wiring
+    // them here too ran every menu command twice: toggles chosen from a menu
+    // (Bold, Show formulas...) undid themselves and inserts happened twice.
+    if (btn.closest('#msMenuBar')) return;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       closeAllPopovers(root);

@@ -160,7 +160,15 @@ are answered by `server/src/mono/bridge.ts` from the same store the forms use:
   A formula typed into a cell is stored as its text: Mono Sheets shows the result, the
   forms and dashboard see the text.
 
+- Alternating colours, row and column groups, charts, images and slicers placed on a sheet
+  are kept per tab with the rest of its layout. A workbook's named ranges and theme are kept
+  in the settings table, so they survive a restart.
+- Mono Scripts run in the browser only. The parts that need a Mono server — runs on a clock,
+  web apps, mail, secrets, the Google and GitHub sign-ins — answer "not available here", and
+  script files are not kept between visits.
+
 To take a newer Mono Sheets: `tools/update-monosheets.sh /path/to/monosheets`, then rebuild.
+`server/monosheets/.source-commit` names the monosheets commit the copy was taken from.
 
 ## Run it locally
 

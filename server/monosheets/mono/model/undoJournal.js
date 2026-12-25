@@ -50,7 +50,10 @@ export const META_KEYS = [
   'hiddenRows', 'hiddenCols', 'protectedRanges',
   'showFormulas', 'gridlines', 'zoom',
   'colWidths', 'rowHeights', 'views', 'colTypes', 'colMeta', 'rowIdMap',
+  'bandings', 'devMeta', 'rowGroups', 'colGroups', 'charts', 'images', 'slicers',
 ];
+
+import { trackCell, trackSheetRebuilt } from './changeTracker.js';
 
 const clone = (v) => (v == null ? v : JSON.parse(JSON.stringify(v)));
 
@@ -80,16 +83,43 @@ const cellKeyOf = (sid, k) => sid + '|' + k;
 // see null, and NOTHING would be journalled - undo would silently do nothing
 // at all. A shared slot makes duplicate instances harmless.
 const SLOT = '__monoUndoState';
-const state = globalThis[SLOT] || (globalThis[SLOT] = { active: null, strict: false });
+const state = globalThis[SLOT] || (globalThis[SLOT] = { active: null, strict: false, orphan: null, quiet: 0 });
 
 export function setActiveJournal(j) { state.active = j; }
 export function activeJournal() { return state.active; }
+
+/* ---------- the safety net ----------
+   Undo depends on every action opening a transaction first (grid.pushUndo()).
+   Over a hundred call sites do, by hand; one that forgets, or that writes
+   after an await / a timer / an animation frame (by which time its
+   transaction has closed), used to change the sheet with nothing recorded:
+   an edit that Ctrl+Z silently skips.
+
+   journalFor() is what the cell mutators and the structural ops ask instead
+   of activeJournal(). With no transaction open it calls the owner's handler
+   (the grid opens one on the spot, BEFORE the write, so the old value is
+   still there to record). A change can no longer be made unrecorded - the
+   worst case is that it becomes its own undo step.
+
+   untracked() is for writes that are NOT the user's and must stay out of
+   their history: a collaborator's edit arriving, a sync from Google, a
+   comment the server already owns. */
+export function setOrphanHandler(fn) { state.orphan = fn || null; }
+export function orphanHandler() { return state.orphan; }
+export function untracked(fn) { state.quiet = (state.quiet || 0) + 1; try { return fn(); } finally { state.quiet -= 1; } }
+export function journalFor(sid) {
+  if (state.quiet) return null;
+  const j = state.active;
+  if (j && j.open) return j;
+  if (state.orphan) { try { state.orphan(sid); } catch { /* the write itself must still happen */ } }
+  return state.active;
+}
 
 /** Dev-only: complain the moment a cell is changed outside a transaction,
  *  because such a change is silently un-undoable. Off in production. */
 export function setStrictJournal(on) { state.strict = !!on; }
 export function warnUnjournalled(sid, k) {
-  if (!state.strict) return;
+  if (!state.strict || state.quiet) return;
   // eslint-disable-next-line no-console
   console.warn('[undo] cell ' + sid + '!' + k + ' changed outside a transaction - this edit cannot be undone', new Error().stack);
 }
@@ -115,6 +145,8 @@ export class UndoJournal {
       activeSheetId: wb.activeSheetId,
       wbName: wb.name,
       namedRanges: clone(wb.namedRanges),
+      devMeta: clone(wb.devMeta || []),
+      theme: clone(wb.theme || null),
       removedSheets: [],        // { index, json } for sheets deleted in this tx
     };
     for (const sh of wb.sheets) this.tx.meta.set(sh.id, snapshotMeta(sh));
@@ -150,6 +182,9 @@ export class UndoJournal {
     if (this.depth > 0) return null;
     const tx = this.tx;
     this.tx = null;
+    // A transaction that replayed a composite (see applyInverse) holds its
+    // own composite of the steps back; everything it changed is in there.
+    if (tx.parts) return tx.parts.length ? { parts: tx.parts, label: tx.label } : null;
 
     // keep only the metadata that really moved
     const meta = new Map();
@@ -164,9 +199,26 @@ export class UndoJournal {
     }
     tx.meta = meta;
 
+    // Drop cells that ended up exactly as they started (applying the format a
+    // cell already has, typing the value it already holds). Left in, they made
+    // a step that Ctrl+Z "undid" with nothing visibly happening. Only when no
+    // structural op is in the transaction: after one, a recorded key and the
+    // cell now at that key are different cells.
+    if (!tx.struct.length && tx.cells.size && tx.cells.size <= 20000) {
+      const byId = new Map(wb.sheets.map((sh) => [sh.id, sh]));
+      for (const [key, before] of tx.cells) {
+        const sep = key.indexOf('|'), sh = byId.get(key.slice(0, sep));
+        if (!sh) continue;
+        const now = sh.cells.get(key.slice(sep + 1));
+        if ((!before && !now) || (before && now && JSON.stringify(before) === JSON.stringify(now))) tx.cells.delete(key);
+      }
+    }
+
     const sheetsMoved = tx.sheetIds.length !== wb.sheets.length
       || tx.sheetIds.some((id, i) => wb.sheets[i] && wb.sheets[i].id !== id);
-    const namedMoved = JSON.stringify(tx.namedRanges) !== JSON.stringify(wb.namedRanges);
+    const namedMoved = JSON.stringify(tx.namedRanges) !== JSON.stringify(wb.namedRanges)
+      || JSON.stringify(tx.devMeta || []) !== JSON.stringify(wb.devMeta || [])
+      || JSON.stringify(tx.theme || null) !== JSON.stringify(wb.theme || null);
 
     if (!tx.cells.size && !tx.struct.length && !meta.size && !sheetsMoved
         && !namedMoved && tx.wbName === wb.name && tx.activeSheetId === wb.activeSheetId) {
@@ -194,6 +246,26 @@ export function applyInverse(wb, tx, makeSheet, journal) {
   if (!tx) return;
   const rec = journal && journal.open ? journal : null;
 
+  // A COMPOSITE is several transactions that happened one after another - a
+  // script run that inserts a row and then writes cells. One flat
+  // transaction can't hold that: its cell keys are only meaningful in one
+  // coordinate space (see "ORDER MATTERS" below), and writes after a
+  // structural op live in the other. So the parts are replayed newest
+  // first, each journalled on its own, and the steps back form a composite
+  // too - which keeps undo/redo/undo of a composite as exact as a single op.
+  if (tx.parts) {
+    const back = [];
+    for (let i = tx.parts.length - 1; i >= 0; i--) {
+      if (rec) {
+        const sub = new UndoJournal(); sub.begin(wb);
+        applyInverse(wb, tx.parts[i], makeSheet, sub);
+        const b = sub.commit(wb); if (b) back.push(b);
+      } else applyInverse(wb, tx.parts[i], makeSheet);
+    }
+    if (rec && rec.tx) rec.tx.parts = back;
+    return;
+  }
+
   // 1. sheets that were deleted come back, at their old position
   for (let i = tx.removedSheets.length - 1; i >= 0; i--) {
     const { index, json } = tx.removedSheets[i];
@@ -220,6 +292,7 @@ export function applyInverse(wb, tx, makeSheet, journal) {
       const sh = byId.get(op.sid);
       if (!sh) continue;
       const mirror = undoStruct(sh, op);
+      trackSheetRebuilt(sh.id);
       if (rec && mirror) rec.recordStruct(mirror);
     }
   };
@@ -230,6 +303,10 @@ export function applyInverse(wb, tx, makeSheet, journal) {
       if (!sh) continue;
       const k = key.slice(sep + 1);
       if (rec) rec.recordCell(sh.id, k, sh.cells.get(k));
+      // These writes bypass MonoSheet._touch, so tell the incremental save
+      // here. Without it nothing replayed through this function was ever
+      // saved: an undo, a redo, an applied preview, a script worker's run.
+      trackCell(sh.id, k);
       if (before) sh.cells.set(k, before); else sh.cells.delete(k);
     }
   };
@@ -256,6 +333,8 @@ export function applyInverse(wb, tx, makeSheet, journal) {
   // 5. workbook-level
   wb.name = tx.wbName;
   wb.namedRanges = clone(tx.namedRanges);
+  if (tx.devMeta) wb.devMeta = clone(tx.devMeta);
+  if ('theme' in tx) wb.theme = clone(tx.theme);
   if (wb.sheets.some((s) => s.id === tx.activeSheetId)) wb.activeSheetId = tx.activeSheetId;
 }
 
@@ -294,6 +373,21 @@ function undoStruct(sh, op) {
     for (const k of Object.keys(op.removed || {})) next.set(k, op.removed[k]);
     sh.cells = next;
     return { kind: isRow ? 'insertRows' : 'insertCols', sid, at, count };
+  }
+
+  // a row or column dragged to a new place: send every cell back through the
+  // inverse permutation. Reversing THAT is the original permutation again.
+  if (kind === 'permute') {
+    const perm = op.perm || [], inv = new Array(perm.length), isRow = op.axis === 'row';
+    for (let i = 0; i < perm.length; i++) if (perm[i] != null) inv[perm[i]] = i;
+    for (const [k, cell] of sh.cells) {
+      const i = k.indexOf(',');
+      let r = +k.slice(0, i), c = +k.slice(i + 1);
+      if (isRow) r = inv[r] ?? r; else c = inv[c] ?? c;
+      next.set(r + ',' + c, cell);
+    }
+    sh.cells = next;
+    return { kind: 'permute', sid, axis: op.axis, perm: inv };
   }
   return null;
 }
