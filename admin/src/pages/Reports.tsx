@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../api';
 
 type Kind = 'polishing' | 'production' | 'pending' | 'costing';
-type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker';
-const BOT_NAME: Record<BotId, string> = { grade: 'grade reporting bot', reports: 'reports bot', chat: 'help chatbot', marketing: 'Domestic Marketing bot', tracker: 'Container Tracker bot' };
+type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker' | 'store';
+const BOT_NAME: Record<BotId, string> = { grade: 'grade reporting bot', reports: 'reports bot', chat: 'help chatbot', marketing: 'Domestic Marketing bot', tracker: 'Container Tracker bot', store: 'Store bot' };
 type Cfg = Record<Kind, { on: boolean; to: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
 interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; baseUrl: string; hourly: number; botSet: boolean; botUsername: string; models: string[]; visionModel: string }
@@ -325,6 +325,14 @@ export function Reports() {
           {pauseRow(b.app)}
         </section>
       ))}
+
+      {page.pause.store && page.pause.store.set && (
+        <section className="card pad">
+          <h2>Store bot</h2>
+          <p className="muted">Sends the Store app's alerts and the quotations to approve. It is set inside the Store app (Settings), and people connect from the Store app's Menu.</p>
+          {pauseRow('store')}
+        </section>
+      )}
 
       <section className="card pad">
         <h2>Help chatbot</h2>

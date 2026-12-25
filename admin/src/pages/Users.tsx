@@ -6,6 +6,8 @@ interface Draft {
   username: string; display: string; password: string; isNew: boolean;
   /* production: forms app, dashboard, admin panel */
   prod: boolean; hadProd: boolean; role: string; active: boolean; all: boolean; forms: string[];
+  /* no production forms at all: someone who only uses the Store app (a guard) */
+  none: boolean;
   super: boolean; superFixed: boolean; telegramLinked: boolean; unlinkTelegram: boolean;
   /* marketing */
   mkt: boolean; hadMkt: boolean; mktActive: boolean; mktLinked: boolean; mktRole: string; mktMobile: string; mktAreas: string; join: boolean;
@@ -100,6 +102,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const openEditor = (u: User) => setDraft({
     username: u.username, display: u.display, password: '', isNew: false,
     prod: u.prod, hadProd: u.prod, role: u.role || 'operator', active: u.prod ? u.active : true, all: u.all, forms: u.all ? [] : u.forms,
+    none: u.prod && !u.all && u.forms.length === 0,
     super: u.super, superFixed: u.superFixed, telegramLinked: u.telegramLinked, unlinkTelegram: false,
     mkt: inMkt(u), hadMkt: !!u.mkt, mktActive: inMkt(u), mktLinked: !!u.mkt && u.mkt.linked,
     mktRole: u.mkt?.role || 'exec', mktMobile: u.mkt?.mobile || '', mktAreas: u.mkt?.areas || '', join: false,
@@ -109,7 +112,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   });
   const add = () => setDraft({
     username: '', display: '', password: '', isNew: true,
-    prod: true, hadProd: false, role: 'operator', active: true, all: false, forms: [],
+    prod: true, hadProd: false, role: 'operator', active: true, all: false, forms: [], none: false,
     super: false, superFixed: false, telegramLinked: false, unlinkTelegram: false,
     mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false,
     trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false,
@@ -228,7 +231,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
         : trk.ready && (d.trk || d.hadTrk)
         ? (d.trk ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps } : { access: false })
         : undefined;
-      const prodPart = { role: d.role, all: d.all, forms: d.forms };
+      const prodPart = { role: d.role, all: d.all && !d.none, forms: d.none ? 'NONE' : d.forms };
       let r;
       if (d.isNew) {
         r = await api('/users', { method: 'POST', json: {
@@ -304,8 +307,9 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
                 </label>
               )}
               <div className="sublabel">Forms</div>
-              <label className="check"><input type="checkbox" checked={d.all} onChange={(e) => set({ all: e.target.checked })} /> All forms, including any added later</label>
-              {!d.all && (
+              <label className="check"><input type="checkbox" checked={d.none} onChange={(e) => set({ none: e.target.checked, all: false })} /> No production forms (this person uses the Store app only)</label>
+              {!d.none && <label className="check"><input type="checkbox" checked={d.all} onChange={(e) => set({ all: e.target.checked })} /> All forms, including any added later</label>}
+              {!d.all && !d.none && (
                 <div className="grid">
                   {forms.map((f) => (
                     <label key={f.key} className="check"><input type="checkbox" checked={d.forms.includes(f.key)} onChange={() => toggle(f.key)} /> {f.title}</label>

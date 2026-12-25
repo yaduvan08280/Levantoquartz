@@ -32,6 +32,8 @@ import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
+import { hasHistory, endSessionsOf, tx as storeTx } from '../stock/core.js';
+import { archive as storeArchive } from '../stock/control.js';
 import { strongHash, forgetPassword, prepare, settle } from '../passwords.js';
 
 interface Admin { username: string; display: string; super: boolean }
@@ -248,6 +250,9 @@ function setSuper(t: Tab, row: number, on: boolean): void {
 }
 
 function assignedText(forms: unknown, all: unknown): string {
+  /* No production forms at all: a person who only uses the Store app (a guard,
+     a store person). The forms logic reads a name it does not know as no form. */
+  if (forms === 'NONE') return 'NONE';
   if (all === true || forms === 'ALL') return 'ALL';
   const keys: string[] = rt.global('FORM_KEYS');
   const list = (Array.isArray(forms) ? forms : []).map(String).filter((k) => keys.indexOf(k) !== -1);
@@ -589,6 +594,11 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       await audit(me.username, 'user.delete', { detail: { username: target, ...gone } });
       return { ok: true, users: visiblePeople(me) };
     }
+    /* Someone whose name is on store records (an issue, a receipt, a gate
+       entry) is never removed, or the username could be given to another
+       person and those records would point at them. They are switched off. */
+    let keep = false;
+    try { keep = await hasHistory(target); } catch { /* the store module is not there yet */ }
     await commit(() => {
       const t = usersTab();
       const r = findUserRow(t, target);
@@ -600,13 +610,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
       dropSessions(u.username);
       revokeAll(u.username);
+      if (keep) { t.set(r, 6, 'NO'); return; }
       forgetPassword(u.username);
       t.deleteRows(r, 1);
     });
+    try { await endSessionsOf(target); } catch { /* the store module is not there yet */ }
     rt.cache.clearData();
     /* Their own access to the other apps goes with them; a separate account that only shares the name does not. */
     for (const a of accts) if (a.user.active && a.user.linked) await a.side.save({ username: a.user.username, active: false });
-    await audit(me.username, 'user.delete', { detail: { username: target } });
+    await audit(me.username, 'user.delete', { detail: { username: target, ...(keep ? { kept: 'switched off, not removed: their name is on store records' } : {}) } });
     return { ok: true, users: visiblePeople(me) };
   });
 
@@ -1003,7 +1015,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
      and their (hashed) passwords, every setting, the change log. */
   app.get('/api/admin/backup', async (req, reply) => {
     const me = await requireSuper(req);
-    const dump = await wb.dump();
+    const dump: any = await wb.dump();
+    /* The Store app's records ride along as a copy to keep. A restore here never puts them back (see stock/control.ts). */
+    try { dump.store = await storeTx(storeArchive); } catch { /* the store module is not there yet */ }
     const buf = await gzip(Buffer.from(JSON.stringify(dump), 'utf8'));
     const d = new Date();
     const two = (n: number) => ('0' + n).slice(-2);

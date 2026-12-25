@@ -72,6 +72,31 @@ database and photos as above from the newest copy on Google Drive.
 
 Do one trial restore before relying on this.
 
+## Undoing an update
+
+`go-live.sh` copies the database into `hourly/` before it swaps the new
+version in, and refuses to update if that copy fails. If the new version does
+not start, or has to be taken back:
+
+1. Find out what changed in the database. Each change is one file in
+   `server/migrations`, and the app runs any it has not run yet as it starts.
+2. **If the update added no database change**, going back is only the code:
+   `git checkout <the commit before>` and `./go-live.sh` (with
+   `SKIP_BACKUP=1` if the app is down).
+3. **If it did**, undo those changes first, newest first, one run per change.
+   Every change has an undo file in `server/migrations/down`:
+
+   ```bash
+   docker compose -f docker-compose.tunnel.yml run --rm app node dist/cli/migrate-down.js
+   ```
+
+   It prints which one it undid. Then check out the earlier code and run
+   `./go-live.sh`. An undo removes exactly what its change added (for the
+   Store app: its tables and what is in them) and touches nothing else.
+4. **If something went wrong with the data itself**, restore the copy taken
+   just before the update (the newest file in `hourly/`), as under Restoring
+   above, then start the earlier code.
+
 ## If a backup fails
 
 The script stops and writes the reason to the log — including when the

@@ -9,6 +9,7 @@ panel for users and data.
 | `/` | The forms app operators use. The same page as before. |
 | `/dashboard` | The production dashboard (Overview, Live, Quality, Costing, Reports…). The same page as before; admins and supervisors sign in. |
 | `/marketing` | Domestic Marketing: field sales (visits, customers, orders). The same app as before, with its own user accounts. |
+| `/store` | Store: indents and stock, purchase, maintenance and breakdowns, the gate register, scrap. Each person sees the screens of their store roles. |
 | `/admin/` | Admin panel: users, masters (the forms' dropdown lists), raw data, change log, import and backup. Admin accounts only; Masters, like raw data, is for super admins. |
 | `/sheets/` | Mono Sheets on the live data (also shown inside the admin panel under Raw data). Super admins only. |
 
@@ -26,7 +27,9 @@ server/
   src/store/     The data: every tab held in memory, committed to Postgres on each request.
                  computed.ts reproduces the columns the spreadsheet filled with formulas.
   src/gas/       The platform the logic expects (sheet, cache, settings, files, HTTP, jobs).
-  src/routes/    forms.ts and dashboard.ts serve the two pages and their calls; admin.ts is the admin panel's API.
+  src/routes/    forms.ts and dashboard.ts serve the two pages and their calls; admin.ts is the admin panel's API;
+                 store.ts is the Store app's.
+  src/stock/     The Store app's logic (see "Store" below). Its data is in tables of its own, not in tabs.
   src/masters.ts The forms' dropdown lists as changed from the admin panel (see "Masters" below).
   src/importer/  Reads a Google Sheets .xlsx export.
   migrations/    Database schema.
@@ -34,6 +37,7 @@ server/
   src/mono/      The bridge: answers Mono Sheets' own save and live-update calls from the
                  data store, in both directions.
 admin/           Admin panel (React + TypeScript + Vite). Its "Raw data" page is Mono Sheets.
+store/           The Store app's screens (React + TypeScript + Vite), built into server/public/store.
 ```
 
 **Why the original logic is run rather than rewritten.** The requirement was
@@ -644,3 +648,103 @@ For entries that were never made at the time and were written up by hand later.
 - Formula columns (such as Batching's "Slab Numbers") are left to the app. For Batching, put the slab in "Slab Number (A)" or "Slab Number (B)".
 - A slab number already in the tab, or twice in the file, is refused — so loading the same file twice does nothing.
 - The addition is recorded in the change log.
+
+## Store: stock, purchase, maintenance, gate and scrap
+
+`/store` is one app for everything that moves through the store, built so
+that every movement is recorded, checked against a second source, and tied to
+a named person.
+
+| Role | Does |
+|---|---|
+| Supervisor (or anyone ticked "Can raise green slips") | Raises green slips, reports breakdowns, confirms on their own phone what reached them |
+| Maintenance person | Handles breakdowns, logs maintenance, raises red slips (a breakdown) and yellow slips (logged maintenance) |
+| Store person | Issues by scanning the item's label, takes returns, builds and sends the purchase list, receives deliveries |
+| Store manager | Item master, labels, manual adjustments, the monthly audit, spot checks, scrap counts |
+| Purchase person | Vendors, orders, quotations, dispatch |
+| Admin ticked "Receives quotations" | Approves a quotation or sends the order back, in the app or with the buttons on Telegram |
+| Guard | Gate register for incoming deliveries, scrap sales |
+
+Roles are ticked per person inside the Store app (People and roles), on top
+of their production role. Roles that check each other cannot be one person:
+store person with store manager, purchase, guard or approver; purchase with
+guard or approver. Someone who only works in the store (a guard) gets an
+account with **No production forms** in the admin panel's Users page, and
+signs in to the Store app alone.
+
+### Where the data is, and what the database itself refuses
+
+Unlike everything else, the store's data is not in workbook tabs. A tab can be
+edited from Raw data and replaced by an import; these rules must hold whatever
+anyone does. It is in tables named `st_*` (migrations 004 to 012), and the
+rules are the database's own:
+
+- **Stock changes only through a movement** (`st_movements`: opening, issue,
+  return, receipt, manual adjustment, audit adjustment). The balance in
+  `st_stock` is moved by the database from each new movement and cannot be
+  set directly. It cannot go below zero, or below what is reserved, even when
+  two people act in the same instant: each waits for the item's row.
+- **Movements, the log, price history and scrap movements can only be added
+  to.** Changing or removing a row is refused. Every log entry also carries a
+  fingerprint of the entry before it, so a line altered behind the app's back
+  breaks the chain from there on; a nightly check raises it, with any item
+  whose balance is not the sum of its movements.
+- **What was asked for on an indent is fixed**: who raised it, the item and
+  the quantity. What the store gives instead sits beside it.
+- **Nothing is deleted.** Records are cancelled with a compulsory reason.
+- **An approved order's quotations are locked.**
+
+Someone holding the database's own password on the server could still go
+around this; the chain and the nightly copy on Google Drive are what would
+show it.
+
+### The checks
+
+- **Issue by scan only.** A label holds a long random code, not the item
+  number. The store person is never told a code by the app, so an item
+  cannot be issued without its label. A handheld 2D scanner or the phone's
+  camera both work; typing does not.
+- **Red slips first.** A red slip reserves its quantities; reserved stock
+  cannot be issued to any other indent, and nothing else is issued while a
+  red slip has stock waiting. Short stock is reserved as it arrives.
+- **Separation of duties.** Whoever raised an indent cannot issue it; whoever
+  made an order cannot approve it or receive it; whoever issued or received
+  in a period cannot close its audit. The top administrators may, and each
+  time it is recorded and listed.
+- **The blind gate check.** The guard's dealer, material and quantity are kept
+  apart from the gate pass. Nothing a store person can call returns them:
+  the store sees a gate pass number and its time. On receipt the two are
+  compared and any difference is raised, as is a receipt with no gate entry
+  and a gate entry never received.
+- **Flags**: gate mismatches, a rate above the last one, unusual consumption
+  by a plant section, a missing invoice, an issue not confirmed, received less
+  than issued, scrap sold above what should be there, spot-check differences.
+  Each links to the full history of its record, and is closed with a note.
+
+The help chatbot and Raw data do not see the store's tables.
+
+### Setting it up
+
+1. Deploy. The tables are created as the app starts; nobody sees anything new
+   until they hold a role.
+2. Store app > People and roles: tick each person's roles.
+3. Store app > Items: add the items, or paste them from Excel (Import), with
+   opening stock. Print labels (Items > Labels) and stick them on.
+4. Optional: create a bot with @BotFather and paste its token under
+   Settings. Each person connects from Menu > Telegram. Quotations then go to
+   the approving admins with buttons, manual adjustments to the top
+   administrators at once.
+5. Settings also holds the thresholds: hours before an unconfirmed issue is
+   raised, days an indent stays open for returns, the consumption alert level.
+
+### Tests, and undoing
+
+`npm test` in `server/` runs `test/store.test.ts` against a database whose
+name ends in `_test` (it empties it): no negative stock, two people issuing
+the same stock at once, red-slip reservation, return and receiving limits,
+role permissions, separation of duties, the hidden guard figures, the scrap
+sum, approval once only, the log.
+
+Every migration from 004 on has an undo file in `server/migrations/down`;
+`npm run migrate:down` undoes the newest. See "Undoing an update" in
+`deploy/BACKUP.md`.

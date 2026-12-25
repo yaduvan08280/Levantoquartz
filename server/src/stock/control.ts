@@ -185,3 +185,22 @@ export async function health(c: Db, who: Who): Promise<any> {
 }
 
 
+
+/**
+ * A copy of every store table, for the admin panel's full backup file.
+ *
+ * It is a copy to keep, not something the panel can put back: restoring a
+ * backup file there never touches the store's records, or the log could be
+ * rewritten by restoring an older one. Store data comes back only with the
+ * whole database (deploy/BACKUP.md). Sign-ins and queues are left out.
+ */
+export async function archive(c: Db): Promise<Record<string, unknown[]>> {
+  const out: Record<string, unknown[]> = {};
+  const tables = await all<{ t: string }>(c,
+    `SELECT table_name AS t FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' AND table_name LIKE 'st\\_%' ORDER BY table_name`);
+  for (const { t } of tables) {
+    if (t === 'st_sessions' || t === 'st_requests' || t === 'st_outbox' || t === 'st_tg_pending') continue;
+    out[t] = await all(c, 'SELECT * FROM ' + t.replace(/[^a-z0-9_]/g, ''));
+  }
+  return out;
+}

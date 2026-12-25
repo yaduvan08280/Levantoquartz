@@ -138,7 +138,7 @@ export function Backup() {
         <h2>Full backup</h2>
         <p className="muted">
           One file with <b>everything</b>: every workbook with their layout and colours, all users and their access, every setting
-          (Telegram, alerts, schedules) and the change log. Uploaded photos and videos are files on the server and are not inside it.
+          (Telegram, alerts, schedules) and the change log. Uploaded photos and videos are files on the server and are not inside it. The Store app's records (stock, indents, purchases, its log) are inside as a copy to keep; restoring a file never changes them, so that nobody can rewrite that log. They come back only with the whole database.
           It contains the Telegram bot token and scrambled passwords, so keep it somewhere private.
         </p>
         <button className="btn primary" onClick={downloadFull} disabled={!!busy}>{busy === 'full' ? 'Preparing…' : 'Download full backup'}</button>

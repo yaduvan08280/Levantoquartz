@@ -18,15 +18,35 @@ git pull
 echo "=== Building the new version (the site stays up) ==="
 docker compose -f docker-compose.tunnel.yml build app
 
+# An update can change the database (the app does that by itself as it
+# starts). A copy taken now is what makes the update undoable: see
+# "Undoing an update" in deploy/BACKUP.md. SKIP_BACKUP=1 updates without one.
+if [ "${SKIP_BACKUP:-}" != "1" ] && [ -x deploy/backup.sh ] && docker compose -f docker-compose.tunnel.yml ps --status running db 2>/dev/null | grep -q db; then
+  echo "=== Copying the database first ==="
+  if ! COMPOSE_FILE=docker-compose.tunnel.yml deploy/backup.sh hourly; then
+    echo "The database could not be copied, so the update was NOT started and the old version is still running."
+    echo "Fix the backup (deploy/BACKUP.md), or run:  SKIP_BACKUP=1 ./go-live.sh  to update without a copy."
+    exit 1
+  fi
+fi
+
 echo "=== Swapping it in ==="
 t0=$(date +%s)
+up=0
 docker compose -f docker-compose.tunnel.yml up -d
 for i in $(seq 1 60); do
   if docker compose -f docker-compose.tunnel.yml exec -T app node -e "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" > /dev/null 2>&1; then
-    echo "    answering again after $(( $(date +%s) - t0 )) seconds"; break
+    echo "    answering again after $(( $(date +%s) - t0 )) seconds"; up=1; break
   fi
   sleep 1
 done
+if [ "$up" != "1" ]; then
+  echo
+  echo "THE APP IS NOT ANSWERING after a minute. Look at why:"
+  echo "    docker compose -f docker-compose.tunnel.yml logs app --tail 60"
+  echo "To go back to the version before this update, see \"Undoing an update\" in deploy/BACKUP.md."
+  exit 1
+fi
 
 echo "=== Status ==="
 docker compose -f docker-compose.tunnel.yml ps
