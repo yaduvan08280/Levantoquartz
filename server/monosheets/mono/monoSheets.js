@@ -359,13 +359,26 @@ function onRemote(wbId, ev) {
 // Fall back to the server's copy, at most one at a time per workbook. Unsent
 // edits go out first so they are not lost; an open cell editor is left to
 // finish.
+// Does this tab hold anything the server has not been sent? A tab that is
+// only watching must not write when it catches up: that write moves the
+// version on, and the other person's next full save is then refused as a
+// conflict and their change (and its undo history) is thrown away.
+function hasUnsent(wbId) {
+  const it = _items.get(wbId), known = _saved.get(wbId);
+  if (!it) return false;
+  if (!known) return true;
+  const wb = it.wb, pend = changes.pending();
+  return wb.sheets.length !== known.ids.length
+    || wb.sheets.some((s) => pend.has(s.id) || metaFingerprint(s) !== known.meta.get(s.id))
+    || (wb.scripts ? (wb.scripts.rev || 0) : undefined) !== known.scriptsRev;
+}
 const _resyncing = new Set();
 async function resync(wbId) {
   if (_resyncing.has(wbId)) return;
   if (wbId === activeId() && _grid && _grid.editing) { setTimeout(() => resync(wbId), 1500); return; }
   _resyncing.add(wbId);
   try {
-    if (accessFor(wbId).canEdit) { clearTimeout(_saveTimer); await saveWorkbookNow(wbId); }
+    if (accessFor(wbId).canEdit && hasUnsent(wbId)) { clearTimeout(_saveTimer); await saveWorkbookNow(wbId); }
     await reloadKeepingPlace(wbId);
   } finally { _resyncing.delete(wbId); }
 }
