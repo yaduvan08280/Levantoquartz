@@ -22,7 +22,7 @@ type State = Partial<Record<BotId, Paused>>;
 
 export const BOT_LABEL: Record<BotId, string> = {
   grade: 'Slabworks grade alerts', reports: 'Slabworks reports', chat: 'Slabworks help chatbot',
-  marketing: 'Domestic Marketing', tracker: 'Container Tracker'
+  marketing: 'Domestic Marketing', tracker: 'Container Tracker', store: 'Store and purchase'
 };
 const PAUSE_TEXT = (id: BotId) => '⏸ <b>' + BOT_LABEL[id] + '</b>: notifications are paused, as the app is in maintenance. ' +
   'You will get a message here as soon as they are back.';

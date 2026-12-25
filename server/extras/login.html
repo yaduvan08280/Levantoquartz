@@ -42,9 +42,9 @@
 </form>
 <script>
 (function () {
-  var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token'];
-  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/' };
-  var PATH = { '/': 'forms', '/forms': 'forms', '/dashboard': 'dash', '/marketing': 'mkt', '/tracker': 'trk', '/admin': 'admin', '/admin/': 'admin' };
+  var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token', 'st_tok'];
+  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', store: '/store', admin: '/admin/' };
+  var PATH = { '/': 'forms', '/forms': 'forms', '/dashboard': 'dash', '/marketing': 'mkt', '/tracker': 'trk', '/store': 'store', '/store/': 'store', '/admin': 'admin', '/admin/': 'admin' };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   var $ = function (id) { return document.getElementById(id); };
 
@@ -61,7 +61,7 @@
 
   /* Already signed in on this device: nothing to ask. */
   var d = get('slabworksKey');
-  if (get('sw_tok') || get('levanto.admin.token') || (d && d.key) || get('dm_token') || get('ct_token')) { location.replace('/start' + (next ? '' : '')); return; }
+  if (get('sw_tok') || get('levanto.admin.token') || (d && d.key) || get('dm_token') || get('ct_token') || get('st_tok')) { location.replace('/start' + (next ? '' : '')); return; }
 
   $('show').addEventListener('click', function () { var p = $('p'), on = p.type === 'password'; p.type = on ? 'text' : 'password'; this.textContent = on ? 'Hide' : 'Show'; p.focus(); });
   function fail(msg) { var e = $('err'); e.textContent = msg; e.style.display = 'block'; $('go').disabled = false; $('go').textContent = 'Sign in'; }

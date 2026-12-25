@@ -9,3 +9,4 @@ server/public/admin/
 *.xlsx
 backups/
 deploy/backup.env
+server/public/store/

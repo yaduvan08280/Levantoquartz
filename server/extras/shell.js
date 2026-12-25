@@ -88,9 +88,10 @@
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', icon: '<path d="M5 20V10M11 20V4M17 20v-7M21 20H3"/>' },
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Visits, customers and orders', icon: '<path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', icon: '<rect x="3" y="7" width="18" height="11" rx="1.5"/><path d="M7 7v11M11 7v11M15 7v11M19 7v11"/>' },
+    store: { url: '/store', label: 'Store', hint: 'Indents, stock, purchase and gate', icon: '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>' },
     admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', icon: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/>' }
   };
-  var ORDER = ['forms', 'dash', 'mkt', 'trk', 'admin'];
+  var ORDER = ['forms', 'dash', 'mkt', 'trk', 'store', 'admin'];
   var GRID = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>';
 
   /* Where the button goes in each app's own header: always its right-hand end. */
@@ -99,6 +100,7 @@
     dash:  function (b) { var a = document.querySelector('.topbar > .topbar-actions'); if (a && a.parentNode) { a.parentNode.insertBefore(b, a); return true; } },
     mkt:   function (b) { var m = document.getElementById('mMe'); if (m && m.parentNode) { m.parentNode.insertBefore(b, m); return true; } },
     trk:   function (b) { var m = document.getElementById('mMe'); if (m && m.parentNode) { m.parentNode.insertBefore(b, m); return true; } },
+    store: function (b) { var m = document.getElementById('stApps'); if (m) { m.appendChild(b); return true; } },
     admin: function (b) { var f = document.querySelector('.side .foot'); if (f) { f.insertBefore(b, f.firstChild); return true; } }
   };
 
@@ -109,6 +111,7 @@
     '#levApps svg{width:21px;height:21px;fill:currentColor}' +
     /* on the dark headers (forms, admin) and on the light ones (dashboard, Marketing) */
     '#levApps.forms,#levApps.admin{background:rgba(255,255,255,.1);color:#F2C14E}#levApps.forms{margin-right:6px}#levApps.admin{margin-right:4px}' +
+    '#levApps.store{background:rgba(255,255,255,.1);color:#F2C14E}' +
     '#levApps.dash,#levApps.mkt,#levApps.trk{background:#232220;color:#F2C14E}#levApps.dash{margin-left:auto}#levApps.mkt,#levApps.trk{margin-left:auto;margin-right:8px}' +
     '#levApps:active{transform:scale(.94)}' +
     /* The same links inside each app's own menu are now redundant on a phone. */
@@ -137,10 +140,10 @@
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   function creds() {
     var d = get('slabworksKey');
-    return { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '' };
+    return { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '', st: get('st_tok') || '' };
   }
   function mine() {
-    return here === 'forms' ? get('sw_tok') : here === 'admin' ? get('levanto.admin.token') : here === 'dash' ? (get('slabworksKey') || {}).key : here === 'trk' ? get('ct_token') : get('dm_token');
+    return here === 'forms' ? get('sw_tok') : here === 'admin' ? get('levanto.admin.token') : here === 'dash' ? (get('slabworksKey') || {}).key : here === 'trk' ? get('ct_token') : here === 'store' ? get('st_tok') : get('dm_token');
   }
   function remember(apps) { try { sessionStorage.setItem('lev.apps', JSON.stringify(apps)); } catch (e) {} }
   function recall() { try { return JSON.parse(sessionStorage.getItem('lev.apps') || 'null'); } catch (e) { return null; } }
@@ -213,7 +216,7 @@
     if (!mine()) { last = null; setApps([]); return; }
     try { if (localStorage.getItem('lev.last') !== here) localStorage.setItem('lev.last', here); } catch (e) {}   // where the installed app opens next time
     ensure();                                                // the app may have redrawn its header
-    var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk;
+    var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk + '|' + c.st;
     if (sig === last) return;
     last = sig;
     var x = new XMLHttpRequest();

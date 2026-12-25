@@ -205,6 +205,10 @@ export function appBotStatus(id: AppBot) {
   return { app: id, label: APP_LABEL[id], ready: true, set: !!token, username, tokenEnd: token ? token.slice(-4) : '' };
 }
 
+/* The Store app's bot (stock/telegram.ts), read straight from where it is kept. */
+function storeToken(): string {
+  try { return String(JSON.parse(wb.kvGet('store', 'bot') || '{}').token || ''); } catch { return ''; }
+}
 /** Every bot that is set, by what it is for. */
 function allBots(): { name: string; token: string }[] {
   return [
@@ -212,7 +216,8 @@ function allBots(): { name: string; token: string }[] {
     { name: 'the reports bot', token: saved().token },
     { name: 'the help chatbot\'s bot', token: chatbotToken() },
     { name: 'the Domestic Marketing bot', token: appToken('marketing') },
-    { name: 'the Container Tracker bot', token: appToken('tracker') }
+    { name: 'the Container Tracker bot', token: appToken('tracker') },
+    { name: 'the store bot', token: storeToken() }
   ].filter((b) => b.token);
 }
 /** Refuses a token that some other of the five already uses. `self` is the one being set. */
@@ -261,12 +266,13 @@ export async function clearAppBot(id: AppBot): Promise<void> {
 }
 
 /* ------------------------------------------------------- by bot id -- */
-export type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker';
-export const BOT_IDS: BotId[] = ['grade', 'reports', 'chat', 'marketing', 'tracker'];
+export type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker' | 'store';
+export const BOT_IDS: BotId[] = ['grade', 'reports', 'chat', 'marketing', 'tracker', 'store'];
 /** A bot's own token, '' when it is not set (the reports bot does not fall back here). */
 export function tokenOf(id: BotId): string {
   if (id === 'grade') return formsToken();
   if (id === 'reports') return saved().token;
   if (id === 'chat') return chatbotToken();
+  if (id === 'store') return storeToken();
   return appToken(id);
 }

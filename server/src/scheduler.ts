@@ -10,6 +10,7 @@ import { tgEnsure } from './assistant/telegram.js';
 import { customTick } from './assistant/customreports.js';
 import { connectTick } from './reports/connect.js';
 import { refreshPaused } from './reports/pause.js';
+import { storeTick } from './stock/jobs.js';
 
 const lastRun = new Map<string, number>();
 let timer: NodeJS.Timeout | null = null;
@@ -49,6 +50,7 @@ async function tick(log: { warn: (o: any, m: string) => void }): Promise<void> {
   refreshPaused();                // a token changed while paused stays paused (reports/pause.ts)
   tgEnsure(log);
   void connectTick(log);          // connect once for all apps (reports/connect.ts)
+  void storeTick(log);            // the store module's clockwork (stock/jobs.ts)
 }
 
 export function startScheduler(log: { warn: (o: any, m: string) => void }): void {

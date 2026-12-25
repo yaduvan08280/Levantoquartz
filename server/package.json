@@ -11,8 +11,9 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "import": "tsx src/cli/import.ts",
-    "test": "tsx --test test/*.test.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrate:down": "tsx src/cli/migrate-down.ts"
   },
   "dependencies": {
     "@fastify/compress": "^8.0.1",

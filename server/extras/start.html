@@ -39,6 +39,7 @@
     <a class="app" data-app="dash" href="/dashboard" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 20V10M11 20V4M17 20v-7M21 20H3"/></svg></span><span><b>Dashboard</b><i>Production overview and reports</i></span></a>
     <a class="app" data-app="mkt" href="/marketing" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span><span><b>Marketing</b><i>Visits, customers and orders</i></span></a>
     <a class="app" data-app="trk" href="/tracker" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="11" rx="1.5"/><path d="M7 7v11M11 7v11M15 7v11M19 7v11"/></svg></span><span><b>Containers</b><i>Export containers, booking to gate-in</i></span></a>
+    <a class="app" data-app="store" href="/store" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg></span><span><b>Store</b><i>Indents, stock, purchase and gate</i></span></a>
     <a class="app" data-app="admin" href="/admin/" style="display:none"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/></svg></span><span><b>Admin panel</b><i>Users, raw data and backups</i></span></a>
     <button id="install">Install this app on this device</button>
     <button id="out" style="width:100%;margin-top:12px;padding:13px;border-radius:14px;border:1px solid #37332D;background:none;color:#C9C5B7;font:600 15px inherit;cursor:pointer">Sign out</button>
@@ -48,13 +49,13 @@
 <script>
 (function () {
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
-  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', admin: '/admin/' };
+  var URLS = { forms: '/', dash: '/dashboard', mkt: '/marketing', trk: '/tracker', store: '/store', admin: '/admin/' };
   var d = get('slabworksKey');
-  var c = { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '' };
+  var c = { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '', st: get('st_tok') || '' };
   var last = ''; try { last = localStorage.getItem('lev.last') || ''; } catch (e) {}
   var choose = /[?&]choose\b/.test(location.search);
-  var NAMES = { forms: 'the Forms app', dash: 'the Dashboard', mkt: 'Marketing', trk: 'Container Tracker', admin: 'the Admin panel' };
-  var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token'];
+  var NAMES = { forms: 'the Forms app', dash: 'the Dashboard', mkt: 'Marketing', trk: 'Container Tracker', store: 'the Store app', admin: 'the Admin panel' };
+  var KEYS = ['sw_tok', 'levanto.admin.token', 'slabworksKey', 'dm_token', 'ct_token', 'st_tok'];
   function signOut() {
     /* Told to the server where it keeps a record of the sign-in, then forgotten here. */
     try { if (c.token) navigator.sendBeacon && fetch('/api/run/api_logout', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([c.token]) }).catch(function () {}); } catch (e) {}
@@ -63,7 +64,7 @@
   }
 
   /* Not signed in: the one sign-in page. */
-  if (!(c.token || c.key || c.mkt || c.trk)) { location.replace('/login'); return; }
+  if (!(c.token || c.key || c.mkt || c.trk || c.st)) { location.replace('/login'); return; }
 
   document.getElementById('wait').style.display = 'block';
   var x = new XMLHttpRequest();

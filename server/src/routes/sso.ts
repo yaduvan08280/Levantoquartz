@@ -18,6 +18,7 @@ import { Attempt, TOO_MANY } from '../throttle.js';
 import { prepare, settle, passwordOk } from '../passwords.js';
 import { SIDES } from '../people.js';
 import { dashKeyRevoked } from './dashboard.js';
+import { issueSession, sessionWho, storeAccess } from '../stock/core.js';
 
 /** Runs before the page's own scripts. `want` is the sign-in this page uses. */
 export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): string {
@@ -56,12 +57,12 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): st
       if (Date.now() - pressedOut > 6000 && tries.length < 3) {
         try {
           tries.push(Date.now()); sessionStorage.setItem('lev.renew', JSON.stringify(tries));
-          var c = { want: want, token: '', key: '', mkt: '', trk: '' }, d = get(K.dash);
+          var c = { want: want, token: '', key: '', mkt: '', trk: '', st: get('st_tok') || '' }, d = get(K.dash);
           if (k !== K.forms && k !== K.admin) c.token = get(K.forms) || get(K.admin) || '';
           if (k !== K.dash) c.key = (d && d.key) || '';
           if (k !== K.mkt) c.mkt = get(K.mkt) || '';
           if (k !== K.trk) c.trk = get(K.trk) || '';
-          if (c.token || c.key || c.mkt || c.trk) {
+          if (c.token || c.key || c.mkt || c.trk || c.st) {
             var x = new XMLHttpRequest();
             x.open('POST', '/api/sso', false);
             x.setRequestHeader('Content-Type', 'application/json');
@@ -77,7 +78,7 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): st
       }
       /* Signed out: of everything, and back to the one sign-in page. A
          moment is left for the app to tell the server. */
-      remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt); remove.call(this, K.trk);
+      remove.call(this, K.forms); remove.call(this, K.admin); remove.call(this, K.dash); remove.call(this, K.mkt); remove.call(this, K.trk); remove.call(this, 'st_tok');
       setTimeout(function () { location.replace('/login' + (Date.now() - pressedOut > 6000 ? '?next=' + encodeURIComponent(location.pathname + location.search) : '')); }, 250);
     };
   } catch (e) {}
@@ -102,12 +103,12 @@ export function ssoSnippet(want: 'forms' | 'dash' | 'admin' | 'mkt' | 'trk'): st
   try {
     var own = get(K[want]);
     if (want === 'dash' ? own && own.key : own) return;
-    var forms = get(K.forms) || get(K.admin), dash = get(K.dash), mkt = get(K.mkt), trk = get(K.trk);
-    if (!forms && !(dash && dash.key) && !mkt && !trk) { away(false); return; }
+    var forms = get(K.forms) || get(K.admin), dash = get(K.dash), mkt = get(K.mkt), trk = get(K.trk), st = get('st_tok');
+    if (!forms && !(dash && dash.key) && !mkt && !trk && !st) { away(false); return; }
     var x = new XMLHttpRequest();
     x.open('POST', '/api/sso', false);
     x.setRequestHeader('Content-Type', 'application/json');
-    x.send(JSON.stringify({ want: want, token: forms || '', key: (dash && dash.key) || '', mkt: mkt || '', trk: trk || '' }));
+    x.send(JSON.stringify({ want: want, token: forms || '', key: (dash && dash.key) || '', mkt: mkt || '', trk: trk || '', st: st || '' }));
     var r = JSON.parse(x.responseText || '{}');
     if (r && r.ok && r.value) {
       /* Marketing keeps a snapshot of the last person's data; a new sign-in must not start from it. */
@@ -209,7 +210,7 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
  * marketing sign-in of a LINKED account (see people.ts) — an unlinked
  * marketing account says nothing about who someone is on the production side.
  */
-type Creds = { token?: string; key?: string; mkt?: string; trk?: string };
+type Creds = { token?: string; key?: string; mkt?: string; trk?: string; st?: string };
 
 /* A sign-in lasts as long as it is being used: each time a screen opens, it
    is good for another SESSION_DAYS (30 unless set). Only a device left
@@ -237,6 +238,10 @@ async function identify(b: Creds): Promise<string> {
     const m = side.who(String(tok));
     if (m && m.active && m.linked) return m.username;
   }
+  /* A Store sign-in: the only one a person with no production forms holds. */
+  if (b.st) {
+    try { const w = await sessionWho(String(b.st)); if (w) return w.username; } catch { /* the store module is not there yet */ }
+  }
   return '';
 }
 
@@ -259,7 +264,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
   /* ---- the site as an installable app (Android, Windows, iPhone) ---- */
   const extra = (name: string) => fs.readFileSync(path.join(config.root, 'extras', name));
   app.get('/manifest.webmanifest', async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('application/manifest+json; charset=utf-8').send(JSON.stringify({
-    name: 'Levanto', short_name: 'Levanto', description: 'Levanto Quartz — production forms, dashboard, marketing and container tracking',
+    name: 'Levanto', short_name: 'Levanto', description: 'Levanto Quartz — production forms, dashboard, marketing, container tracking and store',
     id: '/start', start_url: '/start', scope: '/', display: 'standalone', orientation: 'any',
     background_color: '#121110', theme_color: '#121110', lang: 'en',
     icons: [
@@ -269,7 +274,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     ],
     shortcuts: [
       { name: 'Forms', url: '/' }, { name: 'Dashboard', url: '/dashboard' },
-      { name: 'Marketing', url: '/marketing' }, { name: 'Containers', url: '/tracker' }
+      { name: 'Marketing', url: '/marketing' }, { name: 'Containers', url: '/tracker' }, { name: 'Store', url: '/store' }
     ]
   })));
   app.get('/icons/:name', async (req, reply) => {
@@ -309,6 +314,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       const m = side.user(u.username);
       if (m && m.active && m.linked) apps.push(side.key);
     }
+    try { if (await storeAccess(u.username)) apps.push('store'); } catch { /* the store module is not there yet */ }
     if (u.role === 'admin') apps.push('admin');
     return { ok: true, role: u.role, apps };
   });
@@ -356,6 +362,10 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
         if (t) { store[TOKEN_KEY[side.key]] = t; apps.push(side.key); }
       }
       await commit(() => undefined);                  // a secret drawn just now is kept
+      /* The Store app: anyone with a store role, forms or no forms. */
+      try { const st = await issueSession(u.username); if (st) { store.st_tok = st; apps.push('store'); } }
+      catch (e) { req.log.error({ err: e, app: 'store' }, 'could not sign in to this app'); }
+      /* An administrator with no forms of their own still reaches the admin panel. */
       if (u.role === 'admin' && token) { store['levanto.admin.token'] = token; apps.push('admin'); }
     }
 
@@ -375,7 +385,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(401).send({ ok: false, error: known ? 'Your account has no app assigned yet. Ask your administrator.' : 'Wrong username or password.' });
     }
     attempt.succeeded();
-    const order = ['forms', 'dash', 'mkt', 'trk', 'admin'];
+    const order = ['forms', 'dash', 'mkt', 'trk', 'store', 'admin'];
     return { ok: true, name, apps: order.filter((a) => apps.indexOf(a) !== -1), store };
   });
 
@@ -398,6 +408,10 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     const u: any = rt.call('fFindUser_', [username]);
     if (!u || !u.active) return { ok: false };
 
+    if (b.want === 'store') {
+      const st = await issueSession(u.username);
+      return st ? { ok: true, value: st } : { ok: false };
+    }
     if (b.want === 'dash') {
       const value = dashValue(u.username);
       return value ? { ok: true, value } : { ok: false };

@@ -11,6 +11,7 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { ssoRoutes } from './routes/sso.js';
 import { monoRoutes } from './routes/mono.js';
 import { marketingRoutes } from './routes/marketing.js';
+import { storeRoutes } from './routes/store.js';
 import { wb } from './app.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
@@ -69,6 +70,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(dashboardRoutes);
   await app.register(ssoRoutes);
   await app.register(marketingRoutes);
+  await app.register(storeRoutes);
   await app.register(monoRoutes);
   await app.register(adminRoutes);
 
