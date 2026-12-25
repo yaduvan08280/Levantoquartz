@@ -709,10 +709,12 @@ test('scrap: expected = opening + issued - returned - sold; a sale above it is b
 
 test('monthly audit: opens on the 15th, one click adjusts, the report names who handled each item', async () => {
   assert.equal(await core.tx((c: any) => audit.auditClock(c, new Date(2031, 2, 14))), null, 'not before the 15th');
-  const code = await core.tx((c: any) => audit.auditClock(c, new Date()));
-  if (new Date().getDate() < 15) { await pool.query(`INSERT INTO st_audits(code, period_from, period_to) VALUES ('AU-TEST', now() - interval '31 days', now())`); }
-  assert.equal(await core.tx((c: any) => audit.auditClock(c, new Date())), null, 'once a month');
-  void code;
+  /* A store that only started moving stock after the period ended has nothing to audit yet... */
+  assert.equal(await core.tx((c: any) => audit.auditClock(c, new Date(2020, 0, 20))), null, 'no audit before there is anything to count');
+  /* ...and from the first audit day after it has, the audit opens by itself, once. */
+  const later = new Date(); later.setDate(1); if (new Date().getDate() >= 15) later.setMonth(later.getMonth() + 1); later.setDate(16);   // the audit day after today
+  assert.match(String(await core.tx((c: any) => audit.auditClock(c, later))), /^AU-\d{4}-\d{2}$/);
+  assert.equal(await core.tx((c: any) => audit.auditClock(c, later)), null, 'once a month');
   const a = (await ok('mgr1', 'GET', '/audits')).audits[0];
   await refused(403, 'store1', 'GET', '/audits');
   await refused(403, 'store1', 'POST', `/audits/${a.id}/count`, { kind: 'item', ref_id: items['GLV-01'].id, counted: 1 });

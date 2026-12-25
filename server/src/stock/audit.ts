@@ -113,6 +113,8 @@ export async function auditClock(c: Db, now = new Date()): Promise<string | null
   if (now.getDate() < s.auditDay) return null;
   const code = 'AU-' + now.getFullYear() + '-' + pad(now.getMonth() + 1);
   const to = new Date(now.getFullYear(), now.getMonth(), s.auditDay), from = new Date(now.getFullYear(), now.getMonth() - 1, s.auditDay);
+  /* Nothing moved before this period ended (the store only just started): there is nothing to audit yet. */
+  if (!(await one(c, 'SELECT 1 FROM st_movements WHERE at < $1 LIMIT 1', [to]))) return null;
   const r = await c.query('INSERT INTO st_audits(code, period_from, period_to) VALUES ($1,$2,$3) ON CONFLICT (code) DO NOTHING RETURNING id', [code, from, to]);
   if (!r.rowCount) return null;
   await log(c, null, 'audit.open', 'audit', r.rows[0].id, code, undefined, { period_from: from, period_to: to });
