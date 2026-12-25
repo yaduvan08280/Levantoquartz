@@ -76,9 +76,13 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       if (rid) {
         const first = await pool.query('INSERT INTO st_requests(id, person_id) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [rid, who.id]);
         if (!first.rowCount) {
-          const prev = await one<any>(pool, 'SELECT person_id, status, body FROM st_requests WHERE id = $1', [rid]);
+          const prev = await one<any>(pool, `SELECT person_id, status, body, (at < now() - interval '30 seconds') AS stale FROM st_requests WHERE id = $1`, [rid]);
           if (prev && prev.person_id === who.id && prev.body) return reply.status(prev.status || 200).send(prev.body);
-          throw new StockError(409, 'That is still being saved. Give it a moment.');
+          /* The first try never finished (the server was restarted under it): its transaction
+             was undone with it, so this one is carried out in its place. */
+          const taken = prev && prev.person_id === who.id && prev.stale
+            ? await pool.query(`UPDATE st_requests SET at = now() WHERE id = $1 AND body IS NULL AND at < now() - interval '30 seconds'`, [rid]) : null;
+          if (!taken || !taken.rowCount) throw new StockError(409, 'That is still being saved. Give it a moment.');
         }
       }
       try {

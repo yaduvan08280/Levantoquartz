@@ -28,8 +28,10 @@ export async function cartPut(c: Db, who: Who, b: { item_id?: unknown; qty?: unk
   need(it.active, it.name + ' is no longer in use.');
   const n = b.qty === undefined || b.qty === null || b.qty === '' ? null : itemQty(it, b.qty);
   const source = ['heart', 'recommended', 'scan', 'manual'].includes(String(b.source)) ? String(b.source) : 'manual';
+  /* A quantity sent blank on purpose clears it; adding an item that is already there leaves its quantity alone. */
+  const clear = n === null && 'qty' in b && b.source === undefined;
   await c.query(`INSERT INTO st_cart_lines(person_id, item_id, qty, source) VALUES ($1,$2,$3,$4)
-    ON CONFLICT (person_id, item_id) DO UPDATE SET qty = COALESCE(EXCLUDED.qty, st_cart_lines.qty)`, [who.id, it.id, n, source]);
+    ON CONFLICT (person_id, item_id) DO UPDATE SET qty = CASE WHEN $5 THEN NULL ELSE COALESCE(EXCLUDED.qty, st_cart_lines.qty) END`, [who.id, it.id, n, source, clear]);
 }
 export async function cartRemove(c: Db, who: Who, itemId: number): Promise<void> {
   must(who, 'store');
@@ -238,7 +240,10 @@ export async function orders(c: Db, who: Who, f: { status?: string }): Promise<a
     if (may(who, 'approver')) where.push(`(o.needs_approval AND o.status <> 'draft')`);
     else where.push(`o.status IN ('dispatched','received')`);
   }
-  return all(c, `${ORDER} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY o.id DESC LIMIT 300`, params);
+  const rows = await all<any>(c, `${ORDER} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY o.id DESC LIMIT 300`, params);
+  /* What an order costs is for those who buy and approve, not for the store. */
+  if (!may(who, 'purchase') && !may(who, 'approver') && !may(who, 'store_manager')) for (const r of rows) delete r.total;
+  return rows;
 }
 
 export async function order(c: Db, who: Who, id: number): Promise<any> {
@@ -503,6 +508,7 @@ export async function dispatchOrder(c: Db, who: Who, id: number, b: any): Promis
     const v = b.revised && typeof b.revised === 'object' ? b.revised[l.id] : undefined;
     need(v !== undefined && v !== null && v !== '', 'Type the quantity being sent for ' + l.name + '.');
     const n = qty(v, 'Quantity for ' + l.name, true);
+    need(n <= l.qty, 'Only ' + l.qty + ' ' + l.unit + ' of ' + l.name + ' was ordered. More than that needs a new order.', 409);
     revised[l.id] = n;
     await c.query(`UPDATE st_order_lines SET revised_qty = $2::numeric, status = CASE WHEN $2::numeric = 0 THEN 'cancelled' ELSE status END,
         cancelled_by = CASE WHEN $2::numeric = 0 THEN $3::int ELSE cancelled_by END,

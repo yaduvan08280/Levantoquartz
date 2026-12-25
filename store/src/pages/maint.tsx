@@ -1,0 +1,262 @@
+/* Breakdowns (reported in two taps, handled by maintenance) and logged
+   maintenance, now or upcoming. The items they need are asked for from here
+   as red and yellow slips. */
+import { useState } from 'react';
+import { api, when } from '../api';
+import {
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, Tabs, KV,
+  useLoad, useAct, useSession, useCan, go, toast, statusTone, statusWord
+} from '../ui';
+
+/* ------------------------------------------------------------ shared -- */
+function Sections(p: { value: number; onChange: (id: number) => void }) {
+  const st = useLoad<{ sections: { id: number; name: string; active: boolean }[] }>('/sections');
+  const list = (st.data?.sections || []).filter((s) => s.active);
+  return (
+    <>
+      <Loading state={st} />
+      <div className="secttiles">
+        {list.map((s) => <button key={s.id} type="button" className={'sect' + (p.value === s.id ? ' on' : '')} onClick={() => p.onChange(s.id)}>{s.name}</button>)}
+      </div>
+      {st.data && !list.length ? <Empty>No plant sections have been set up yet.</Empty> : null}
+    </>
+  );
+}
+
+/** The slips raised under one breakdown or one maintenance. */
+function Slips(p: { slip: 'red' | 'yellow'; indents: any[] }) {
+  if (!p.indents.length) return null;
+  return (
+    <Card title={p.slip === 'red' ? 'Red slips' : 'Yellow slips'}>
+      <div className="list">
+        {p.indents.map((i) => (
+          <Row key={i.id} onClick={() => go('#/indents/' + i.id)} title={<><SlipTag slip={p.slip} /> {i.code}</>} sub={i.purpose}
+            right={<><Badge tone={statusTone(i.status)}>{statusWord(i.status)}</Badge><span className="mute small">{when(i.created_at)}</span></>} />
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+const bdWord = (s: string) => (s === 'open' ? 'Not attended yet' : statusWord(s));
+const bdTone = (s: string) => (s === 'open' ? 'bad' : statusTone(s));
+
+/** "1 h 30 min", "2 h", "45 min". */
+function duration(minutes: number): string {
+  const h = Math.floor(minutes / 60), m = Math.round(minutes % 60);
+  return (h ? h + ' h' : '') + (h && m ? ' ' : '') + (m || !h ? m + ' min' : '');
+}
+const shutdownWords = (m: { shutdown: boolean; shutdown_minutes: number }) => (m.shutdown ? 'Shutdown ' + duration(Number(m.shutdown_minutes) || 0) : 'No shutdown');
+const plannedWords = (v: string) => (new Date(v).toDateString() === new Date().toDateString() ? 'Today, ' : '') + when(v);
+
+/* -------------------------------------------------------- breakdowns -- */
+export function BreakdownNew() {
+  const [section, setSection] = useState(0);
+  const [note, setNote] = useState('');
+  const act = useAct();
+  const send = () => act.run(async () => {
+    const r = await api.post<{ breakdown: { id: number; code: string } }>('/breakdowns', { section_id: section, note: note.trim() });
+    toast(r.breakdown.code + ' reported. Maintenance has been told.');
+    go('#/breakdowns/' + r.breakdown.id);
+  });
+  return (
+    <Page title="Report a breakdown" back>
+      <Card title="Where is it?"><Sections value={section} onChange={setSection} /></Card>
+      <Card title="What happened? (optional)">
+        <textarea className="inp" rows={2} maxLength={400} placeholder="A few words, if it helps" value={note} onChange={(e) => setNote(e.target.value)} />
+      </Card>
+      <Btn big block kind="bad" busy={act.busy} disabled={!section} onClick={send}>Report breakdown</Btn>
+    </Page>
+  );
+}
+
+export function Breakdowns() {
+  const s = useSession(), can = useCan();
+  const st = useLoad<{ breakdowns: any[] }>('/breakdowns', [s.unread]);
+  const list = st.data?.breakdowns || [];
+  return (
+    <Page title="Breakdowns" back="#/" action={can('indent') ? <Btn small kind="primary" onClick={() => go('#/breakdowns/new')}>Report</Btn> : undefined}>
+      <Loading state={st} />
+      <Card><div className="list">
+        {list.map((b) => (
+          <Row key={b.id} tone={b.status === 'open' ? 'red' : undefined} onClick={() => go('#/breakdowns/' + b.id)}
+            title={<>{b.code} · {b.section}</>}
+            sub={<>Reported by {b.reported_by}{b.note ? ' · ' + b.note : ''}</>}
+            right={<><Badge tone={bdTone(b.status)}>{bdWord(b.status)}</Badge><span className="mute small">{when(b.reported_at)}</span></>} />
+        ))}
+        {st.data && !list.length ? <Empty>No breakdowns have been reported.</Empty> : null}
+      </div></Card>
+    </Page>
+  );
+}
+
+export function BreakdownView(p: { id: number }) {
+  const s = useSession(), can = useCan();
+  const st = useLoad<{ breakdown: any }>('/breakdowns/' + p.id, [s.unread]);
+  const act = useAct();
+  const [sheet, setSheet] = useState<'resolve' | 'cancel' | null>(null);
+  const b = st.data?.breakdown;
+  const done = () => { st.reload(); s.refresh(); };
+
+  if (!b) return <Page title="Breakdown" back><Loading state={st} /></Page>;
+  const maint = can('maintenance');
+  const live = b.status === 'open' || b.status === 'attending';
+  /* The server tells us the reporter's name, not their id, so the name is what is compared. It checks again itself. */
+  const canCancel = b.status === 'open' && !b.slips && (b.mine || can('control'));
+  return (
+    <Page title={b.code} sub={b.section} back>
+      <Card tone={b.status === 'open' ? 'red' : undefined}>
+        <div className="line-h"><b style={{ fontSize: 18 }}>Breakdown in {b.section}</b><Badge tone={bdTone(b.status)}>{bdWord(b.status)}</Badge></div>
+        <KV k="Section">{b.section}</KV>
+        {b.note ? <KV k="What happened">{b.note}</KV> : null}
+        <KV k="Reported by">{b.reported_by}, {when(b.reported_at)}</KV>
+        {b.attended_at ? <KV k="Attended by">{b.attended_by}, {when(b.attended_at)}</KV> : null}
+        {b.resolved_at ? <KV k="Resolved by">{b.resolved_by}, {when(b.resolved_at)}</KV> : null}
+        {b.resolve_note ? <KV k="What was done">{b.resolve_note}</KV> : null}
+        {b.cancel_reason ? <KV k="Cancelled because">{b.cancel_reason}</KV> : null}
+      </Card>
+
+      {maint && b.status === 'open' ? <Btn big block kind="primary" busy={act.busy} onClick={() => act.run(() => api.post(`/breakdowns/${p.id}/attend`, {}), 'You are on it. The reporter has been told.').then(done)}>I am on it</Btn> : null}
+      {maint && live ? <Btn big block kind="dark" onClick={() => go('#/new?slip=red&breakdown=' + p.id)}>Raise a red slip</Btn> : null}
+      {maint && live ? <Btn big block kind="ok" onClick={() => setSheet('resolve')}>Resolved</Btn> : null}
+      {canCancel ? <Btn block kind="ghost" onClick={() => setSheet('cancel')}>Cancel this breakdown</Btn> : null}
+
+      <Slips slip="red" indents={b.indents || []} />
+
+      {sheet === 'resolve' ? (
+        <ReasonSheet title="Breakdown resolved" label="What was done?" button="Mark as resolved" onClose={() => setSheet(null)}
+          onSubmit={(note) => api.post(`/breakdowns/${p.id}/resolve`, { note }).then(() => { toast(b.code + ' is resolved'); done(); })}>
+          <div className="alert small">Its red slips are closed with what was given. Anything still kept aside for them goes back to stock.</div>
+        </ReasonSheet>
+      ) : null}
+      {sheet === 'cancel' ? (
+        <ReasonSheet title="Cancel this breakdown" button="Cancel the breakdown" kind="bad" onClose={() => setSheet(null)}
+          onSubmit={(reason) => api.post(`/breakdowns/${p.id}/cancel`, { reason }).then(() => { toast(b.code + ' cancelled'); done(); })} />
+      ) : null}
+    </Page>
+  );
+}
+
+/* ------------------------------------------------------- maintenance -- */
+export function MaintenanceList() {
+  const can = useCan();
+  const st = useLoad<{ maintenance: any[] }>('/maintenance');
+  const list = st.data?.maintenance || [];
+  return (
+    <Page title="Maintenance" back="#/">
+      {can('maintenance') ? <Btn big block kind="primary" onClick={() => go('#/maintenance/new')}>Log maintenance</Btn> : null}
+      <Loading state={st} />
+      <Card><div className="list">
+        {list.map((m) => (
+          <Row key={m.id} onClick={() => go('#/maintenance/' + m.id)}
+            title={<>{m.code} · {m.section}</>}
+            sub={<>{m.about}<br />{plannedWords(m.planned_for)} · {shutdownWords(m)}</>}
+            right={<Badge tone={statusTone(m.status)}>{statusWord(m.status)}</Badge>} />
+        ))}
+        {st.data && !list.length ? <Empty>No maintenance has been logged yet.</Empty> : null}
+      </div></Card>
+    </Page>
+  );
+}
+
+export function MaintenanceNew() {
+  const [section, setSection] = useState(0);
+  const [about, setAbout] = useState('');
+  const [time, setTime] = useState<'now' | 'later'>('now');
+  const [at, setAt] = useState('');
+  const [shutdown, setShutdown] = useState<boolean | null>(null);
+  const [hours, setHours] = useState('');
+  const [mins, setMins] = useState('');
+  const act = useAct();
+  const minutes = (Number(hours) || 0) * 60 + (Number(mins) || 0);
+  const planned = time === 'later' && at ? new Date(at) : null;
+  const ready = !!section && !!about.trim() && shutdown !== null && (!shutdown || minutes > 0) && (time === 'now' || (!!planned && !isNaN(planned.getTime())));
+
+  const send = () => act.run(async () => {
+    const r = await api.post<{ maintenance: { id: number; code: string } }>('/maintenance', {
+      section_id: section, about: about.trim(), planned_for: planned ? planned.toISOString() : undefined, shutdown, shutdown_minutes: shutdown ? minutes : 0
+    });
+    toast(r.maintenance.code + ' logged');
+    go('#/maintenance/' + r.maintenance.id);
+  });
+
+  return (
+    <Page title="Log maintenance" back>
+      <Card title="Plant section"><Sections value={section} onChange={setSection} /></Card>
+      <Card title="What is the maintenance about?">
+        <textarea className="inp" rows={2} maxLength={400} placeholder="For example: panel service, belt change" value={about} onChange={(e) => setAbout(e.target.value)} />
+      </Card>
+      <Card title="When?">
+        <Tabs value={time} onChange={setTime} options={[['now', 'Now'], ['later', 'Upcoming']]} />
+        {time === 'later' ? <Field label="Date and time"><input className="inp" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} /></Field> : null}
+      </Card>
+      <Card title="Does the plant have to be shut down?">
+        <div className="secttiles">
+          <button type="button" className={'sect' + (shutdown === true ? ' on' : '')} onClick={() => setShutdown(true)}>Plant will be shut down</button>
+          <button type="button" className={'sect' + (shutdown === false ? ' on' : '')} onClick={() => setShutdown(false)}>No shutdown needed</button>
+        </div>
+        {shutdown === null ? <span className="mute small">Choose one.</span> : null}
+        {shutdown ? (
+          <>
+            <span className="fld-l">For how long?</span>
+            <div className="two">
+              <Qty value={hours} onChange={setHours} unit="h" />
+              <Qty value={mins} onChange={setMins} unit="min" />
+            </div>
+            {minutes > 0 ? <span className="mute small">Shutdown of {duration(minutes)}.</span> : null}
+          </>
+        ) : null}
+      </Card>
+      <Btn big block kind="primary" busy={act.busy} disabled={!ready} onClick={send}>Log maintenance</Btn>
+    </Page>
+  );
+}
+
+export function MaintenanceView(p: { id: number }) {
+  const s = useSession(), can = useCan();
+  const st = useLoad<{ maintenance: any }>('/maintenance/' + p.id, [s.unread]);
+  const act = useAct();
+  const [sheet, setSheet] = useState<'done' | 'cancel' | null>(null);
+  const [note, setNote] = useState('');
+  const m = st.data?.maintenance;
+  const done = () => { st.reload(); s.refresh(); };
+
+  if (!m) return <Page title="Maintenance" back><Loading state={st} /></Page>;
+  const mine = can('maintenance') && m.status === 'planned';
+  const markDone = () => act.run(() => api.post(`/maintenance/${p.id}/close`, { note: note.trim() }), m.code + ' marked done').then((ok) => { if (ok) { setSheet(null); done(); } });
+  return (
+    <Page title={m.code} sub={m.section} back>
+      <Card>
+        <div className="line-h"><b style={{ fontSize: 18 }}>{m.about}</b><Badge tone={statusTone(m.status)}>{statusWord(m.status)}</Badge></div>
+        <KV k="Section">{m.section}</KV>
+        <KV k="Planned for">{plannedWords(m.planned_for)}</KV>
+        <KV k="Shutdown">{m.shutdown ? duration(Number(m.shutdown_minutes) || 0) : 'No shutdown'}</KV>
+        <KV k="Logged by">{m.logged_by}, {when(m.logged_at)}</KV>
+        {m.done_at ? <KV k="Done">{when(m.done_at)}</KV> : null}
+        {m.done_note ? <KV k="Note">{m.done_note}</KV> : null}
+        {m.cancel_reason ? <KV k="Cancelled because">{m.cancel_reason}</KV> : null}
+      </Card>
+
+      {mine ? (
+        <>
+          <Btn big block kind="primary" onClick={() => go('#/new?slip=yellow&maintenance=' + p.id)}>Raise a yellow slip</Btn>
+          <Btn big block kind="ok" onClick={() => { setNote(''); setSheet('done'); }}>Mark done</Btn>
+          <Btn block kind="ghost" onClick={() => setSheet('cancel')}>Cancel this maintenance</Btn>
+        </>
+      ) : null}
+
+      <Slips slip="yellow" indents={m.indents || []} />
+
+      {sheet === 'done' ? (
+        <Sheet title="Maintenance done" onClose={() => setSheet(null)} foot={<Btn big block kind="ok" busy={act.busy} onClick={markDone}>Mark done</Btn>}>
+          <div className="alert small">Its yellow slips are closed with what was given.</div>
+          <Field label="Note (optional)"><textarea className="inp" rows={3} maxLength={400} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What was done" /></Field>
+        </Sheet>
+      ) : null}
+      {sheet === 'cancel' ? (
+        <ReasonSheet title="Cancel this maintenance" button="Cancel the maintenance" kind="bad" onClose={() => setSheet(null)}
+          onSubmit={(reason) => api.post(`/maintenance/${p.id}/close`, { cancel: true, note: reason }).then(() => { toast(m.code + ' cancelled'); done(); })} />
+      ) : null}
+    </Page>
+  );
+}

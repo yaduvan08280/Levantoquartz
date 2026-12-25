@@ -1,0 +1,162 @@
+# Checking the Store app yourself
+
+Do this on a trial copy first, never on the live data:
+
+```bash
+docker compose -f docker-compose.local.yml up --build -d
+```
+
+Open http://localhost:8090/admin/ and sign in as `admin` / `admin1234`. The
+trial copy starts empty; nothing you do there reaches the plant.
+
+Make these users under **Users** (any password of six characters or more).
+For the last five, tick **No production forms**:
+
+| Username | Production role | Store roles to tick (Store app > People and roles) |
+|---|---|---|
+| `sup1` | supervisor, all forms | none needed |
+| `sup2` | supervisor, all forms | none needed |
+| `approver1` | admin, all forms | Receives quotations |
+| `maint1` | operator | Maintenance person |
+| `store1` | operator | Store person |
+| `manager1` | operator | Store manager |
+| `purchase1` | operator | Purchase person |
+| `guard1` | operator | Guard |
+
+Use a different browser, or a private window, for each person: one sign-in
+per browser. On a phone, open the same address with the computer's network
+address in place of `localhost`.
+
+Each part below ends with what you should see. If you see anything else, that
+part has failed.
+
+## 0. Sign-in and roles
+
+1. Sign in as `guard1`. You land in **Store** and the app list offers nothing
+   else.
+2. Sign in as an operator with no store role. There is no Store tile.
+3. As `admin`, People and roles: try to tick Store person and Store manager on
+   the same person. The second is greyed out, with the reason.
+4. Sign in to Forms as `sup1`, open the app list: Store is there, and opens
+   without asking for the password again.
+
+## 1. Items and stock
+
+1. As `manager1`: Items > New item. Add "Safety gloves", number `GLV-01`,
+   called "dastane", minimum 20, maximum 100. Set opening stock 60.
+2. Search for `GLV`, for `gloves`, for `dastane`. All three find it.
+3. Items > Labels: print the label (or keep it on screen for the camera).
+4. Adjust stock: take away 100. **Refused: it would go below zero.**
+5. Adjust stock: add 5 with no reason. **Refused.** Add 5 with a reason: the
+   item's ledger shows the line with your name, and `admin` has an alert.
+6. As `store1`, open the item: there is no Adjust button, and no Labels.
+
+## 2. Indents
+
+1. As `sup1`: New indent. Pick a section, add Safety gloves × 10, add one item
+   with "I don't know its name" and a photo, type a purpose, send. You get a
+   number like `GS-000001`.
+2. As `store1`: the indent is in the queue. Change gloves to 6 with a remark;
+   choose the right item for the described one.
+3. As `sup1`: the indent shows "Asked 10, given 6. Changed by … at …".
+4. As `store1`: Scan an item to give. Scan a label that is not on the indent:
+   **rejected, with the item's name.** Scan the gloves label, type 6.
+   Stock goes down by 6.
+5. As `sup1`: "Confirm what you received" appears. Confirm it. Do the same
+   again with another indent and press "I got less": `admin` sees a flag.
+6. As `store1`: Take a return, 2 gloves, with a reason. Try 10: **refused,
+   only 4 are out.**
+7. Sign in as `sup1`, raise an indent, then try to issue it as `sup1`: there
+   is no issue button. (A person with both rights is refused by the server.)
+
+## 3. Breakdowns and maintenance
+
+1. As `sup1`: Breakdown, pick a section. `maint1` gets it at once, in red.
+2. As `maint1`: open it, "I am on it", then raise a red slip for 8 of an item
+   that has 10 in stock.
+3. As `store1`: the red slip is at the top, in red. The item shows total 10,
+   held 8, available 2.
+4. Still as `store1`: open a green slip for the same item and try to scan it:
+   **refused, the red slip is waiting.** Issue the red slip first.
+5. Raise a red slip for more than is in stock: it holds what there is and
+   shows the shortage. Add stock (an adjustment as `manager1`): the shortage
+   shrinks by itself.
+6. As `maint1`: Maintenance > Log maintenance. You cannot save without saying
+   whether the plant is shut down. Raise a yellow slip under it.
+
+## 4. Purchase list and vendors
+
+1. As `store1`, on any indent: the heart beside an item puts it on the
+   purchase list.
+2. Purchase list > Recommended: only items below their minimum or used often,
+   and never one whose minimum is 0.
+3. Scan shelves: scan a shelf label; its items are added without quantities.
+4. Send to purchase with a quantity missing: **refused.** Fill them in and
+   send: you get `PL-000001` and the list is empty again.
+5. As `purchase1`: Vendors > Add a vendor. GST "Yes" with no number:
+   **refused.**
+
+## 5. Orders, quotations, Telegram, dispatch
+
+1. As `purchase1`: Lists to order. Tick two items, start an order.
+2. If none of its items needs a quotation: type vendor and rates, place it.
+   Otherwise add two quotations with photos and send for approval.
+3. As `purchase1`, try to approve it yourself: there is no button.
+4. As `approver1`: approve one quotation. Then, as `admin`, try to approve
+   the other: **"already decided by …"**.
+5. With a bot set (Settings) and `approver1` connected (Menu > Telegram):
+   the quotations arrive on Telegram with one button each and "Send back".
+   Press a button: the app shows the order approved, and the message loses
+   its buttons. Press again from another approver's phone: told it is done.
+6. As `purchase1`: Dispatch. There is no "mode of transport" field. Enter a
+   smaller quantity than ordered for one item: the difference goes back to
+   Lists to order.
+
+## 6. Gate and receiving
+
+1. As `guard1`: Gate entry. Dealer, material and a quantity **two less** than
+   was dispatched. Save: you get `GP-000001`.
+2. As `store1`: Receive delivery. You see `GP-000001` and its time, and
+   **nothing the guard typed**. Receive the full dispatched quantity. More
+   than was dispatched is refused. You must attach the invoice photo or give
+   the date it is expected.
+3. As `admin`: Overview shows "Gate and store do not agree". Open it: both
+   figures, both names, and the history.
+4. Receive another delivery choosing "No gate pass": flagged at once.
+5. As `store1`: Invoices due lists the receipt with no invoice. Attach it:
+   the guard's entry shows Closed.
+
+## 7. Audit, spot checks, scrap
+
+1. As `manager1`: Monthly audit (it opens by itself on the 15th). Every item
+   shows the app's stock beside the box for the count. Count a few
+   differently, close the audit: the stock now matches your counts, and the
+   report names who handled each item.
+2. As `admin`: Spot checks > Start a spot check now. As `store1` there is no
+   Spot checks tile and no alert about it. As `manager1`: count the five
+   items (the app's figure is hidden until you save).
+3. As `manager1`: Scrap > add "Empty can". As `admin`, on the chemical-can
+   item, link it to that scrap item. Issue 25 cans on an indent: Scrap shows
+   25 expected.
+4. As `guard1`: Scrap sale, 20 at a rate: the total is worked out. Then try
+   6 more: **refused**, and `admin` has a flag.
+
+## 8. Alerts and the overview
+
+1. As `admin`: Settings. Lower "times the normal week" if you want to see an
+   alert sooner; alerts need at least two weeks of issues to know what is
+   normal.
+2. Overview: open flags by kind, manual adjustments, orders waiting for
+   approval, active breakdowns, low stock, issues not confirmed, invoices
+   missing, deliveries not received, audit reports. Open a flag, read its
+   history, close it with a note.
+3. Settings > Self-check: both lines are green.
+
+## Before going live
+
+- Run the automated tests: `cd server && npm test` against a database whose
+  name ends in `_test`. All must pass.
+- `./go-live.sh` copies the database before it updates. If the app does not
+  come back, the script says so and points to "Undoing an update" in
+  `deploy/BACKUP.md`.
+- Nobody sees the Store app until you tick a role for them.

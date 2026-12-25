@@ -26,7 +26,7 @@ export async function reportBreakdown(c: Db, who: Who, b: { section_id?: unknown
 }
 
 const BD = `SELECT b.id, b.code, b.note, b.status, b.reported_at, b.attended_at, b.resolved_at, b.resolve_note, b.cancel_reason, s.name AS section, b.section_id,
-    rp.name AS reported_by, ap.name AS attended_by, dp.name AS resolved_by,
+    rp.name AS reported_by, b.reported_by AS reported_by_id, ap.name AS attended_by, dp.name AS resolved_by,
     (SELECT count(*)::int FROM st_indents i WHERE i.breakdown_id = b.id) AS slips
   FROM st_breakdowns b JOIN st_sections s ON s.id = b.section_id JOIN st_people rp ON rp.id = b.reported_by
   LEFT JOIN st_people ap ON ap.id = b.attended_by LEFT JOIN st_people dp ON dp.id = b.resolved_by`;
@@ -39,6 +39,7 @@ export async function getBreakdown(c: Db, who: Who, id: number): Promise<any> {
   must(who, 'indent', 'maintenance', 'store', 'store_manager');
   const b = await one<any>(c, `${BD} WHERE b.id = $1`, [id]);
   need(b, 'That breakdown does not exist.', 404);
+  b.mine = b.reported_by_id === who.id;
   b.indents = await all(c, `SELECT i.id, i.code, i.status, i.purpose, i.created_at FROM st_indents i WHERE i.breakdown_id = $1 ORDER BY i.id`, [id]);
   return b;
 }
