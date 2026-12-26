@@ -175,3 +175,13 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .line-h>.fig{flex:0 0 auto;text-align:right;min-width:70px}
 @media(max-width:860px){.card-body>.btn.blk{flex:1 1 100%;margin-left:0}}
 @media(max-width:860px){.prow-r{padding-left:0}}
+
+/* The foot of the side menu (the person, the other apps, Live) stays where it
+   is; only the list of screens above it scrolls when it is longer than the
+   window. */
+.side{overflow:hidden}
+.side>.brand,.side>.side-foot{flex:0 0 auto}
+.side>.side-foot{margin-top:0}
+.side>.nav{flex:1 1 auto;min-height:0;overflow-y:auto;margin-right:-10px;padding-right:10px;padding-bottom:10px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
+.side>.nav::-webkit-scrollbar{width:8px}
+.side>.nav::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:8px;border:2px solid var(--charcoal)}
