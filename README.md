@@ -167,6 +167,11 @@ are answered by `server/src/mono/bridge.ts` from the same store the forms use:
   web apps, mail, secrets, the Google and GitHub sign-ins — answer "not available here", and
   script files are not kept between visits.
 
+- The page loads Mono Sheets' files from an address that names the running server's start,
+  `/sheets-<commit>-<start>/…`, so a cache on the way (the Cloudflare edge, or the browser)
+  can never hand out the previous version's files after an update. `/sheets/.source-commit`
+  shows which copy the server holds.
+
 To take a newer Mono Sheets: `tools/update-monosheets.sh /path/to/monosheets`, then rebuild.
 `server/monosheets/.source-commit` names the monosheets commit the copy was taken from.
 

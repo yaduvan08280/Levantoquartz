@@ -104,30 +104,64 @@ const bootSnippet = (books: string[]) => `<script>
 })();
 </script>`;
 
+/**
+ * Mono Sheets' files keep their names from one version to the next, so a
+ * cache between the server and the browser (the Cloudflare edge on the live
+ * site, or the browser itself) can go on handing out the old ones after an
+ * update: the page then runs the previous Mono Sheets on a server that has
+ * the new one. So the page asks for every file under an address that names
+ * this very start of the server, /sheets-<VER>/…, which no cache can hold
+ * from before. The copy's own commit is in it too, to make it readable.
+ *
+ * It sits beside /sheets/, not inside it: some of Mono Sheets' modules reach
+ * others by climbing out of the folder ("../../auth.js"), and that only
+ * lands where it should if the folder is as deep as it always was.
+ */
+function monoVersion(): string {
+  let commit = '';
+  try { commit = fs.readFileSync(path.join(config.monoDir, '.source-commit'), 'utf8').trim().replace(/[^0-9a-f]/gi, '').slice(0, 10); } catch { /* an older copy: no note of its commit */ }
+  return (commit || 'x') + '-' + Date.now().toString(36);
+}
+
 export async function monoRoutes(app: FastifyInstance): Promise<void> {
   if (!fs.existsSync(path.join(config.monoDir, 'index.html'))) return;      // Mono Sheets not installed
+  const VER = monoVersion();
+  const versioned = '/sheets-' + VER + '/';
 
   /* ------------------------------------------------------- the app -- */
   const page = async (_req: FastifyRequest, reply: FastifyReply) => {
     const html = fs.readFileSync(path.join(config.monoDir, 'index.html'), 'utf8')
+      /* Its own files (theme.css, chat.js, shell.js — anything not on another site) from this version's address. */
+      .replace(/(<(?:script|link)\b[^>]*?\b(?:src|href)=")(?![a-z][a-z0-9+.-]*:|\/|#)([^"]+")/gi, (_m, head, rest) => head + versioned + rest)
       .replace(/<head([^>]*)>/i, (m) => m + bootSnippet(bridge.books()));
-    return reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html);
+    return reply.header('Cache-Control', 'no-store').type('text/html; charset=utf-8').send(html);
   };
   app.get('/sheets', async (_req, reply) => reply.redirect('/sheets/'));
   app.get('/sheets/', page);
   app.get('/sheets/index.html', page);
-  await app.register(fastifyStatic, { root: config.monoDir, prefix: '/sheets/', decorateReply: false, index: false, cacheControl: false,
-    setHeaders: (res) => { res.setHeader('Cache-Control', 'no-cache'); } });
+  const fresh = (res: { setHeader(k: string, v: string): unknown }) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    /* Said to the edge in its own words as well: these are not its to keep. */
+    res.setHeader('CDN-Cache-Control', 'no-store');
+    res.setHeader('Cloudflare-CDN-Cache-Control', 'no-store');
+  };
+  await app.register(fastifyStatic, { root: config.monoDir, prefix: '/sheets/', decorateReply: false, index: false, cacheControl: false, setHeaders: fresh });
+  /* The same files under this version's address: the one the page uses. */
+  await app.register(fastifyStatic, { root: config.monoDir, prefix: versioned, decorateReply: false, index: false, cacheControl: false, setHeaders: fresh });
   /* A few of its modules are imported by paths that assume the app sits at
      the site root. Sending those to the real location keeps each one the
      same module instead of a second copy. */
-  app.get('/mono/*', async (req, reply) => reply.redirect('/sheets/mono/' + (req.params as any)['*']));
+  app.get('/mono/*', async (req, reply) => reply.header('Cache-Control', 'no-store').redirect(versioned + 'mono/' + (req.params as any)['*']));
   /* The same for any other file of its own it asks for at the root. */
   app.setNotFoundHandler((req, reply) => {
     const p = decodeURIComponent(req.url.split('?')[0]);
+    /* A tab left open across an update still asks under the address it was
+       opened with: it is sent to the same file at the present one. */
+    const earlier = req.method === 'GET' && !p.includes('..') ? /^\/sheets-[0-9a-z-]+\/(.+)$/i.exec(p) : null;
+    if (earlier && !p.startsWith(versioned)) return reply.header('Cache-Control', 'no-store').redirect(versioned + earlier[1]);
     if (req.method === 'GET' && !p.includes('..') && /^\/[\w./-]+\.(js|css|json|png|svg|ico|woff2?)$/.test(p) &&
         fs.existsSync(path.join(config.monoDir, p))) {
-      return reply.redirect('/sheets' + p);
+      return reply.header('Cache-Control', 'no-store').redirect(versioned.slice(0, -1) + p);
     }
     reply.status(404).send({ ok: false, error: 'not_found' });
   });
