@@ -62,6 +62,20 @@ export function useScanner(on: boolean, onCode: (code: string) => void): void {
   }, [on]);
 }
 
+/** Whether the handheld scanner is being listened to. The choice is kept on this computer for next time. */
+export function useScanSwitch(startOn: boolean): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => { try { const v = localStorage.getItem('st_scan'); return v === null ? startOn : v === '1'; } catch { return startOn; } });
+  return [on, (next: boolean) => { setOn(next); try { localStorage.setItem('st_scan', next ? '1' : '0'); } catch { /* private window */ } }];
+}
+/** The switch itself: "Scan", and once pressed "Scanner activated" with a green dot. Nothing covers the screen. */
+export function ScanSwitch(p: { on: boolean; onChange: (on: boolean) => void; block?: boolean }) {
+  return (
+    <button type="button" className={'btn scanpill' + (p.on ? ' on' : ' btn-dark') + (p.block ? ' blk' : '')} aria-pressed={p.on} onClick={(e) => { p.onChange(!p.on); e.currentTarget.blur(); }}>
+      <span className="scan-dot" />{p.on ? 'Scanner activated' : 'Scan'}
+    </button>
+  );
+}
+
 export function Scanner(p: { title: string; hint?: string; onCode: (code: string) => void; onClose: () => void; busy?: boolean; error?: string }) {
   const [camera, setCamera] = useState(false);
   const [camError, setCamError] = useState('');

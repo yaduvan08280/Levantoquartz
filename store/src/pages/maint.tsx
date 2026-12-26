@@ -1,12 +1,23 @@
 /* Breakdowns (reported in two taps, handled by maintenance) and logged
    maintenance, now or upcoming. The items they need are asked for from here
    as red and yellow slips. */
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { api, when } from '../api';
 import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, Tabs, KV,
   useLoad, useAct, useSession, useCan, go, toast, statusTone, statusWord
 , Split } from '../ui';
+import { Grid, useWide, type Col } from '../grid';
+
+/** A date as a number, for a column to be sorted by. */
+const stamp = (v: unknown): number | null => (v ? new Date(String(v)).getTime() : null);
+const DASH = <span className="mute">-</span>;
+
+/* A screen's main list stands on its own on a computer, as the item list does; on a phone it stays in its card. */
+function Listing(p: { children: ReactNode }) {
+  const wide = useWide();
+  return wide ? <>{p.children}</> : <Card>{p.children}</Card>;
+}
 
 /* ------------------------------------------------------------ shared -- */
 function Sections(p: { value: number; onChange: (id: number) => void }) {
@@ -34,12 +45,17 @@ function Slips(p: { slip: 'red' | 'yellow'; indents: any[] }) {
   }
   return (
     <Card title={p.slip === 'red' ? 'Red slips' : 'Yellow slips'} sub="Items asked for under this number">
-      <div className="list">
-        {p.indents.map((i) => (
-          <Row key={i.id} onClick={() => go('#/indents/' + i.id)} title={<><SlipTag slip={p.slip} /> {i.code}</>} sub={i.purpose}
+      <Grid rows={p.indents} rowKey={(i) => i.id} onOpen={(i) => go('#/indents/' + i.id)}
+        cols={[
+          { head: 'Slip', val: (i) => i.code, cell: (i) => <><SlipTag slip={p.slip} /> <span className="code">{i.code}</span></>, nowrap: true },
+          { head: 'Purpose', val: (i) => i.purpose, cell: (i) => i.purpose || DASH, w: 180 },
+          { head: 'Raised', val: (i) => stamp(i.created_at), cell: (i) => when(i.created_at), nowrap: true },
+          { head: 'Status', val: (i) => statusWord(i.status), cell: (i) => <Badge tone={statusTone(i.status)}>{statusWord(i.status)}</Badge>, nowrap: true }
+        ]}
+        phone={(i) => (
+          <Row onClick={() => go('#/indents/' + i.id)} title={<><SlipTag slip={p.slip} /> {i.code}</>} sub={i.purpose}
             right={<><Badge tone={statusTone(i.status)}>{statusWord(i.status)}</Badge><span className="mute small">{when(i.created_at)}</span></>} />
-        ))}
-      </div>
+        )} />
     </Card>
   );
 }
@@ -86,18 +102,30 @@ export function Breakdowns() {
   const s = useSession(), can = useCan();
   const st = useLoad<{ breakdowns: any[] }>('/breakdowns', [s.unread]);
   const list = st.data?.breakdowns || [];
+  const cols: Col<any>[] = [
+    { head: 'Breakdown', val: (b) => b.code, cell: (b) => <span className="code">{b.code}</span>, nowrap: true },
+    { head: 'Section', val: (b) => b.section, cell: (b) => <b>{b.section}</b>, w: 130 },
+    { head: 'What happened', val: (b) => b.note, cell: (b) => b.note || DASH, w: 200 },
+    { head: 'Reported by', val: (b) => b.reported_by, cell: (b) => b.reported_by },
+    { head: 'Reported', val: (b) => stamp(b.reported_at), cell: (b) => when(b.reported_at), nowrap: true },
+    { head: 'Status', val: (b) => bdWord(b.status), cell: (b) => <Badge tone={bdTone(b.status)}>{bdWord(b.status)}</Badge>, nowrap: true }
+  ];
   return (
     <Page title="Breakdowns" back="#/" action={can('indent') ? <Btn small kind="primary" onClick={() => go('#/breakdowns/new')}>Report</Btn> : undefined}>
       <Loading state={st} />
-      <Card><div className="list">
-        {list.map((b) => (
-          <Row key={b.id} tone={b.status === 'open' ? 'red' : undefined} onClick={() => go('#/breakdowns/' + b.id)}
-            title={<>{b.code} · {b.section}</>}
-            sub={<>Reported by {b.reported_by}{b.note ? ' · ' + b.note : ''}</>}
-            right={<><Badge tone={bdTone(b.status)}>{bdWord(b.status)}</Badge><span className="mute small">{when(b.reported_at)}</span></>} />
-        ))}
-        {st.data && !list.length ? <Empty>No breakdowns have been reported.</Empty> : null}
-      </div></Card>
+      {st.data ? (
+        <Listing>
+          <Grid rows={list} cols={cols} rowKey={(b) => b.id} noun="breakdowns" onOpen={(b) => go('#/breakdowns/' + b.id)}
+            tone={(b) => (b.status === 'open' ? 'red' : undefined)}
+            empty={<Empty>No breakdowns have been reported.</Empty>}
+            phone={(b) => (
+              <Row tone={b.status === 'open' ? 'red' : undefined} onClick={() => go('#/breakdowns/' + b.id)}
+                title={<>{b.code} · {b.section}</>}
+                sub={<>Reported by {b.reported_by}{b.note ? ' · ' + b.note : ''}</>}
+                right={<><Badge tone={bdTone(b.status)}>{bdWord(b.status)}</Badge><span className="mute small">{when(b.reported_at)}</span></>} />
+            )} />
+        </Listing>
+      ) : null}
     </Page>
   );
 }
@@ -159,19 +187,33 @@ export function MaintenanceList() {
   const can = useCan();
   const st = useLoad<{ maintenance: any[] }>('/maintenance');
   const list = st.data?.maintenance || [];
+  const cols: Col<any>[] = [
+    { head: 'Maintenance', val: (m) => m.code, cell: (m) => <span className="code">{m.code}</span>, nowrap: true },
+    { head: 'Section', val: (m) => m.section, cell: (m) => <b>{m.section}</b>, w: 130 },
+    { head: 'What it is about', val: (m) => m.about, cell: (m) => m.about, w: 200 },
+    { head: 'Planned for', val: (m) => stamp(m.planned_for), cell: (m) => plannedWords(m.planned_for), nowrap: true },
+    {
+      head: 'Shutdown', val: (m) => (m.shutdown ? Number(m.shutdown_minutes) || 0 : 0), nowrap: true,
+      cell: (m) => (m.shutdown ? duration(Number(m.shutdown_minutes) || 0) : <span className="mute">No shutdown</span>)
+    },
+    { head: 'Status', val: (m) => statusWord(m.status), cell: (m) => <Badge tone={statusTone(m.status)}>{statusWord(m.status)}</Badge>, nowrap: true }
+  ];
   return (
     <Page title="Maintenance" back="#/">
       {can('maintenance') ? <Btn big block kind="primary" onClick={() => go('#/maintenance/new')}>Log maintenance</Btn> : null}
       <Loading state={st} />
-      <Card><div className="list">
-        {list.map((m) => (
-          <Row key={m.id} onClick={() => go('#/maintenance/' + m.id)}
-            title={<>{m.code} · {m.section}</>}
-            sub={<>{m.about}<br />{plannedWords(m.planned_for)} · {shutdownWords(m)}</>}
-            right={<Badge tone={statusTone(m.status)}>{statusWord(m.status)}</Badge>} />
-        ))}
-        {st.data && !list.length ? <Empty>No maintenance has been logged yet.</Empty> : null}
-      </div></Card>
+      {st.data ? (
+        <Listing>
+          <Grid rows={list} cols={cols} rowKey={(m) => m.id} noun="maintenance jobs" onOpen={(m) => go('#/maintenance/' + m.id)}
+            empty={<Empty>No maintenance has been logged yet.</Empty>}
+            phone={(m) => (
+              <Row onClick={() => go('#/maintenance/' + m.id)}
+                title={<>{m.code} · {m.section}</>}
+                sub={<>{m.about}<br />{plannedWords(m.planned_for)} · {shutdownWords(m)}</>}
+                right={<Badge tone={statusTone(m.status)}>{statusWord(m.status)}</Badge>} />
+            )} />
+        </Listing>
+      ) : null}
     </Page>
   );
 }

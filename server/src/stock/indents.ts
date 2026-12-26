@@ -116,6 +116,12 @@ export async function getIndent(c: Db, who: Who, id: number): Promise<any> {
     l.short = ind.slip === 'red' && l.item_id && l.status === 'open' ? Math.max(0, Math.round((l.qty - l.issued - l.reserved_here) * 1000) / 1000) : 0;
     if (!stock) { delete l.on_hand; delete l.free; delete l.can_give; }
   }
+  /* For the store person: which of these items already wait on their purchase list, and for how many. */
+  if (may(who, 'store')) {
+    const mineCart = await all<{ item_id: number; qty: number | null }>(c,
+      'SELECT item_id, qty::float8 AS qty FROM st_cart_lines WHERE person_id = $1 AND item_id = ANY($2::int[])', [who.id, lines.filter((l) => l.item_id).map((l) => l.item_id)]);
+    for (const l of lines) { const k = mineCart.find((x) => x.item_id === l.item_id); if (k) { l.in_cart = true; l.cart_qty = k.qty; } }
+  }
   const issues = await all(c,
     `SELECT x.id, x.line_id, x.qty::float8 AS qty, x.issued_at, p.name AS issued_by, x.confirmed_at, x.got_qty::float8 AS got_qty, x.got_note, i.name, i.unit
        FROM st_issues x JOIN st_people p ON p.id = x.issued_by JOIN st_items i ON i.id = x.item_id WHERE x.indent_id = $1 ORDER BY x.id`, [id]);

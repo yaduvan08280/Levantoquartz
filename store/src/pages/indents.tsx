@@ -6,7 +6,8 @@ import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, ItemPicker, ItemSearch, FilePick, Files, Tabs, KV, Split,
   useLoad, useAct, useSession, useCan, go, query, toast, statusTone, statusWord, type ItemLite
 } from '../ui';
-import { Scanner, useScanner } from '../scan';
+import { Scanner, useScanner, useScanSwitch, ScanSwitch } from '../scan';
+import { Grid, type Col } from '../grid';
 
 /* One row of a new indent. A row is empty, or being typed in (text), or holds
    an item from the list, or (unknown) describes something the person cannot name. */
@@ -27,9 +28,8 @@ export function NewIndent() {
   const [section, setSection] = useState(0);
   const [purpose, setPurpose] = useState('');
   const [lines, setLinesState] = useState<DraftLine[]>(() => padded([]));
-  /* The handheld scanner is switched on and off with one button; nothing covers the screen. The choice is kept for next time. */
-  const [scanOn, setScanOnState] = useState(() => { try { return localStorage.getItem('st_scan') === '1'; } catch { return false; } });
-  const setScanOn = (on: boolean) => { setScanOnState(on); try { localStorage.setItem('st_scan', on ? '1' : '0'); } catch { /* private window */ } };
+  /* The handheld scanner is switched on and off with one button; nothing covers the screen. */
+  const [scanOn, setScanOn] = useScanSwitch(false);
   const [scanning, setScanning] = useState(false);          // the phone's camera, which needs its own box
   const [scanErr, setScanErr] = useState('');
   const scanAct = useAct();
@@ -148,9 +148,7 @@ export function NewIndent() {
           </div>
           <div className="btnrow">
             <Btn kind="ghost" onClick={() => setLines(now.current.concat(blank()))}>+ Add a row</Btn>
-            <button type="button" className={'btn scanpill' + (scanOn ? ' on' : ' btn-dark')} aria-pressed={scanOn} onClick={(e) => { setScanOn(!scanOn); e.currentTarget.blur(); }}>
-              <span className="scan-dot" />{scanOn ? 'Scanner activated' : 'Scan'}
-            </button>
+            <ScanSwitch on={scanOn} onChange={setScanOn} />
             <Btn kind="ghost" onClick={() => place({ unknown: true })}>I don't know its name</Btn>
             <button type="button" className="btn btn-ghost only-phone" onClick={() => { setScanErr(''); setScanning(true); }}>Scan with camera</button>
           </div>
@@ -178,17 +176,35 @@ function IndentRow(p: { i: any; store?: boolean }) {
       </>} />
   );
 }
+const SLIP_WORD: Record<string, string> = { green: 'Green slip', red: 'Red slip', yellow: 'Yellow slip' };
+/** Indents, one to a line. `store`: the store's queue, which also says who raised each one. */
+function IndentGrid(p: { list: any[]; store?: boolean; empty: string }) {
+  const linked = p.list.some((i) => i.breakdown || i.maintenance);
+  const cols: Col<any>[] = [
+    { head: 'Slip', val: (i) => SLIP_WORD[i.slip], cell: (i) => <SlipTag slip={i.slip} />, nowrap: true },
+    { head: 'Indent', val: (i) => i.code, cell: (i) => <span className="code">{i.code}</span>, nowrap: true },
+    { head: 'Raised by', hide: !p.store, val: (i) => i.raised_by, cell: (i) => i.raised_by },
+    { head: 'Section', val: (i) => i.section, cell: (i) => i.section },
+    { head: 'For', hide: !linked, val: (i) => i.breakdown || i.maintenance, cell: (i) => (i.breakdown || i.maintenance ? <span className="code">{i.breakdown || i.maintenance}</span> : <span className="mute">-</span>), nowrap: true },
+    { head: 'Purpose', cell: (i) => i.purpose, w: 180 },
+    { head: 'Items', num: true, val: (i) => Number(i.lines), cell: (i) => i.lines },
+    { head: 'To give', num: true, val: (i) => Number(i.pending), cell: (i) => (i.status === 'open' && i.pending ? <span className="fig">{i.pending}</span> : <span className="mute">-</span>) },
+    { head: 'Raised', val: (i) => new Date(i.created_at).getTime(), cell: (i) => when(i.created_at), nowrap: true },
+    { head: 'Status', val: (i) => (i.unconfirmed && !p.store ? 'To confirm' : statusWord(i.status)), nowrap: true,
+      cell: (i) => (i.unconfirmed && !p.store ? <Badge tone="warn">Confirm {i.unconfirmed}</Badge> : <Badge tone={statusTone(i.status)}>{statusWord(i.status)}</Badge>) }
+  ];
+  return <Grid rows={p.list} cols={cols} rowKey={(i) => i.id} noun="indents" onOpen={(i) => go('#/indents/' + i.id)} empty={p.empty}
+    tone={(i) => (i.slip === 'red' && i.status === 'open' ? 'red' : undefined)}
+    phone={(i) => <IndentRow i={i} store={p.store} />} />;
+}
 
 export function MyIndents() {
   const s = useSession(), can = useCan();
   const st = useLoad<{ indents: any[] }>('/indents?mine=1', [s.unread, s.to_confirm]);
   return (
-    <Page title="My indents" back="#/" action={can('indent') ? <Btn small kind="primary" onClick={() => go('#/new')}>New</Btn> : undefined}>
+    <Page title="My indents" sub="What you asked the store for, and what has reached you" back="#/" action={can('indent') ? <Btn small kind="primary" onClick={() => go('#/new')}>New</Btn> : undefined}>
       <Loading state={st} />
-      <Card><div className="list">
-        {(st.data?.indents || []).map((i) => <IndentRow key={i.id} i={i} />)}
-        {st.data && !st.data.indents.length ? <Empty>You have not raised an indent yet.</Empty> : null}
-      </div></Card>
+      {st.data ? <IndentGrid list={st.data.indents} empty="You have not raised an indent yet." /> : null}
     </Page>
   );
 }
@@ -200,153 +216,235 @@ export function Queue() {
   const list = st.data?.indents || [];
   const red = tab === 'open' ? list.filter((i) => i.slip === 'red') : [];
   return (
-    <Page title="Indents" back="#/">
+    <Page title="Indents" sub="What people have asked the store for" back="#/">
       <Tabs value={tab} onChange={setTab} options={[['open', 'To issue'], ['fulfilled', 'Open for returns'], ['closed', 'Closed']]} />
       {red.length ? <div className="redbar" role="alert" onClick={() => go('#/indents/' + red[0].id)}><b>{red.length} red slip{red.length > 1 ? 's' : ''} first</b><span>Nothing else can be issued while a red slip has stock waiting.</span></div> : null}
       <Loading state={st} />
-      <Card><div className="list">
-        {list.map((i) => <IndentRow key={i.id} i={i} store />)}
-        {st.data && !list.length ? <Empty>{tab === 'open' ? 'No indents are waiting.' : 'Nothing here.'}</Empty> : null}
-      </div></Card>
+      {st.data ? <IndentGrid key={tab} list={list} store empty={tab === 'open' ? 'No indents are waiting.' : 'Nothing here.'} /> : null}
     </Page>
   );
 }
 
 /* ------------------------------------------------------------ one slip -- */
+const HEART = <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.500-7-10a4 4 0 0 1 7-2.500A4 4 0 0 1 19 10c0 5.500-7 10-7 10z" /></svg>;
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
 export function IndentView(p: { id: number }) {
   const s = useSession(), can = useCan();
   const st = useLoad<{ indent: any }>('/indents/' + p.id, [s.unread]);
   const act = useAct();
-  const [scan, setScan] = useState(false);
+  const scanAct = useAct();
+  const [scanOn, setScanOn] = useScanSwitch(true);                         // giving is done by scanning, so it listens unless switched off
+  const [camera, setCamera] = useState(false);
   const [scanErr, setScanErr] = useState('');
-  const [give, setGive] = useState<{ barcode: string; line: any } | null>(null);
-  const [giveQty, setGiveQty] = useState('');
+  /* Lines whose label has been scanned (line id -> the code scanned), and the quantity typed for each. */
+  const [scanned, setScanned] = useState<Record<number, string>>({});
+  const [giveQty, setGiveQty] = useState<Record<number, string>>({});
   const [edit, setEdit] = useState<any>(null);
   const [ret, setRet] = useState<any>(null);
   const [confirm, setConfirm] = useState<any>(null);
+  const [wish, setWish] = useState<any>(null);
   const [sheet, setSheet] = useState<'finish' | 'cancel' | null>(null);
-  const [hearts, setHearts] = useState<number[]>([]);
+  const box = useRef<HTMLDivElement>(null);
   const ind = st.data?.indent;
   const store = can('store');
+  const giving = store && !!ind && ind.status === 'open';
   const done = () => { st.reload(); s.refresh(); };
+  const toQty = (lineId: number) => setTimeout(() => { const el = box.current?.querySelector<HTMLInputElement>('[data-line="' + lineId + '"] input'); if (el) el.focus(); }, 60);
 
+  /* A scanned label marks its line as found; the next label can be scanned straight away. Nothing is given yet. */
   const onCode = async (barcode: string) => {
     setScanErr('');
-    const ok = await act.run(async () => {
+    const ok = await scanAct.run(async () => {
       const r = await api.post<{ line: any }>(`/indents/${p.id}/scan`, { barcode });
-      setGive({ barcode, line: r.line }); setGiveQty(''); setScan(false);
-    }).catch(() => false);
+      const l = r.line;
+      if (!(l.can_give > 0)) throw new Error('There is no stock of ' + l.name + ' to give right now.');
+      setScanned((m) => ({ ...m, [l.line_id]: barcode }));
+      toast((scanned[l.line_id] ? 'Already scanned: ' : 'Scanned: ') + l.name);
+      if (!camera) toQty(l.line_id);
+    });
     if (!ok) setScanErr('That label was not accepted. See the message, then scan the right item.');
   };
-  const issue = () => act.run(async () => {
-    const r = await api.post<{ fulfilled: boolean }>(`/indents/${p.id}/issue`, { barcode: give!.barcode, qty: giveQty });
-    toast(r.fulfilled ? 'Given. The indent is complete.' : 'Given. Stock reduced.');
-    setGive(null); done();
+  useScanner(giving && scanOn && !camera && !edit && !ret && !wish && !sheet, (code) => { if (!scanAct.busy && !act.busy) onCode(code); });
+
+  const ready = ind ? ind.lines.filter((l: any) => scanned[l.id] && Number(giveQty[l.id]) > 0) : [];
+  const waitingQty = ind ? ind.lines.filter((l: any) => scanned[l.id] && !(Number(giveQty[l.id]) > 0)).length : 0;
+  /* Gives every scanned line its typed quantity, one after another. A line that is refused stays as it is, with the reason shown. */
+  const giveAll = () => act.run(async () => {
+    let given = 0, complete = false;
+    try {
+      for (const l of ready) {
+        const r = await api.post<{ fulfilled: boolean }>(`/indents/${p.id}/issue`, { barcode: scanned[l.id], qty: giveQty[l.id] });
+        given++; complete = r.fulfilled;
+        setScanned((m) => { const next = { ...m }; delete next[l.id]; return next; });
+        setGiveQty((m) => { const next = { ...m }; delete next[l.id]; return next; });
+      }
+    } finally {
+      if (given) { toast(complete ? 'Given. The indent is complete.' : 'Given ' + given + (given > 1 ? ' items' : ' item') + '. Stock reduced.'); done(); }
+    }
   });
-  const heart = (itemId: number) => act.run(async () => {
-    await api.post('/cart', { item_id: itemId, source: 'heart' });
-    setHearts((h) => h.concat(itemId));
-  }, 'Added to the purchase list');
 
   if (!ind) return <Page title="Indent" back><Loading state={st} /></Page>;
   const waiting = ind.issues.filter((x: any) => !x.confirmed_at);
   const canReturn = store && (ind.status === 'open' || ind.status === 'fulfilled') && ind.lines.some((l: any) => l.issued - l.returned > 0);
+  const left = (l: any) => round3(l.qty - l.issued);
+  const open = (l: any) => giving && l.status === 'open';
+  const toScan = ind.lines.filter((l: any) => open(l) && l.item_id && !scanned[l.id]).length;
+  const filesOf = (l: any) => ind.files.filter((f: any) => f.entity === 'indent_line' && Number(f.entity_id) === l.id);
+
+  /* The parts of a line, shared by the grid (computer) and the card (phone). */
+  const notes = (l: any) => (
+    <>
+      {l.changed ? (
+        <div className="alert warn small">
+          Asked {l.asked_name ? (l.asked_name !== l.name ? l.asked_name + ' × ' : '') : '“' + l.asked_desc + '” × '}{num(l.asked_qty)}, given {l.name ? (l.asked_name && l.asked_name !== l.name ? l.name + ' × ' : '') : ''}{num(l.qty)}.
+          Changed by {l.changed_by}, {when(l.changed_at)}.{l.remark ? ' ' + l.remark : ''}
+        </div>
+      ) : l.remark ? <div className="mute small">{l.remark}</div> : null}
+      <Files files={filesOf(l)} />
+      {l.short > 0 ? <div className="alert bad small">Short by {num(l.short)} {l.unit}. It will be held for this slip as soon as stock arrives.</div> : null}
+    </>
+  );
+  const heart = (l: any) => (store && l.item_id ? (
+    <button className={'heart' + (l.in_cart ? ' on has' : '')} aria-label="Add to the purchase list" title={l.in_cart ? 'On your purchase list. Press to change the quantity.' : 'Add to the purchase list'} onClick={() => setWish(l)}>
+      {HEART}{l.in_cart ? <span>{l.cart_qty ? num(l.cart_qty) : '?'}</span> : null}
+    </button>
+  ) : null);
+  const giveBox = (l: any, all = false) => (
+    !open(l) ? (l.status === 'done' && l.issued > 0 ? <Badge tone="ok">Given</Badge> : <span className="mute">-</span>)
+    : !l.item_id ? <Btn small kind="dark" onClick={() => setEdit(l)}>Choose the item</Btn>
+    : scanned[l.id] ? (
+      <div data-line={l.id}>
+        <Qty value={giveQty[l.id] || ''} onChange={(v) => setGiveQty((m) => ({ ...m, [l.id]: v }))} unit={l.unit} decimals={l.decimals} max={all ? l.can_give : undefined} />
+      </div>
+    ) : <span className="scanme">Scan its label</span>
+  );
+  const tone = (l: any) => (!open(l) || !l.item_id ? (l.status === 'done' ? 'dim' : undefined) : scanned[l.id] ? 'green' : 'red');
+
+  const cols: Col<any>[] = [
+    { head: 'Item', w: 150, cell: (l) => (
+      <>
+        <b>{l.name || 'Item not known'}</b>
+        <small>{l.item_no || l.asked_desc}{l.slang ? ' · ' + l.slang : ''}{open(l) && l.item_id ? <> · <button className="link" onClick={() => setEdit(l)}>Change</button></> : null}</small>
+        {notes(l)}
+      </>
+    ) },
+    { head: 'Asked', num: true, cell: (l) => <>{num(l.qty)} <span className="mute">{l.unit}</span></> },
+    { head: 'Given', num: true, cell: (l) => <>{num(l.issued)}{l.returned ? <small>returned {num(l.returned)}</small> : null}</> },
+    { head: 'To give', num: true, cell: (l) => (l.status === 'open' ? <span className="fig">{num(left(l))}</span> : <span className="mute">-</span>) },
+    { head: 'In stock', num: true, hide: !giving, cell: (l) => (l.item_id && l.status === 'open' ? <>{num(l.on_hand)}{ind.slip === 'red' ? <small>held here {num(l.reserved_here)}</small> : null}</> : <span className="mute">-</span>) },
+    { head: 'Give now', num: true, hide: !giving, cell: (l) => giveBox(l) },
+    { head: 'Buy', num: true, hide: !store, cell: (l) => heart(l) }
+  ];
+  const phoneLine = (l: any) => (
+    <div className={'line' + (tone(l) === 'green' ? ' t-green' : tone(l) === 'red' ? ' t-red' : '')}>
+      <div className="line-h">
+        <div>
+          <div className="line-n">{l.name || 'Item not known'}</div>
+          <div className="mute small">{l.item_no || l.asked_desc}{l.slang ? ' · ' + l.slang : ''}</div>
+        </div>
+        {heart(l)}
+        <div className="fig" style={{ fontSize: 20 }}>{num(l.qty)} <small className="mute">{l.unit}</small></div>
+      </div>
+      {notes(l)}
+      <div className="small">
+        Given <b>{num(l.issued)}</b>{l.returned ? <>, returned <b>{num(l.returned)}</b></> : null}{l.status === 'open' ? <>, <b>{num(left(l))}</b> to give</> : null}
+        {store && l.item_id && l.status === 'open' ? <span className="mute"> · in stock {num(l.on_hand)}{ind.slip === 'red' ? ', held for this slip ' + num(l.reserved_here) : ''}</span> : null}
+      </div>
+      {open(l) ? (
+        <div className="btnrow" style={{ alignItems: 'center' }}>
+          {giveBox(l, true)}
+          {l.item_id ? <Btn small kind="ghost" onClick={() => setEdit(l)}>Change</Btn> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <Page title={ind.code} sub={ind.raised_by + ' · ' + ind.section + ' · ' + ind.purpose} back>
       <Split side={<>
-      <Card tone={ind.slip === 'red' && ind.status === 'open' ? 'red' : undefined}>
-        <div className="line-h"><SlipTag slip={ind.slip} /><Badge tone={statusTone(ind.status)}>{statusWord(ind.status)}</Badge></div>
-        <KV k="Raised by">{ind.raised_by}, {when(ind.created_at)}</KV>
-        <KV k="Section">{ind.section}</KV>
-        {ind.breakdown ? <KV k="Breakdown">{ind.breakdown}</KV> : null}
-        {ind.maintenance ? <KV k="Maintenance">{ind.maintenance}</KV> : null}
-        <KV k="Purpose">{ind.purpose}</KV>
-        {ind.returns_until ? <KV k="Returns until">{when(ind.returns_until)}</KV> : null}
-        <Files files={ind.files.filter((f: any) => f.entity === 'indent')} />
-      </Card>
-      {ind.mine && waiting.length ? (
-        <Card tone="warn" title="Confirm what you received">
-          {waiting.map((x: any) => (
-            <div className="line" key={x.id}>
-              <div className="line-n">{num(x.qty)} {x.unit} {x.name}</div>
-              <div className="mute small">Given by {x.issued_by}, {when(x.issued_at)}</div>
-              <div className="btnrow">
-                <Btn big kind="ok" busy={act.busy} onClick={() => act.run(() => api.post(`/issues/${x.id}/confirm`, {}), 'Confirmed').then(done)}>I received it</Btn>
-                <Btn big kind="ghost" onClick={() => setConfirm(x)}>I got less</Btn>
-              </div>
-            </div>
-          ))}
+        <Card tone={ind.slip === 'red' && ind.status === 'open' ? 'red' : undefined}>
+          <div className="line-h"><SlipTag slip={ind.slip} /><Badge tone={statusTone(ind.status)}>{statusWord(ind.status)}</Badge></div>
+          <KV k="Raised by">{ind.raised_by}, {when(ind.created_at)}</KV>
+          <KV k="Section">{ind.section}</KV>
+          {ind.breakdown ? <KV k="Breakdown">{ind.breakdown}</KV> : null}
+          {ind.maintenance ? <KV k="Maintenance">{ind.maintenance}</KV> : null}
+          <KV k="Purpose">{ind.purpose}</KV>
+          {ind.returns_until ? <KV k="Returns until">{when(ind.returns_until)}</KV> : null}
+          <Files files={ind.files.filter((f: any) => f.entity === 'indent')} />
         </Card>
-      ) : null}
-        {(store && ind.status === 'open') || canReturn || (ind.mine && ind.status === 'open' && !ind.issues.length) ? (
+        {ind.mine && waiting.length ? (
+          <Card tone="warn" title="Confirm what you received">
+            {waiting.map((x: any) => (
+              <div className="line" key={x.id}>
+                <div className="line-n">{num(x.qty)} {x.unit} {x.name}</div>
+                <div className="mute small">Given by {x.issued_by}, {when(x.issued_at)}</div>
+                <div className="btnrow">
+                  <Btn big kind="ok" busy={act.busy} onClick={() => act.run(() => api.post(`/issues/${x.id}/confirm`, {}), 'Confirmed').then(done)}>I received it</Btn>
+                  <Btn big kind="ghost" onClick={() => setConfirm(x)}>I got less</Btn>
+                </div>
+              </div>
+            ))}
+          </Card>
+        ) : null}
+        {giving || canReturn || (ind.mine && ind.status === 'open' && !ind.issues.length) ? (
           <Card title="What to do">
-            {store && ind.status === 'open' ? <Btn block kind="primary" onClick={() => { setScanErr(''); setScan(true); }}>Scan an item to give</Btn> : null}
-            {store && ind.status === 'open' ? <small className="hint">Scan the 2D label on the item. An item cannot be picked by hand.</small> : null}
+            {giving ? (
+              <>
+                <ScanSwitch on={scanOn} onChange={setScanOn} block />
+                <small className="hint">{scanOn
+                  ? (toScan ? 'Scan the labels one after another. A line turns green once its label is scanned; ' + toScan + ' still red.' : 'Every line is scanned. Type the quantities and give them.')
+                  : 'Press Scan, then scan the label of each item. An item cannot be picked by hand.'}</small>
+                <Btn block kind="primary" busy={act.busy} disabled={!ready.length || waitingQty > 0} onClick={giveAll}>{ready.length > 1 ? 'Give ' + ready.length + ' scanned items' : 'Give the scanned item' + (ready.length ? '' : 's')}</Btn>
+                {waitingQty ? <small className="hint">Type the quantity given for {waitingQty > 1 ? waitingQty + ' scanned lines' : 'the scanned line'}.</small> : null}
+                <button type="button" className="btn btn-ghost blk only-phone" onClick={() => { setScanErr(''); setCamera(true); }}>Scan with camera</button>
+              </>
+            ) : null}
             {canReturn ? <Btn block kind="dark" onClick={() => setRet({})}>Take a return</Btn> : null}
-            {store && ind.status === 'open' ? <Btn block kind="ghost" onClick={() => setSheet('finish')}>Nothing more to give</Btn> : null}
+            {giving ? <Btn block kind="ghost" onClick={() => setSheet('finish')}>Nothing more to give</Btn> : null}
             {ind.mine && ind.status === 'open' && !ind.issues.length ? <Btn block kind="ghost" onClick={() => setSheet('cancel')}>Cancel this indent</Btn> : null}
           </Card>
         ) : null}
       </>}>
-      <Card title="Items">
-        {ind.lines.map((l: any) => {
-          const left = Math.round((l.qty - l.issued) * 1000) / 1000;
-          return (
-            <div className="line" key={l.id}>
-              <div className="line-h">
-                <div>
-                  <div className="line-n">{l.name || 'Item not known'}</div>
-                  <div className="mute small">{l.item_no || l.asked_desc}{l.slang ? ' · ' + l.slang : ''}</div>
-                </div>
-                {store && l.item_id ? (
-                  <button className={'heart' + (hearts.includes(l.item_id) ? ' on' : '')} aria-label="Add to the purchase list" title="Add to the purchase list" onClick={() => heart(l.item_id)}>
-                    <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.500-7-10a4 4 0 0 1 7-2.500A4 4 0 0 1 19 10c0 5.500-7 10-7 10z" /></svg>
-                  </button>
-                ) : null}
-                <div className="fig" style={{ fontSize: 20 }}>{num(l.qty)} <small className="mute">{l.unit}</small></div>
-              </div>
-              {l.changed ? (
-                <div className="alert warn small">
-                  Asked {l.asked_name ? (l.asked_name !== l.name ? l.asked_name + ' × ' : '') : '“' + l.asked_desc + '” × '}{num(l.asked_qty)}, given {l.name ? (l.asked_name && l.asked_name !== l.name ? l.name + ' × ' : '') : ''}{num(l.qty)}.
-                  Changed by {l.changed_by}, {when(l.changed_at)}.{l.remark ? ' ' + l.remark : ''}
-                </div>
-              ) : l.remark ? <div className="mute small">{l.remark}</div> : null}
-              <Files files={ind.files.filter((f: any) => f.entity === 'indent_line' && Number(f.entity_id) === l.id)} />
-              <div className="small">
-                Given <b>{num(l.issued)}</b>{l.returned ? <>, returned <b>{num(l.returned)}</b></> : null}{l.status === 'open' ? <>, <b>{num(left)}</b> to give</> : null}
-                {store && l.item_id && l.status === 'open' ? <span className="mute"> · in stock {num(l.on_hand)}{ind.slip === 'red' ? ', held for this slip ' + num(l.reserved_here) : ''}</span> : null}
-              </div>
-              {l.short > 0 ? <div className="alert bad small">Short by {num(l.short)} {l.unit}. It will be held for this slip as soon as stock arrives.</div> : null}
-              {store && ind.status === 'open' && l.status === 'open' ? <Btn small kind="ghost" onClick={() => setEdit(l)}>{l.item_id ? 'Change quantity or item' : 'Choose the item'}</Btn> : null}
-            </div>
-          );
-        })}
-      </Card>
-      {ind.issues.length ? (
-        <Card title="Given">
-          <div className="list">{ind.issues.map((x: any) => (
-            <Row key={x.id} title={<>{num(x.qty)} {x.unit} {x.name}</>} sub={<>By {x.issued_by}, {when(x.issued_at)}{x.got_note ? ' · ' + x.got_note : ''}</>}
-              right={x.confirmed_at ? <Badge tone={x.got_qty < x.qty ? 'bad' : 'ok'}>{x.got_qty < x.qty ? 'Got ' + num(x.got_qty) : 'Confirmed'}</Badge> : <Badge tone="warn">Not confirmed</Badge>} />
-          ))}</div>
+        <Card title="Items" sub={giving ? 'Red: not scanned yet. Green: scanned, type the quantity given.' : undefined}>
+          <div className="gridhost" ref={box}>
+            <Grid rows={ind.lines} cols={cols} rowKey={(l: any) => l.id} tone={tone} phone={phoneLine} />
+          </div>
         </Card>
-      ) : null}
-      {ind.returns.length ? (
-        <Card title="Returned">
-          <div className="list">{ind.returns.map((x: any) => <Row key={x.id} title={<>{num(x.qty)} {x.unit} {x.name}</>} sub={<>{x.reason} · taken by {x.taken_by}, {when(x.at)}</>} />)}</div>
-        </Card>
-      ) : null}
+        {ind.issues.length ? (
+          <Card title="Given">
+            <Grid rows={ind.issues} rowKey={(x: any) => x.id}
+              cols={[
+                { head: 'Item', cell: (x: any) => <b>{x.name}</b>, w: 170 },
+                { head: 'Quantity', num: true, cell: (x: any) => <>{num(x.qty)} <span className="mute">{x.unit}</span></> },
+                { head: 'Given by', cell: (x: any) => x.issued_by },
+                { head: 'When', cell: (x: any) => when(x.issued_at), nowrap: true },
+                { head: 'Note', cell: (x: any) => x.got_note || <span className="mute">-</span> },
+                { head: 'Received', nowrap: true, cell: (x: any) => (x.confirmed_at ? <Badge tone={x.got_qty < x.qty ? 'bad' : 'ok'}>{x.got_qty < x.qty ? 'Got ' + num(x.got_qty) : 'Confirmed'}</Badge> : <Badge tone="warn">Not confirmed</Badge>) }
+              ]}
+              phone={(x: any) => (
+                <Row title={<>{num(x.qty)} {x.unit} {x.name}</>} sub={<>By {x.issued_by}, {when(x.issued_at)}{x.got_note ? ' · ' + x.got_note : ''}</>}
+                  right={x.confirmed_at ? <Badge tone={x.got_qty < x.qty ? 'bad' : 'ok'}>{x.got_qty < x.qty ? 'Got ' + num(x.got_qty) : 'Confirmed'}</Badge> : <Badge tone="warn">Not confirmed</Badge>} />
+              )} />
+          </Card>
+        ) : null}
+        {ind.returns.length ? (
+          <Card title="Returned">
+            <Grid rows={ind.returns} rowKey={(x: any) => x.id}
+              cols={[
+                { head: 'Item', cell: (x: any) => <b>{x.name}</b>, w: 170 },
+                { head: 'Quantity', num: true, cell: (x: any) => <>{num(x.qty)} <span className="mute">{x.unit}</span></> },
+                { head: 'Reason', cell: (x: any) => x.reason },
+                { head: 'Taken by', cell: (x: any) => x.taken_by },
+                { head: 'When', cell: (x: any) => when(x.at), nowrap: true }
+              ]}
+              phone={(x: any) => <Row title={<>{num(x.qty)} {x.unit} {x.name}</>} sub={<>{x.reason} · taken by {x.taken_by}, {when(x.at)}</>} />} />
+          </Card>
+        ) : null}
       </Split>
 
-      {scan ? <Scanner title={'Give on ' + ind.code} onClose={() => setScan(false)} onCode={onCode} busy={act.busy} error={scanErr} /> : null}
-      {give ? (
-        <Sheet title={give.line.name} onClose={() => setGive(null)}
-          foot={<Btn big block kind="primary" busy={act.busy} disabled={!(Number(giveQty) > 0)} onClick={issue}>Give {giveQty || '0'} {give.line.unit}</Btn>}>
-          <div className="alert ok">Scanned: {give.line.item_no}. {num(give.line.left)} {give.line.unit} to give on this indent{give.line.can_give < give.line.left ? ', ' + num(give.line.can_give) + ' can be given now' : ''}.</div>
-          <div onKeyDown={(e) => { if (e.key === 'Enter' && Number(giveQty) > 0) { e.preventDefault(); issue(); } }}>
-            <Field label="Quantity given" hint="Type the quantity and press Enter."><Qty value={giveQty} onChange={setGiveQty} unit={give.line.unit} decimals={give.line.decimals} max={give.line.can_give} autoFocus /></Field>
-          </div>
-        </Sheet>
-      ) : null}
+      {camera ? <Scanner title={'Give on ' + ind.code} hint="Scan each item's label, one after another. Close this to type the quantities." onClose={() => setCamera(false)} onCode={onCode} busy={scanAct.busy} error={scanErr} /> : null}
+      {wish ? <WishSheet line={wish} onClose={() => setWish(null)} onDone={() => { setWish(null); done(); }} /> : null}
       {edit ? <EditLine line={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); done(); }} /> : null}
       {ret ? <ReturnSheet ind={ind} onClose={() => setRet(null)} onDone={() => { setRet(null); done(); }} /> : null}
       {confirm ? <GotLess issue={confirm} onClose={() => setConfirm(null)} onDone={() => { setConfirm(null); done(); }} /> : null}
@@ -355,6 +453,26 @@ export function IndentView(p: { id: number }) {
       {sheet === 'cancel' ? <ReasonSheet title="Cancel this indent" button="Cancel the indent" kind="bad"
         onClose={() => setSheet(null)} onSubmit={(reason) => api.post(`/indents/${p.id}/cancel`, { reason }).then(done)} /> : null}
     </Page>
+  );
+}
+
+/** The heart: how many to buy is asked first, and only then does the item go on the purchase list. */
+function WishSheet(p: { line: any; onClose: () => void; onDone: () => void }) {
+  const l = p.line;
+  const [qty, setQty] = useState(l.cart_qty ? num(l.cart_qty) : '');
+  const act = useAct();
+  const save = () => act.run(() => api.post('/cart', { item_id: l.item_id, qty, source: 'heart' }), l.in_cart ? 'Purchase list updated' : 'Added to the purchase list: ' + qty + ' ' + l.unit).then((ok) => { if (ok) p.onDone(); });
+  return (
+    <Sheet title={l.in_cart ? 'On your purchase list' : 'Add to the purchase list'} onClose={p.onClose}
+      foot={<Btn big block kind="primary" busy={act.busy} disabled={!(Number(qty) > 0)} onClick={save}>{l.in_cart ? 'Save the quantity' : 'Add to purchase list'}</Btn>}>
+      <div className="line">
+        <div className="line-n">{l.name}</div>
+        <div className="mute small">{l.item_no}{l.slang ? ' · ' + l.slang : ''}{l.on_hand !== undefined ? ' · in stock ' + num(l.on_hand) + ' ' + l.unit : ''}</div>
+      </div>
+      <div onKeyDown={(e) => { if (e.key === 'Enter' && Number(qty) > 0) { e.preventDefault(); save(); } }}>
+        <Field label="How many to buy?" hint="It goes on your purchase list with this quantity. You can still change it there before sending."><Qty value={qty} onChange={setQty} unit={l.unit} decimals={l.decimals} autoFocus /></Field>
+      </div>
+    </Sheet>
   );
 }
 

@@ -188,7 +188,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 
 /* ---------- a screen in two parts (computer) ---------- */
 .view.detail,.view.form{max-width:none}
-.split{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr);gap:16px;align-items:start}
+.split{display:grid;grid-template-columns:minmax(0,2.3fr) minmax(300px,1fr);gap:16px;align-items:start}
 .split-main,.split-side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .split-side{position:sticky;top:18px}
 .split-side .card-body>.attr{flex-basis:100%}
@@ -250,3 +250,86 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .scanpill.on .scan-dot{background:#3DBE72;box-shadow:0 0 0 3px rgba(95,208,139,.28);animation:pulse 1.6s infinite}
 .only-phone{display:none}
 @media(max-width:860px){.only-phone{display:inline-flex}}
+
+/* ---------- the grid: one record to a line, as the Dashboard app shows its slabs ---------- */
+.gridbox{min-width:0}
+.grid-count{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-faint);margin:0 2px 8px;display:flex;align-items:center;gap:12px}
+.grid-count button{color:var(--info);text-decoration:underline;font-size:11.5px;font-weight:600;letter-spacing:0;text-transform:none}
+table.grid{font-size:12.5px}
+.lgrid th,.lgrid td{padding:9px 10px;white-space:normal;vertical-align:middle;line-height:1.3}
+.lgrid th{font-size:10px;letter-spacing:.05em;line-height:1.25;vertical-align:bottom;white-space:nowrap}
+.lgrid th:first-child,.lgrid td:first-child{padding-left:14px}
+.lgrid th:last-child,.lgrid td:last-child{padding-right:14px}
+.lgrid thead th{position:sticky;top:0;z-index:3;background:var(--surface);box-shadow:inset 0 -1px 0 var(--line)}
+.lgrid td.nw{white-space:nowrap}
+.lgrid td.n{white-space:nowrap}
+.lgrid td b,.lgrid td .t{font-weight:700}
+.lgrid td small,.lgrid td .s{display:block;font-size:11px;color:var(--ink-faint);font-weight:500}
+.lgrid .code{font-family:'JetBrains Mono',ui-monospace,monospace;font-weight:600;font-size:12px;background:var(--surface);padding:2px 6px;border-radius:5px;white-space:nowrap}
+.lgrid .fig{font-family:'JetBrains Mono',ui-monospace,monospace;font-weight:700;font-size:13px}
+.lgrid .fig small{display:inline;font-family:Inter,sans-serif;font-weight:500}
+.lgrid td.g-none{text-align:center;color:var(--ink-faint);padding:26px 14px}
+.lgrid thead th.g-th{cursor:pointer;user-select:none}
+.lgrid thead th.g-th:hover{color:var(--ink);background:var(--amber-wash)}
+.g-fi{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-left:3px;border-radius:4px;color:var(--ink-faint);font-size:9px;vertical-align:-2px}
+.lgrid thead th.g-on{color:var(--ink)}
+.lgrid thead th.g-on .g-fi{background:var(--amber);color:var(--ink)}
+.lgrid thead th.g-open{background:var(--amber-wash);color:var(--ink)}
+.lgrid tr.t-red td{background:var(--bad-wash)}
+.lgrid tr.t-green td{background:var(--ok-wash)}
+.lgrid tr.t-warn td{background:var(--warn-wash)}
+.lgrid tr.t-dim td{color:var(--ink-faint)}
+.lgrid tr.t-red.click:hover td{background:#F3D3C9}
+.lgrid tr.t-red td:first-child{box-shadow:inset 3px 0 0 var(--bad)}
+.lgrid tr.t-green td:first-child{box-shadow:inset 3px 0 0 var(--ok)}
+/* a box to type in, inside a line: it sits at the right, the same width down the column */
+.lgrid td .qty{justify-content:flex-end}
+.lgrid td .qty .inp{width:104px;max-width:104px;padding:7px 9px;font-size:13.5px;text-align:right}
+.lgrid td .qty-u{min-width:30px;text-align:left}
+.lgrid td .inp{padding:7px 9px}
+.lgrid td .btn-sm{white-space:nowrap}
+.lgrid td.acts,.lgrid th.acts{text-align:right;white-space:nowrap}
+.card-body>.gridbox{flex-basis:100%}
+.crp{position:fixed;z-index:60;width:min(300px,calc(100vw - 24px));background:var(--surface2);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-lift);padding:8px 0 0;font-size:13px}
+.crp-sort{display:flex;flex-direction:column;padding:0 6px 6px;border-bottom:1px solid var(--line-soft)}
+.crp-sort button{text-align:left;padding:7px 10px;border-radius:8px;font-size:13px;display:flex;align-items:center;gap:8px}
+.crp-sort button:hover{background:var(--amber-wash)}
+.crp-sort button.on{font-weight:700}
+.crp-sort button.on::after{content:"✓";margin-left:auto;color:var(--ok)}
+.crp-body{padding:10px 12px 0}
+.crp-links{display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:8px}
+.crp-links button{color:var(--info);text-decoration:underline;font-size:12px;padding:0}
+.crp-links span{margin-left:auto;color:var(--ink-faint)}
+.crp-find{position:relative}
+.crp-find input{width:100%;border:1px solid var(--line);border-radius:8px;padding:7px 30px 7px 10px;font-size:13px;background:var(--surface);color:var(--ink);outline:none}
+.crp-find input:focus{border-color:var(--ink)}
+.crp-find svg{position:absolute;right:9px;top:50%;transform:translateY(-50%);color:var(--ink-faint);pointer-events:none}
+.crp-list{max-height:260px;overflow:auto;margin:6px -12px 0;padding:0 6px}
+.crp-opt{display:flex;align-items:center;gap:9px;padding:5px 8px;border-radius:6px;cursor:pointer}
+.crp-opt:hover{background:var(--amber-wash)}
+.crp-opt input{accent-color:var(--charcoal);flex:0 0 auto}
+.crp-opt span{flex:1;min-width:0;overflow-wrap:anywhere}
+.crp-opt b{font-weight:600;color:var(--ink-faint);font-size:11px;font-variant-numeric:tabular-nums}
+.crp-none{padding:10px 8px;color:var(--ink-faint);font-size:12.5px}
+.crp-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 12px;margin-top:6px;border-top:1px solid var(--line-soft)}
+.crp-foot .btn:disabled{opacity:.45;cursor:default}
+/* search and ticks above a grid, in one line */
+.toolbar{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin-bottom:14px}
+.toolbar .search{flex:1 1 320px;max-width:520px}
+@media(max-width:860px){.toolbar{gap:8px}.toolbar .search{max-width:none;min-width:0;flex-basis:100%}}
+/* giving on an indent: red until its label is scanned, green after */
+.scanme{font-size:11.5px;font-weight:700;color:var(--bad);white-space:nowrap}
+.line.t-red{background:var(--bad-wash);border-color:#EDC4B8}
+.line.t-green{background:var(--ok-wash);border-color:#BFDCC6}
+.acts-in{display:inline-flex;align-items:center;gap:8px;justify-content:flex-end}
+.heart.has{width:auto;padding:0 9px;gap:5px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;font-weight:700}
+.lgrid td .alert{margin-top:6px;white-space:normal}
+.lgrid td .files{margin-top:6px}
+.split-side .scanpill.blk{justify-content:center}
+/* cards drawn by a grid on a phone keep their gap */
+.list:has(>.line){gap:10px}
+/* a card that holds a grid takes the whole row of a form */
+.view.form:not(:has(.split))>.card:has(.gridbox){grid-column:1/-1}
+.lgrid td small .link{font-size:11px}
+.lgrid td .alert{max-width:340px}
+.lgrid th,.lgrid td{padding-left:8px;padding-right:8px}

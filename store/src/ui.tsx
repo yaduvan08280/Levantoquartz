@@ -8,7 +8,7 @@ import { api, fileUrl, upload, num, type Uploaded } from './api';
 /* -------------------------------------------------------- who am I -- */
 export type Cap = 'indent' | 'maintenance' | 'store' | 'store_manager' | 'purchase' | 'guard' | 'approver' | 'control';
 export interface Me { id: number; name: string; username: string; caps: Cap[] }
-export interface Session { me: Me; unread: number; to_confirm: number; telegram: { bot: string; linked: boolean }; refresh: () => void }
+export interface Session { me: Me; unread: number; to_confirm: number; cart: number; telegram: { bot: string; linked: boolean }; refresh: () => void }
 export const SessionCtx = createContext<Session>(null as any);
 export const useSession = () => useContext(SessionCtx);
 export const useCan = () => { const s = useSession(); return (...caps: Cap[]) => caps.some((c) => s.me.caps.includes(c)); };

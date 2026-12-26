@@ -7,6 +7,13 @@ import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, Qty, ItemPicker, FilePick, Tabs,
   useLoad, useAct, useSession, useCan, go, toast, type ItemLite
 } from '../ui';
+import { Grid, useWide, type Col } from '../grid';
+
+/** A date as a number, for sorting a column by it. */
+const ms = (x: unknown): number | null => (x ? new Date(x as string).getTime() : null);
+const dash = <span className="mute">-</span>;
+/** The words for an empty list: plain inside a grid, in the usual box on a phone. */
+function None(p: { children: string }) { return useWide() ? <>{p.children}</> : <Empty>{p.children}</Empty>; }
 
 interface Dealer { id: number; name: string; location?: string }
 interface GateLine { key: number; item?: ItemLite; material: string; qty: string }
@@ -19,6 +26,24 @@ export function Gate() {
   const [saved, setSaved] = useState<{ code: string; kind: string } | null>(null);
   const [form, setForm] = useState(1);
   const mine = useLoad<{ entries: any[] }>('/gate');
+  const wide = useWide();
+  const store = (e: any) => (e.kind !== 'store' ? 'Not for the store' : e.received ? 'Received by store' : 'Waiting for store');
+  const entryCols: Col<any>[] = [
+    { head: 'Gate pass', val: (e) => e.code, cell: (e) => <span className="code">{e.code}</span>, nowrap: true },
+    { head: 'Came in', val: (e) => ms(e.at), cell: (e) => when(e.at), nowrap: true },
+    { head: 'Dealer', val: (e) => e.vendor || e.dealer_text, cell: (e) => <b>{e.vendor || e.dealer_text}</b>, w: 150 },
+    { head: 'Material', w: 200, cell: (e) => ((e.lines || []).length
+      ? (e.lines || []).map((l: any, i: number) => <div key={i}><span className="fig">{num(l.qty)}</span> <span className="mute">{l.unit || ''}</span> {l.name || l.material_text}</div>)
+      : dash) },
+    { head: 'What came in', hide: !(mine.data?.entries || []).some((e) => e.note), val: (e) => e.note, cell: (e) => e.note || dash, w: 150 },
+    { head: 'Invoice', val: (e) => e.invoice_no, cell: (e) => (e.invoice_no
+      ? e.invoice_no
+      : <><Badge tone="bad">No invoice yet</Badge><small>{e.no_invoice ? 'Came without invoice' : 'Invoice number not written'}</small></>) },
+    { head: 'Vehicle', val: (e) => e.vehicle_no, cell: (e) => e.vehicle_no || dash, nowrap: true },
+    { head: 'Store', val: store, cell: (e) => (e.kind !== 'store' ? <Badge>Not for the store</Badge> : e.received ? <Badge tone="ok">Received by store</Badge> : <Badge tone="warn">Waiting for store</Badge>), nowrap: true },
+    { head: 'Entry', val: (e) => (e.kind !== 'store' ? '' : e.closed_at ? 'Closed' : 'Open'), cell: (e) => (e.kind !== 'store' ? dash : e.closed_at ? <Badge>Closed</Badge> : <Badge tone="info">Open</Badge>), nowrap: true },
+    { head: '', num: true, cell: (e) => <AddInvoice e={e} onDone={mine.reload} inLine /> }
+  ];
   return (
     <Page title="Gate entry" back="#/">
       <Tabs value={tab} onChange={setTab} options={[['new', 'New delivery'], ['mine', 'My entries']]} />
@@ -38,8 +63,14 @@ export function Gate() {
       ) : (
         <>
           <Loading state={mine} />
-          {(mine.data?.entries || []).map((e) => <GateEntry key={e.id} e={e} onDone={mine.reload} />)}
-          {mine.data && !mine.data.entries.length ? <Empty>You have not made a gate entry yet.</Empty> : null}
+          {wide ? (
+            mine.data ? <Grid rows={mine.data.entries} cols={entryCols} rowKey={(e) => e.id} noun="entries" empty="You have not made a gate entry yet." /> : null
+          ) : (
+            <>
+              {(mine.data?.entries || []).map((e) => <GateEntry key={e.id} e={e} onDone={mine.reload} />)}
+              {mine.data && !mine.data.entries.length ? <Empty>You have not made a gate entry yet.</Empty> : null}
+            </>
+          )}
         </>
       )}
     </Page>
@@ -60,6 +91,7 @@ function GateForm(p: { onSaved: (e: { code: string; kind: string }) => void }) {
   const [choosing, setChoosing] = useState(false);
   const [picking, setPicking] = useState(false);
   const act = useAct();
+  const wide = useWide();
   const set = (key: number, patch: Partial<GateLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   const missing = kind === 'other' && !note.trim() ? 'Say what came in.'
@@ -110,7 +142,18 @@ function GateForm(p: { onSaved: (e: { code: string; kind: string }) => void }) {
       </Card>
 
       <Card title="Material">
-        {lines.map((l) => (
+        {wide ? (lines.length ? (
+          <Grid rows={lines} rowKey={(l) => l.key}
+            cols={[
+              { head: 'Material', w: 220, cell: (l) => (l.item
+                ? <b>{l.item.name}</b>
+                : <input className="inp" aria-label="What is it?" placeholder="What is it?" value={l.material} onChange={(e) => set(l.key, { material: e.target.value })} />) },
+              { head: 'Item no.', cell: (l) => (l.item ? <span className="code">{l.item.item_no}</span> : <span className="mute">Material not in the list</span>), nowrap: true },
+              { head: 'Called', cell: (l) => (l.item && l.item.slang) || dash },
+              { head: 'Quantity', num: true, cell: (l) => <Qty value={l.qty} onChange={(v) => set(l.key, { qty: v })} unit={l.item?.unit} decimals={l.item ? l.item.decimals : true} /> },
+              { head: '', num: true, cell: (l) => <button className="link" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>Remove</button> }
+            ]} />
+        ) : null) : lines.map((l) => (
           <div className="line" key={l.key}>
             <div className="line-h">
               <div>{l.item ? <><div className="line-n">{l.item.name}</div><div className="mute small">{l.item.item_no}{l.item.slang ? ' · ' + l.item.slang : ''}</div></> : <div className="line-n">Material not in the list</div>}</div>
@@ -170,12 +213,38 @@ function DealerSheet(p: { st: { data: { vendors: Dealer[] } | null; loading: boo
   );
 }
 
-function GateEntry(p: { e: any; onDone: () => void }) {
+/** Writing the invoice number on an entry that came without one: under the card on a phone, at the end of the line in the grid. */
+function AddInvoice(p: { e: any; onDone: () => void; inLine?: boolean }) {
   const e = p.e;
   const [adding, setAdding] = useState(false);
   const [invoice, setInvoice] = useState('');
   const act = useAct();
   const save = () => act.run(() => api.post(`/gate/${e.id}/invoice`, { invoice_no: invoice.trim() }), 'Invoice number saved').then((ok) => { if (ok) p.onDone(); });
+  if (e.invoice_no) return null;
+  if (p.inLine) {
+    return adding ? (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+        <input className="inp" aria-label="Invoice number" placeholder="Invoice number" style={{ width: 220 }} value={invoice} onChange={(ev) => setInvoice(ev.target.value)} autoFocus />
+        <div style={{ display: 'flex', gap: 6 }}>
+          <Btn small kind="primary" busy={act.busy} disabled={!invoice.trim()} onClick={save}>Save invoice number</Btn>
+          <Btn small kind="ghost" onClick={() => setAdding(false)}>Not now</Btn>
+        </div>
+      </div>
+    ) : <Btn small kind="dark" onClick={() => setAdding(true)}>Add invoice number</Btn>;
+  }
+  return adding ? (
+    <>
+      <Field label="Invoice number"><input className="inp" value={invoice} onChange={(ev) => setInvoice(ev.target.value)} autoFocus /></Field>
+      <div className="btnrow">
+        <Btn big kind="primary" busy={act.busy} disabled={!invoice.trim()} onClick={save}>Save invoice number</Btn>
+        <Btn big kind="ghost" onClick={() => setAdding(false)}>Not now</Btn>
+      </div>
+    </>
+  ) : <Btn kind="dark" onClick={() => setAdding(true)}>Add invoice number</Btn>;
+}
+
+function GateEntry(p: { e: any; onDone: () => void }) {
+  const e = p.e;
   return (
     <Card>
       <div className="line-h">
@@ -200,17 +269,7 @@ function GateEntry(p: { e: any; onDone: () => void }) {
       <div className="small">
         {(e.lines || []).map((l: any, i: number) => <div key={i}><b>{num(l.qty)}</b> {l.unit || ''} {l.name || l.material_text}</div>)}
       </div>
-      {!e.invoice_no ? (
-        adding ? (
-          <>
-            <Field label="Invoice number"><input className="inp" value={invoice} onChange={(ev) => setInvoice(ev.target.value)} autoFocus /></Field>
-            <div className="btnrow">
-              <Btn big kind="primary" busy={act.busy} disabled={!invoice.trim()} onClick={save}>Save invoice number</Btn>
-              <Btn big kind="ghost" onClick={() => setAdding(false)}>Not now</Btn>
-            </div>
-          </>
-        ) : <Btn kind="dark" onClick={() => setAdding(true)}>Add invoice number</Btn>
-      ) : null}
+      <AddInvoice e={e} onDone={p.onDone} />
     </Card>
   );
 }
@@ -228,23 +287,36 @@ export function Receive() {
     <Page title="Receive delivery" back="#/">
       <Loading state={st} />
       <Card title="Deliveries at the gate">
-        <div className="list">
-          {gate.map((g) => (
-            <Row key={g.id} title={g.code} sub={'Came in ' + when(g.at)}
-              right={g.no_invoice ? <Badge tone="warn">Came without invoice: collect it</Badge> : undefined} />
-          ))}
-          {st.data && !gate.length ? <Empty>No delivery is waiting at the gate.</Empty> : null}
-        </div>
+        {st.data ? (
+          <Grid rows={gate} rowKey={(g) => g.id} empty={<None>No delivery is waiting at the gate.</None>}
+            cols={[
+              { head: 'Gate pass', val: (g) => g.code, cell: (g) => <span className="code">{g.code}</span>, nowrap: true },
+              { head: 'Came in', val: (g) => ms(g.at), cell: (g) => when(g.at), nowrap: true },
+              { head: 'Invoice', val: (g) => (g.no_invoice ? 'Came without invoice' : ''), cell: (g) => (g.no_invoice ? <Badge tone="warn">Came without invoice: collect it</Badge> : dash) }
+            ]}
+            phone={(g) => (
+              <Row title={g.code} sub={'Came in ' + when(g.at)}
+                right={g.no_invoice ? <Badge tone="warn">Came without invoice: collect it</Badge> : undefined} />
+            )} />
+        ) : null}
       </Card>
       <Card title="Orders on the way">
-        <div className="list">
-          {orders.map((o) => (
-            <Row key={o.id} onClick={() => go('#/receive/' + o.id)} title={o.code}
-              sub={<>{o.vendor}{o.expected_on ? ' · expected ' + day(o.expected_on) : ''}{o.vehicle_no ? ' · ' + o.vehicle_no : ''}{o.hub ? ' · ' + o.hub : ''}</>}
-              right={<Badge tone="info">{o.lines.length} item{o.lines.length === 1 ? '' : 's'} still to come</Badge>} />
-          ))}
-          {st.data && !orders.length ? <Empty>No order is on its way.</Empty> : null}
-        </div>
+        {st.data ? (
+          <Grid rows={orders} rowKey={(o) => o.id} noun="orders" onOpen={(o) => go('#/receive/' + o.id)} empty={<None>No order is on its way.</None>}
+            cols={[
+              { head: 'Order', val: (o) => o.code, cell: (o) => <span className="code">{o.code}</span>, nowrap: true },
+              { head: 'Vendor', val: (o) => o.vendor, cell: (o) => <b>{o.vendor}</b>, w: 170 },
+              { head: 'Expected', val: (o) => ms(o.expected_on), cell: (o) => (o.expected_on ? day(o.expected_on) : dash), nowrap: true },
+              { head: 'Vehicle', val: (o) => o.vehicle_no, cell: (o) => o.vehicle_no || dash, nowrap: true },
+              { head: 'Hub', val: (o) => o.hub, cell: (o) => o.hub || dash },
+              { head: 'Still to come', val: (o) => o.lines.length, cell: (o) => <Badge tone="info">{o.lines.length} item{o.lines.length === 1 ? '' : 's'} still to come</Badge>, nowrap: true }
+            ]}
+            phone={(o) => (
+              <Row onClick={() => go('#/receive/' + o.id)} title={o.code}
+                sub={<>{o.vendor}{o.expected_on ? ' · expected ' + day(o.expected_on) : ''}{o.vehicle_no ? ' · ' + o.vehicle_no : ''}{o.hub ? ' · ' + o.hub : ''}</>}
+                right={<Badge tone="info">{o.lines.length} item{o.lines.length === 1 ? '' : 's'} still to come</Badge>} />
+            )} />
+        ) : null}
         {orders.length ? <span className="mute small">Tap the order that has arrived.</span> : null}
       </Card>
       <Btn big block kind="ghost" onClick={() => go('#/invoices')}>Invoices still to attach</Btn>
@@ -261,6 +333,7 @@ export function ReceiveOrder(p: { id: number }) {
   const [files, setFiles] = useState<Uploaded[]>([]);
   const [expected, setExpected] = useState('');
   const act = useAct();
+  const wide = useWide();
 
   if (!st.data) return <Page title="Receive" back="#/receive"><Loading state={st} /></Page>;
   const o = st.data.orders.find((x) => x.id === p.id);
@@ -301,7 +374,35 @@ export function ReceiveOrder(p: { id: number }) {
       </Card>
 
       <Card title="2. What came?">
-        {o.lines.map((l: any) => {
+        {wide ? (o.lines.length ? (
+          <Grid<any> rows={o.lines} rowKey={(l) => l.id}
+            tone={(l) => (got[l.id]?.on ? (Number(got[l.id].qty) > l.balance ? 'red' : 'green') : undefined)}
+            cols={[
+              { head: 'Item', val: (l) => l.name, cell: (l) => <b>{l.name}</b>, w: 180 },
+              { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+              { head: 'Called', val: (l) => l.slang, cell: (l) => l.slang || dash },
+              { head: 'Sent', num: true, val: (l) => Number(l.revised_qty) || 0, cell: (l) => num(l.revised_qty) },
+              { head: 'Already received', num: true, val: (l) => Number(l.received) || 0, cell: (l) => (l.received ? num(l.received) : dash) },
+              { head: 'Still to come', num: true, val: (l) => Number(l.balance) || 0, cell: (l) => <><span className="fig">{num(l.balance)}</span> <span className="mute">{l.unit}</span></> },
+              { head: 'Came', num: true, cell: (l) => {
+                const g = got[l.id] || { on: false, qty: '' };
+                return (
+                  <label className="check" style={{ justifyContent: 'flex-end' }}>
+                    <input type="checkbox" aria-label={l.name} checked={g.on} onChange={(e) => setGot((m) => ({ ...m, [l.id]: e.target.checked ? { on: true, qty: g.qty } : { on: false, qty: '' } }))} />
+                  </label>
+                );
+              } },
+              { head: 'Quantity received', num: true, cell: (l) => {
+                const g = got[l.id] || { on: false, qty: '' };
+                return (
+                  <>
+                    <Qty value={g.qty} onChange={(v) => setGot((m) => ({ ...m, [l.id]: { on: v !== '', qty: v } }))} unit={l.unit} decimals={l.decimals} max={l.balance} />
+                    {g.on && Number(g.qty) > l.balance ? <div className="neg small" style={{ marginTop: 4 }}>Only {num(l.balance)} {l.unit} is still to come.</div> : null}
+                  </>
+                );
+              } }
+            ]} />
+        ) : null) : o.lines.map((l: any) => {
           const g = got[l.id] || { on: false, qty: '' };
           return (
             <div className="line" key={l.id}>
@@ -342,21 +443,61 @@ export function Invoices() {
   const s = useSession(), can = useCan();
   const st = useLoad<{ receipts: any[] }>('/invoices', [s.unread]);
   const list = st.data?.receipts || [];
+  const wide = useWide();
+  const onDone = () => { st.reload(); s.refresh(); };
+  const cols: Col<any>[] = [
+    { head: 'Receipt', val: (r) => r.code, cell: (r) => <span className="code">{r.code}</span>, nowrap: true },
+    { head: 'Order', val: (r) => r.order_code, cell: (r) => <span className="code">{r.order_code}</span>, nowrap: true },
+    { head: 'Vendor', val: (r) => r.vendor, cell: (r) => <b>{r.vendor}</b>, w: 160 },
+    { head: 'Invoice expected', val: (r) => ms(r.invoice_expected), cell: (r) => <b>{day(r.invoice_expected)}</b>, nowrap: true },
+    { head: 'Received', val: (r) => ms(r.at), cell: (r) => when(r.at), nowrap: true },
+    { head: 'Received by', val: (r) => r.received_by, cell: (r) => r.received_by || dash },
+    { head: 'Gate pass', val: (r) => r.gate_pass, cell: (r) => (r.gate_pass ? <span className="code">{r.gate_pass}</span> : dash), nowrap: true },
+    { head: 'Status', val: (r) => (isLate(r) ? 'Late' : ''), cell: (r) => (isLate(r) ? <Badge tone="bad">Late</Badge> : dash), nowrap: true },
+    { head: 'Invoice', num: true, hide: !can('store'), cell: (r) => <AttachInvoice r={r} onDone={onDone} inLine /> }
+  ];
   return (
     <Page title="Invoices due" back="#/">
       <Loading state={st} />
-      {list.map((r) => <InvoiceDue key={r.id} r={r} attach={can('store')} onDone={() => { st.reload(); s.refresh(); }} />)}
-      {st.data && !list.length ? <Empty>Every receipt has its invoice.</Empty> : null}
+      {wide ? (
+        st.data ? <Grid rows={list} cols={cols} rowKey={(r) => r.id} noun="receipts" tone={(r) => (isLate(r) ? 'warn' : undefined)} empty="Every receipt has its invoice." /> : null
+      ) : (
+        <>
+          {list.map((r) => <InvoiceDue key={r.id} r={r} attach={can('store')} onDone={onDone} />)}
+          {st.data && !list.length ? <Empty>Every receipt has its invoice.</Empty> : null}
+        </>
+      )}
     </Page>
+  );
+}
+
+const isLate = (r: any): boolean => !!r.invoice_expected && isoDay(new Date(r.invoice_expected)) < isoDay();
+
+/** Attaching the invoice photo to a receipt: under the card on a phone, at the end of the line in the grid. */
+function AttachInvoice(p: { r: any; onDone: () => void; inLine?: boolean }) {
+  const r = p.r;
+  const [files, setFiles] = useState<Uploaded[]>([]);
+  const act = useAct();
+  const save = () => act.run(() => api.post(`/receipts/${r.id}/invoice`, { file: files[0].id }), 'Invoice attached to ' + r.code).then((ok) => { if (ok) p.onDone(); });
+  if (p.inLine) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+        <FilePick kind="invoice" files={files} onChange={setFiles} max={1} label="Attach invoice photo" />
+        {files.length ? <Btn small kind="primary" busy={act.busy} onClick={save}>Save this invoice</Btn> : null}
+      </div>
+    );
+  }
+  return (
+    <>
+      <FilePick kind="invoice" files={files} onChange={setFiles} max={1} label="Attach invoice photo" />
+      {files.length ? <Btn big block kind="primary" busy={act.busy} onClick={save}>Save this invoice</Btn> : null}
+    </>
   );
 }
 
 function InvoiceDue(p: { r: any; attach: boolean; onDone: () => void }) {
   const r = p.r;
-  const [files, setFiles] = useState<Uploaded[]>([]);
-  const act = useAct();
-  const late = !!r.invoice_expected && isoDay(new Date(r.invoice_expected)) < isoDay();
-  const save = () => act.run(() => api.post(`/receipts/${r.id}/invoice`, { file: files[0].id }), 'Invoice attached to ' + r.code).then((ok) => { if (ok) p.onDone(); });
+  const late = isLate(r);
   return (
     <Card tone={late ? 'warn' : undefined}>
       <div className="line-h">
@@ -370,12 +511,7 @@ function InvoiceDue(p: { r: any; attach: boolean; onDone: () => void }) {
         <b>Expected {day(r.invoice_expected)}</b>
         <span className="mute"> · received {when(r.at)} by {r.received_by}{r.gate_pass ? ' · gate pass ' + r.gate_pass : ''}</span>
       </div>
-      {p.attach ? (
-        <>
-          <FilePick kind="invoice" files={files} onChange={setFiles} max={1} label="Attach invoice photo" />
-          {files.length ? <Btn big block kind="primary" busy={act.busy} onClick={save}>Save this invoice</Btn> : null}
-        </>
-      ) : null}
+      {p.attach ? <AttachInvoice r={r} onDone={p.onDone} /> : null}
     </Card>
   );
 }
@@ -449,14 +585,23 @@ export function ScrapSale() {
 
       <Card title="My sales">
         <Loading state={sales} />
-        <div className="list">
-          {(sales.data?.sales || []).map((x) => (
-            <Row key={x.code} title={<>{x.code} · {x.name}</>}
-              sub={<>{x.buyer} · {num(x.qty)} {x.unit} × {money(x.rate)} · {when(x.at)}</>}
-              right={<span className="stockfig">{money(x.total)}</span>} />
-          ))}
-          {sales.data && !sales.data.sales.length ? <Empty>No sale yet.</Empty> : null}
-        </div>
+        {sales.data ? (
+          <Grid rows={sales.data.sales} rowKey={(x) => x.code} noun="sales" empty={<None>No sale yet.</None>}
+            cols={[
+              { head: 'Sale', val: (x) => x.code, cell: (x) => <span className="code">{x.code}</span>, nowrap: true },
+              { head: 'Scrap', val: (x) => x.name, cell: (x) => <b>{x.name}</b>, w: 150 },
+              { head: 'Buyer', val: (x) => x.buyer, cell: (x) => x.buyer, w: 140 },
+              { head: 'Sold', val: (x) => ms(x.at), cell: (x) => when(x.at), nowrap: true },
+              { head: 'Quantity', num: true, val: (x) => Number(x.qty) || 0, cell: (x) => <>{num(x.qty)} <span className="mute">{x.unit}</span></> },
+              { head: 'Rate', num: true, val: (x) => Number(x.rate) || 0, cell: (x) => money(x.rate) },
+              { head: 'Total', num: true, val: (x) => Number(x.total) || 0, cell: (x) => <span className="fig">{money(x.total)}</span> }
+            ]}
+            phone={(x) => (
+              <Row title={<>{x.code} · {x.name}</>}
+                sub={<>{x.buyer} · {num(x.qty)} {x.unit} × {money(x.rate)} · {when(x.at)}</>}
+                right={<span className="stockfig">{money(x.total)}</span>} />
+            )} />
+        ) : null}
       </Card>
     </Page>
   );

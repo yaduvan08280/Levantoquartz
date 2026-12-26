@@ -47,14 +47,14 @@ const ICON = {
 };
 
 /* ---------------------------------------------------------------- menu -- */
-interface Item { href: string; label: string; short: string; icon: ReactNode; caps: Cap[] | null; group: 'work' | 'insight'; badge?: 'unread' | 'confirm' }
+interface Item { href: string; label: string; short: string; icon: ReactNode; caps: Cap[] | null; group: 'work' | 'insight'; badge?: 'unread' | 'confirm' | 'cart' }
 const NAV: Item[] = [
   { href: '#/', label: 'Dashboard', short: 'Home', icon: ICON.dash, caps: null, group: 'work' },
   { href: '#/mine', label: 'My indents', short: 'Indents', icon: ICON.list, caps: ['indent', 'maintenance'], group: 'work', badge: 'confirm' },
   { href: '#/breakdowns', label: 'Breakdowns', short: 'Breakdowns', icon: ICON.alarm, caps: ['indent', 'maintenance', 'store', 'store_manager'], group: 'work' },
   { href: '#/maintenance', label: 'Maintenance', short: 'Maintenance', icon: ICON.wrench, caps: ['maintenance'], group: 'work' },
   { href: '#/queue', label: 'Indents to issue', short: 'Issue', icon: ICON.issue, caps: ['store'], group: 'work' },
-  { href: '#/cart', label: 'Purchase list', short: 'Buy list', icon: ICON.cart, caps: ['store'], group: 'work' },
+  { href: '#/cart', label: 'Purchase list', short: 'Buy list', icon: ICON.cart, caps: ['store'], group: 'work', badge: 'cart' },
   { href: '#/receive', label: 'Receive delivery', short: 'Receive', icon: ICON.truck, caps: ['store'], group: 'work' },
   { href: '#/invoices', label: 'Invoices due', short: 'Invoices', icon: ICON.doc, caps: ['store'], group: 'work' },
   { href: '#/gate', label: 'Gate entry', short: 'Gate', icon: ICON.gate, caps: ['guard'], group: 'work' },
@@ -103,7 +103,7 @@ function Frame(p: { route: string[]; children: ReactNode }) {
   const [menu, setMenu] = useState(false);
   const here = '#/' + (p.route[0] || '');
   const mine = NAV.filter((i) => !i.caps || can(...i.caps));
-  const badge = (i: Item) => (i.badge === 'unread' ? s.unread : i.badge === 'confirm' ? s.to_confirm : 0);
+  const badge = (i: Item) => (i.badge === 'unread' ? s.unread : i.badge === 'confirm' ? s.to_confirm : i.badge === 'cart' ? s.cart : 0);
   const item = (i: Item) => (
     <button key={i.href} className={'nav-item' + (here === i.href ? ' on' : '')} onClick={() => { setMenu(false); go(i.href); }}>
       {i.icon}{i.label}{badge(i) ? <span className="nb">{badge(i)}</span> : null}

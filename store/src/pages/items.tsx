@@ -1,12 +1,13 @@
 /* The item master: finding items and their stock, one item's record and
    ledger, adding and importing items, labels to print, and shelves. */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, when, day, num, money } from '../api';
 import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, Tabs, KV,
   useLoad, useAct, useCan, go, query, toast
 } from '../ui';
 import { QR } from '../scan';
+import { Grid, useWide, type Col } from '../grid';
 
 const UNITS = ['pcs', 'kg', 'litre', 'metre', 'box', 'set', 'pair', 'roll', 'bag', 'can'];
 const MOVE: Record<string, string> = { opening: 'Opening', issue: 'Issue', return: 'Return', receipt: 'Receipt', manual: 'Manual adjustment', audit: 'Audit adjustment' };
@@ -22,48 +23,68 @@ export function Items() {
   const [low, setLow] = useState(false);
   const [all, setAll] = useState(false);
   useEffect(() => { const id = setTimeout(() => setDebounced(q.trim()), 250); return () => clearTimeout(id); }, [q]);
-  const st = useLoad<{ items: any[] }>('/items?limit=100&q=' + encodeURIComponent(debounced) + (low ? '&low=1' : '') + (all ? '&all=1' : ''));
+  const st = useLoad<{ items: any[] }>('/items?limit=2000&q=' + encodeURIComponent(debounced) + (low ? '&low=1' : '') + (all ? '&all=1' : ''));
   const items = st.data?.items || [];
   const opens = can('store', 'store_manager', 'purchase', 'approver');
+  const stock = items.some((i) => i.available !== undefined);          // people who only raise indents are not shown stock
+  const isLow = (i: any) => i.min_qty > 0 && i.available < i.min_qty;
+  const state = (i: any) => (i.active === false ? 'Out of use' : isLow(i) ? 'Low' : 'In stock');
+  const cols: Col<any>[] = [
+    { head: 'Item no.', val: (i) => i.item_no, cell: (i) => <span className="code">{i.item_no}</span>, nowrap: true },
+    { head: 'Item name', val: (i) => i.name, cell: (i) => <b>{i.name}</b>, w: 170 },
+    { head: 'Called', val: (i) => i.slang, cell: (i) => i.slang || <span className="mute">-</span>, w: 110 },
+    { head: 'Unit', val: (i) => i.unit, cell: (i) => i.unit },
+    { head: 'Shelf', val: (i) => i.shelf, cell: (i) => i.shelf || <span className="mute">-</span>, nowrap: true },
+    { head: 'Minimum', num: true, hide: !stock, val: (i) => Number(i.min_qty) || 0, cell: (i) => num(i.min_qty) },
+    { head: 'Maximum', num: true, hide: !stock, val: (i) => Number(i.max_qty) || 0, cell: (i) => num(i.max_qty) },
+    { head: 'In stock', num: true, hide: !stock, val: (i) => Number(i.on_hand) || 0, cell: (i) => num(i.on_hand) },
+    { head: 'Held', num: true, hide: !stock, val: (i) => Number(i.reserved) || 0, cell: (i) => (i.reserved > 0 ? num(i.reserved) : <span className="mute">-</span>) },
+    { head: 'Available', num: true, hide: !stock, val: (i) => Number(i.available) || 0, cell: (i) => <span className="fig">{num(i.available)}</span> },
+    { head: 'Status', hide: !stock, val: state, cell: (i) => <Badge tone={i.active === false ? undefined : isLow(i) ? 'warn' : 'ok'}>{state(i)}</Badge>, nowrap: true }
+  ];
   return (
-    <Page title="Items and stock" back="#/">
-      {manager ? (
-        <div className="btnrow noprint">
-          <Btn kind="primary" onClick={() => go('#/items/new')}>New item</Btn>
-          <Btn kind="dark" onClick={() => go('#/items/import')}>Import</Btn>
-          <Btn kind="ghost" onClick={() => go('#/labels')}>Labels</Btn>
+    <Page title="Items and stock" sub="Every item the store keeps, and how much of it there is" back="#/"
+      action={manager ? (
+        <>
           <Btn kind="ghost" onClick={() => go('#/shelves')}>Shelves</Btn>
+          <Btn kind="ghost" onClick={() => go('#/labels')}>Labels</Btn>
+          <Btn kind="dark" onClick={() => go('#/items/import')}>Import</Btn>
+          <Btn kind="primary" onClick={() => go('#/items/new')}>New item</Btn>
+        </>
+      ) : undefined}>
+      <div className="toolbar noprint">
+        <div className="search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.500-3.500" /></svg>
+          <input className="search-in" placeholder="Number, name or what you call it" value={q} onChange={(e) => setQ(e.target.value)} autoComplete="off" spellCheck={false} />
         </div>
-      ) : null}
-      <Card>
-        <input className="inp" placeholder="Number, name or what you call it" value={q} onChange={(e) => setQ(e.target.value)} />
         <label className="check"><input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} /><span>Low stock only</span></label>
         {manager ? <label className="check"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /><span>Also show items taken out of use</span></label> : null}
-        <Loading state={st} />
-        <div className="list">
-          {items.map((i) => {
-            const isLow = i.min_qty > 0 && i.available < i.min_qty;
-            return (
-              <Row key={i.id} onClick={opens ? () => go('#/items/' + i.id) : undefined}
-                title={<>{i.name}{isLow ? <> <Badge tone="warn">Low</Badge></> : null}{i.active === false ? <> <Badge>Out of use</Badge></> : null}</>}
-                sub={[i.item_no, i.slang, i.shelf ? 'Shelf ' + i.shelf : ''].filter(Boolean).join(' · ')}
-                right={i.available !== undefined ? (
-                  <>
-                    <span className="stockfig">{num(i.available)} <small>{i.unit}</small></span>
-                    {i.reserved > 0 ? <span className="mute small">of {num(i.on_hand)}, {num(i.reserved)} held</span> : null}
-                  </>
-                ) : undefined} />
-            );
-          })}
-          {st.data && !items.length ? <Empty>{low ? 'Nothing is low on stock.' : debounced ? 'Nothing matches “' + debounced + '”.' : 'There are no items yet.'}</Empty> : null}
-        </div>
-        {items.length >= 100 ? <span className="mute small">Showing the first 100. Type more of the name to narrow it down.</span> : null}
-      </Card>
+      </div>
+      <Loading state={st} />
+      {st.data ? (
+        <Grid rows={items} cols={cols} rowKey={(i) => i.id} noun="items" onOpen={opens ? (i) => go('#/items/' + i.id) : undefined}
+          tone={(i) => (i.active === false ? 'dim' : undefined)}
+          empty={low ? 'Nothing is low on stock.' : debounced ? 'Nothing matches “' + debounced + '”.' : 'There are no items yet.'}
+          phone={(i) => (
+            <Row onClick={opens ? () => go('#/items/' + i.id) : undefined}
+              title={<>{i.name}{isLow(i) ? <> <Badge tone="warn">Low</Badge></> : null}{i.active === false ? <> <Badge>Out of use</Badge></> : null}</>}
+              sub={[i.item_no, i.slang, i.shelf ? 'Shelf ' + i.shelf : ''].filter(Boolean).join(' · ')}
+              right={i.available !== undefined ? (
+                <>
+                  <span className="stockfig">{num(i.available)} <small>{i.unit}</small></span>
+                  {i.reserved > 0 ? <span className="mute small">of {num(i.on_hand)}, {num(i.reserved)} held</span> : null}
+                </>
+              ) : undefined} />
+          )} />
+      ) : null}
     </Page>
   );
 }
 
 /* ----------------------------------------------------------- one item -- */
+/** A date as a number, for a column to be sorted by. */
+const stamp = (v: unknown): number | null => (v ? new Date(String(v)).getTime() : null);
+const DASH = <span className="mute">-</span>;
 const Figure = (p: { label: string; value: unknown; unit: string; strong?: boolean }) => (
   <div style={{ textAlign: 'center', minWidth: 0 }}>
     <div className="fig" style={{ fontSize: p.strong ? 28 : 22 }}>{num(p.value)}</div>
@@ -125,24 +146,16 @@ export function ItemView(p: { id: number }) {
 
       <Card title="Stock movements">
         {ledger.length ? (
-          <div className="scrollx">
-            <table className="tbl">
-              <thead><tr><th>When</th><th>What</th><th className="n">Qty</th><th className="n">Balance</th><th>Ref</th><th>By</th><th>Reason / section</th></tr></thead>
-              <tbody>
-                {ledger.map((l) => (
-                  <tr key={l.id}>
-                    <td style={{ whiteSpace: 'nowrap' }}>{when(l.at)}</td>
-                    <td>{MOVE[l.kind] || l.kind}</td>
-                    <td className={'n ' + (l.qty < 0 ? 'neg' : 'pos')}>{(l.qty > 0 ? '+' : '') + num(l.qty)}</td>
-                    <td className="n">{num(l.balance)}</td>
-                    <td>{l.ref}</td>
-                    <td>{l.by}</td>
-                    <td>{[l.section, l.reason].filter(Boolean).join(' · ')}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Grid rows={ledger} rowKey={(l) => l.id} cols={[
+            { head: 'When', val: (l) => stamp(l.at), cell: (l) => when(l.at), nowrap: true },
+            { head: 'What', val: (l) => MOVE[l.kind] || l.kind, cell: (l) => <b>{MOVE[l.kind] || l.kind}</b>, nowrap: true },
+            { head: 'Ref', val: (l) => l.ref, cell: (l) => (l.ref ? <span className="code">{l.ref}</span> : DASH), nowrap: true },
+            { head: 'By', val: (l) => l.by, cell: (l) => l.by || DASH },
+            { head: 'Section', val: (l) => l.section, cell: (l) => l.section || DASH },
+            { head: 'Reason', val: (l) => l.reason, cell: (l) => l.reason || DASH, w: 160 },
+            { head: 'Qty', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => <span className={'fig ' + (l.qty < 0 ? 'neg' : 'pos')}>{(l.qty > 0 ? '+' : '') + num(l.qty)}</span> },
+            { head: 'Balance', num: true, val: (l) => Number(l.balance) || 0, cell: (l) => <span className="fig">{num(l.balance)}</span> }
+          ]} />
         ) : <Empty>Nothing has moved this item yet.</Empty>}
         {ledger.length >= 200 ? <span className="mute small">Showing the latest 200 movements.</span> : null}
       </Card>
@@ -150,16 +163,13 @@ export function ItemView(p: { id: number }) {
       {prices.data ? (
         <Card title="Price history">
           {prices.data.prices.length ? (
-            <div className="scrollx">
-              <table className="tbl">
-                <thead><tr><th>Date</th><th>Vendor</th><th className="n">Rate</th><th className="n">Qty</th><th>Order</th></tr></thead>
-                <tbody>
-                  {prices.data.prices.map((x, i) => (
-                    <tr key={i}><td style={{ whiteSpace: 'nowrap' }}>{day(x.at)}</td><td>{x.vendor}</td><td className="n">{money(x.rate)}</td><td className="n">{num(x.qty)}</td><td>{x.code}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Grid rows={prices.data.prices} rowKey={(x) => prices.data!.prices.indexOf(x)} cols={[
+              { head: 'Date', val: (x) => stamp(x.at), cell: (x) => day(x.at), nowrap: true },
+              { head: 'Vendor', val: (x) => x.vendor, cell: (x) => <b>{x.vendor}</b> },
+              { head: 'Order', val: (x) => x.code, cell: (x) => (x.code ? <span className="code">{x.code}</span> : DASH), nowrap: true },
+              { head: 'Rate', num: true, val: (x) => Number(x.rate) || 0, cell: (x) => <span className="fig">{money(x.rate)}</span> },
+              { head: 'Qty', num: true, val: (x) => Number(x.qty) || 0, cell: (x) => num(x.qty) }
+            ]} />
           ) : <Empty>This item has not been bought through the app yet.</Empty>}
         </Card>
       ) : null}
@@ -167,14 +177,11 @@ export function ItemView(p: { id: number }) {
       {control && usage.data ? (
         <Card title="Use by section, week by week">
           {usage.data.usage.length ? (
-            <div className="scrollx">
-              <table className="tbl">
-                <thead><tr><th>Week of</th><th>Section</th><th className="n">Used</th></tr></thead>
-                <tbody>
-                  {usage.data.usage.map((u, i) => <tr key={i}><td style={{ whiteSpace: 'nowrap' }}>{day(u.week)}</td><td>{u.section}</td><td className="n">{num(u.used)} {it.unit}</td></tr>)}
-                </tbody>
-              </table>
-            </div>
+            <Grid rows={usage.data.usage} rowKey={(u) => usage.data!.usage.indexOf(u)} cols={[
+              { head: 'Week of', val: (u) => stamp(u.week), cell: (u) => day(u.week), nowrap: true },
+              { head: 'Section', val: (u) => u.section, cell: (u) => <b>{u.section}</b> },
+              { head: 'Used', num: true, val: (u) => Number(u.used) || 0, cell: (u) => <><span className="fig">{num(u.used)}</span> <span className="mute">{it.unit}</span></> }
+            ]} />
           ) : <Empty>No section has used this item in the last three months.</Empty>}
         </Card>
       ) : null}
@@ -452,6 +459,7 @@ export function Labels() {
 }
 
 function LabelSet(p: { kind: LabelKind; ids: string; onAll: () => void }) {
+  const wide = useWide();
   const st = useLoad<{ labels: { id: number; no: string; name: string; slang?: string; barcode: string }[] }>('/labels?kind=' + p.kind + (p.ids ? '&ids=' + p.ids : ''));
   const [q, setQ] = useState('');
   const [off, setOff] = useState<number[]>([]);
@@ -466,6 +474,7 @@ function LabelSet(p: { kind: LabelKind; ids: string; onAll: () => void }) {
     </div>
   ), [printing]);
   const what = p.kind === 'shelves' ? 'shelf' : 'item';
+  const tick = (id: number, on: boolean) => setOff((o) => (on ? o.filter((x) => x !== id) : o.concat(id)));
   return (
     <>
       <Card className="noprint">
@@ -483,13 +492,21 @@ function LabelSet(p: { kind: LabelKind; ids: string; onAll: () => void }) {
                 <button className="link" onClick={() => setOff((o) => Array.from(new Set(o.concat(shown.map((l) => l.id)))))}>Untick all</button>
               </span>
             </div>
-            <div className="list" style={{ maxHeight: 300, overflowY: 'auto' }}>
-              {shown.map((l) => (
-                <label className="check" key={l.id}>
-                  <input type="checkbox" checked={!offSet.has(l.id)} onChange={(e) => setOff((o) => (e.target.checked ? o.filter((id) => id !== l.id) : o.concat(l.id)))} />
-                  <span>{l.no} <span className="mute">· {l.name}</span></span>
-                </label>
-              ))}
+            {/* No sorting or tick lists on these headings: what is printed follows the search box and the ticks, not the grid. */}
+            <div style={{ maxHeight: wide ? 420 : 300, overflowY: 'auto' }}>
+              <Grid rows={shown} rowKey={(l) => l.id} onOpen={(l) => tick(l.id, offSet.has(l.id))}
+                tone={(l) => (offSet.has(l.id) ? 'dim' : undefined)}
+                cols={[
+                  { head: p.kind === 'shelves' ? 'Shelf' : 'Item no.', cell: (l) => <span className="code">{l.no}</span>, nowrap: true },
+                  { head: 'Name', cell: (l) => (l.name ? <b>{l.name}</b> : DASH) },
+                  { head: 'Print', num: true, cell: (l) => <input type="checkbox" aria-label={'Print the label of ' + l.no} checked={!offSet.has(l.id)} onChange={(e) => tick(l.id, e.target.checked)} /> }
+                ]}
+                phone={(l) => (
+                  <label className="check">
+                    <input type="checkbox" checked={!offSet.has(l.id)} onChange={(e) => setOff((o) => (e.target.checked ? o.filter((id) => id !== l.id) : o.concat(l.id)))} />
+                    <span>{l.no} <span className="mute">· {l.name}</span></span>
+                  </label>
+                )} />
             </div>
           </>
         ) : null}
@@ -502,6 +519,12 @@ function LabelSet(p: { kind: LabelKind; ids: string; onAll: () => void }) {
 }
 
 /* ------------------------------------------------------------ shelves -- */
+/* A screen's main list stands on its own on a computer, as the item list does; on a phone it stays in its card. */
+function Listing(p: { children: ReactNode }) {
+  const wide = useWide();
+  return wide ? <>{p.children}</> : <Card>{p.children}</Card>;
+}
+
 export function Shelves() {
   const can = useCan();
   const manager = can('store_manager');
@@ -530,17 +553,25 @@ export function Shelves() {
         </Card>
       ) : null}
       <Loading state={st} />
-      <Card>
-        <div className="list">
-          {list.map((s) => (
-            <Row key={s.id} onClick={manager ? () => setEdit(s) : undefined}
-              title={<>{s.code}{s.name ? <span className="mute"> · {s.name}</span> : null}</>}
-              sub={s.items + (s.items === 1 ? ' item' : ' items')}
-              right={<Badge tone={s.active ? 'ok' : 'mute'}>{s.active ? 'In use' : 'Switched off'}</Badge>} />
-          ))}
-          {st.data && !list.length ? <Empty>No shelves yet.</Empty> : null}
-        </div>
-      </Card>
+      {st.data ? (
+        <Listing>
+          <Grid rows={list} rowKey={(s) => s.id} noun="shelves" onOpen={manager ? (s) => setEdit(s) : undefined}
+            tone={(s) => (s.active ? undefined : 'dim')}
+            empty={<Empty>No shelves yet.</Empty>}
+            cols={[
+              { head: 'Shelf', val: (s) => s.code, cell: (s) => <span className="code">{s.code}</span>, nowrap: true },
+              { head: 'Name', val: (s) => s.name, cell: (s) => (s.name ? <b>{s.name}</b> : DASH), w: 200 },
+              { head: 'Items', num: true, val: (s) => Number(s.items) || 0, cell: (s) => <span className="fig">{num(s.items)}</span> },
+              { head: 'Status', val: (s) => (s.active ? 'In use' : 'Switched off'), cell: (s) => <Badge tone={s.active ? 'ok' : 'mute'}>{s.active ? 'In use' : 'Switched off'}</Badge>, nowrap: true }
+            ]}
+            phone={(s) => (
+              <Row onClick={manager ? () => setEdit(s) : undefined}
+                title={<>{s.code}{s.name ? <span className="mute"> · {s.name}</span> : null}</>}
+                sub={s.items + (s.items === 1 ? ' item' : ' items')}
+                right={<Badge tone={s.active ? 'ok' : 'mute'}>{s.active ? 'In use' : 'Switched off'}</Badge>} />
+            )} />
+        </Listing>
+      ) : null}
       {manager && list.length ? <Btn block kind="dark" onClick={() => go('#/labels?kind=shelves')}>Print shelf labels</Btn> : null}
       {edit ? <ShelfSheet shelf={edit} others={list.filter((s) => s.id !== edit.id)} onClose={() => setEdit(null)} onDone={() => { setEdit(null); st.reload(); }} /> : null}
     </Page>

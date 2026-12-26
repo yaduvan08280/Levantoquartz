@@ -6,11 +6,15 @@ import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Tabs, KV,
   useLoad, useAct, useSession, go, query, toast, statusTone, statusWord
 } from '../ui';
+import { Grid, useWide, type Col } from '../grid';
 
 /* Cards sit side by side where the screen is wide enough, one under the other on a phone. */
 const GRID: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,320px),1fr))', gap: 12, alignItems: 'start' };
 const INNER: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,250px),1fr))', gap: 10, alignItems: 'start' };
 const WRAP: CSSProperties = { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' };
+/* The overview's lists are grids now, so its cards are wider; one with many columns takes the whole width. */
+const BLOCKS: CSSProperties = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,500px),1fr))', gridAutoFlow: 'row dense', gap: 12, alignItems: 'start' };
+const ACROSS: CSSProperties = { gridColumn: '1 / -1', minWidth: 0 };
 const BULLETS: CSSProperties = { margin: 0, paddingLeft: 22, lineHeight: 1.6 };
 
 const KIND_ORDER = ['gate_mismatch', 'receipt_no_gate', 'gate_no_receipt', 'price_up', 'usage', 'invoice_missing', 'unconfirmed', 'dispute', 'scrap', 'spot_check', 'override', 'stock_check', 'log_chain'];
@@ -41,6 +45,15 @@ function compact(v: any): string {
 }
 const signed = (n: number): string => (n > 0 ? '+' : '') + num(n);
 const plural = (n: number, one: string, many: string): string => n + ' ' + (n === 1 ? one : many);
+/** A date as a number, for a column to be sorted by. */
+const stamp = (v: unknown): number | null => (v ? new Date(String(v)).getTime() : null);
+const DASH = <span className="mute">-</span>;
+
+/* A screen's main list stands on its own on a computer, as the item list does; on a phone it stays in its card. */
+function Listing(p: { children: ReactNode }) {
+  const wide = useWide();
+  return wide ? <>{p.children}</> : <Card>{p.children}</Card>;
+}
 
 /* One line of the log: when, who, what, what changed, and the note. */
 function Entry(p: { e: any }) {
@@ -62,18 +75,44 @@ function Entry(p: { e: any }) {
   );
 }
 
+/* The same on a computer: one entry to a line, one detail to a column. */
+const who = (e: any): string => (e.actor === 'system' ? 'Automatic' : e.actor);
+const LOG_COLS: Col<any>[] = [
+  { head: 'When', val: (e) => stamp(e.at), cell: (e) => when(e.at), nowrap: true },
+  { head: 'Who', val: who, cell: who, nowrap: true },
+  { head: 'What', val: (e) => words(e.action), cell: (e) => <b>{words(e.action)}</b>, w: 150 },
+  { head: 'Record', val: (e) => e.ref, cell: (e) => (e.ref ? <span className="code">{e.ref}</span> : DASH), nowrap: true },
+  {
+    head: 'What changed', w: 240, cell: (e) => {
+      const was = compact(e.old_val), now = compact(e.new_val);
+      return was || now ? <span style={{ overflowWrap: 'anywhere' }}>{was ? <><span className="mute">{was}</span> → </> : null}{now || 'removed'}</span> : DASH;
+    }
+  },
+  { head: 'Note', w: 160, cell: (e) => (e.note ? <span style={{ overflowWrap: 'anywhere' }}>{e.note}</span> : DASH) }
+];
+/* On a phone the entries stay the cards they were, each with its gap; the grid's own phone list would set them edge to edge. */
+function Entries(p: { list: any[]; noun?: string }) {
+  const wide = useWide();
+  if (!wide) return <>{p.list.map((e) => <Entry key={e.id} e={e} />)}</>;
+  return <Grid rows={p.list} cols={LOG_COLS} rowKey={(e) => e.id} noun={p.noun} />;
+}
+
 /* ----------------------------------------------------------- overview -- */
 /** A card with a short list: the first rows, then a way to the rest. */
-function Block(p: { title: string; rows: any[]; none: string; all?: string; render: (r: any) => ReactNode }) {
+function Block(p: {
+  title: string; rows: any[]; none: string; all?: string; across?: boolean;
+  cols: Col<any>[]; open?: (r: any) => void; phone: (r: any) => ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const shown = open ? p.rows : p.rows.slice(0, 8);
-  return (
+  const card = (
     <Card title={<>{p.title}{p.rows.length ? ' · ' + p.rows.length : ''}</>}>
-      {p.rows.length ? <div className="list">{shown.map(p.render)}</div> : <span className="mute">{p.none}</span>}
+      {p.rows.length ? <Grid rows={shown} cols={p.cols} rowKey={(r) => r.id} onOpen={p.open} phone={p.phone} /> : <span className="mute">{p.none}</span>}
       {p.all && p.rows.length ? <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => go(p.all!)}>See all</button>
         : p.rows.length > 8 ? <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => setOpen(!open)}>{open ? 'Show fewer' : 'Show all ' + p.rows.length}</button> : null}
     </Card>
   );
+  return p.across ? <div style={ACROSS}>{card}</div> : card;
 }
 
 export function Overview() {
@@ -85,6 +124,9 @@ export function Overview() {
   const labels: Record<string, string> = (d && d.labels) || {};
   const counts: { kind: string; n: number }[] = d ? [...d.flagCounts].sort((a: any, b: any) => byKind(a.kind, b.kind)) : [];
   const today = new Date().setHours(0, 0, 0, 0);
+  const kindOf = (f: any): string => labels[f.kind] || words(f.kind);
+  const bdWord = (b: any): string => (b.status === 'open' ? 'Not attended' : statusWord(b.status));
+  const isLate = (r: any): boolean => !!r.invoice_expected && new Date(r.invoice_expected).getTime() < today;
   return (
     <Page title="Overview" back="#/" action={<Btn small kind="ghost" disabled={st.loading} onClick={reload}>Refresh</Btn>}>
       <Loading state={st} />
@@ -100,54 +142,126 @@ export function Overview() {
             </div>
           ) : <Card tone="ok"><b>Nothing is flagged.</b></Card>}
 
-          <div style={GRID}>
-            <Block title="Open flags" rows={d.openFlags} none="No open flags." all="#/flags" render={(f) => (
-              <Row key={f.id} onClick={() => go('#/flags/' + f.id)} title={f.title}
-                sub={<>{labels[f.kind] || words(f.kind)} · {when(f.created_at)}</>} />
-            )} />
-            <Block title="Manual stock adjustments (30 days)" rows={d.adjustments} none="No stock was adjusted by hand." render={(m) => (
-              <Row key={m.id} onClick={() => go('#/items/' + m.item_id)} title={m.name}
-                sub={<>{m.item_no} · {m.by}, {when(m.at)}{m.reason ? ' · ' + m.reason : ''}</>}
-                right={<>
-                  <span className={'fig ' + (m.qty < 0 ? 'neg' : 'pos')}>{signed(m.qty)} <small className="mute">{m.unit}</small></span>
-                  <span className="mute small">now {num(m.balance)}</span>
-                </>} />
-            )} />
-            <Block title="Waiting for approval" rows={d.approvals} none="No order is waiting." all="#/orders" render={(o) => (
-              <Row key={o.id} onClick={() => go('#/orders/' + o.id)} title={o.code} sub={<>{o.by} · {when(o.created_at)}</>}
-                right={<Badge tone="info">{plural(o.quotations, 'quotation', 'quotations')}</Badge>} />
-            )} />
-            <Block title="Active breakdowns" rows={d.breakdowns} none="No breakdown is open." all="#/breakdowns" render={(b) => (
-              <Row key={b.id} onClick={() => go('#/breakdowns/' + b.id)} title={<>{b.code} · {b.section}</>}
-                sub={<>Reported by {b.reported_by}, {when(b.reported_at)}{b.attended_by ? ' · attended by ' + b.attended_by : ''}</>}
-                right={<Badge tone={b.status === 'open' ? 'bad' : statusTone(b.status)}>{b.status === 'open' ? 'Not attended' : statusWord(b.status)}</Badge>} />
-            )} />
-            <Block title="Low stock" rows={d.low} none="Nothing is below its minimum." all="#/items" render={(i) => (
-              <Row key={i.id} onClick={() => go('#/items/' + i.id)} title={i.name} sub={i.item_no}
-                right={<>
-                  <span className="fig neg">{num(i.available)} <small className="mute">{i.unit} available</small></span>
-                  <span className="mute small">minimum {num(i.min_qty)}</span>
-                </>} />
-            )} />
-            <Block title="Issues not confirmed" rows={d.unconfirmed} none="Every issue has been confirmed." render={(x) => (
-              <Row key={x.id} onClick={() => go('#/indents/' + x.indent_id)} title={<>{x.code} · {num(x.qty)} {x.unit} {x.name}</>}
-                sub={<>Raised by {x.raiser} · given by {x.issuer}, {when(x.issued_at)}</>} />
-            )} />
-            <Block title="Invoices missing" rows={d.invoices} none="No invoice is missing." all="#/invoices" render={(r) => {
-              const late = r.invoice_expected && new Date(r.invoice_expected).getTime() < today;
-              return (
-                <Row key={r.id} title={r.code} sub={<>Order {r.order_code} · received by {r.received_by}</>}
-                  right={<span className={late ? 'neg small' : 'mute small'}>{r.invoice_expected ? 'Expected ' + day(r.invoice_expected) : 'No date given'}</span>} />
-              );
-            }} />
-            <Block title="At the gate, not received" rows={d.gates} none="Everything at the gate has been received." all="#/gate-register" render={(g) => (
-              <Row key={g.id} onClick={() => go('#/gate-register')} title={g.code} sub={<>Guard {g.guard} · {when(g.at)}</>} />
-            )} />
-            <Block title="Audit reports" rows={d.audits} none="No audit yet." all="#/audit" render={(a) => (
-              <Row key={a.id} onClick={() => go('#/audit/' + a.id)} title={a.code}
-                sub={a.finalised_at ? <>{a.differences === null || a.differences === undefined ? '' : plural(a.differences, 'difference', 'differences') + ' · '}closed by {a.finalised_by || 'nobody'}, {when(a.finalised_at)}</> : 'Counting is still going on'}
-                right={<Badge tone={statusTone(a.status)}>{statusWord(a.status)}</Badge>} />
-            )} />
+          <div style={BLOCKS}>
+            <Block title="Open flags" rows={d.openFlags} none="No open flags." all="#/flags" open={(f) => go('#/flags/' + f.id)}
+              cols={[
+                { head: 'Flag', val: (f) => f.title, cell: (f) => <b>{f.title}</b>, w: 170 },
+                { head: 'Kind', val: kindOf, cell: kindOf },
+                { head: 'Raised', val: (f) => stamp(f.created_at), cell: (f) => when(f.created_at), nowrap: true }
+              ]}
+              phone={(f) => (
+                <Row onClick={() => go('#/flags/' + f.id)} title={f.title}
+                  sub={<>{labels[f.kind] || words(f.kind)} · {when(f.created_at)}</>} />
+              )} />
+            <Block across title="Manual stock adjustments (30 days)" rows={d.adjustments} none="No stock was adjusted by hand." open={(m) => go('#/items/' + m.item_id)}
+              cols={[
+                { head: 'Item no.', val: (m) => m.item_no, cell: (m) => <span className="code">{m.item_no}</span>, nowrap: true },
+                { head: 'Item', val: (m) => m.name, cell: (m) => <b>{m.name}</b>, w: 170 },
+                { head: 'By', val: (m) => m.by, cell: (m) => m.by },
+                { head: 'When', val: (m) => stamp(m.at), cell: (m) => when(m.at), nowrap: true },
+                { head: 'Reason', val: (m) => m.reason, cell: (m) => m.reason || DASH, w: 160 },
+                { head: 'Change', num: true, val: (m) => Number(m.qty) || 0, cell: (m) => <><span className={'fig ' + (m.qty < 0 ? 'neg' : 'pos')}>{signed(m.qty)}</span> <span className="mute">{m.unit}</span></> },
+                { head: 'Now', num: true, val: (m) => Number(m.balance) || 0, cell: (m) => num(m.balance) }
+              ]}
+              phone={(m) => (
+                <Row onClick={() => go('#/items/' + m.item_id)} title={m.name}
+                  sub={<>{m.item_no} · {m.by}, {when(m.at)}{m.reason ? ' · ' + m.reason : ''}</>}
+                  right={<>
+                    <span className={'fig ' + (m.qty < 0 ? 'neg' : 'pos')}>{signed(m.qty)} <small className="mute">{m.unit}</small></span>
+                    <span className="mute small">now {num(m.balance)}</span>
+                  </>} />
+              )} />
+            <Block title="Waiting for approval" rows={d.approvals} none="No order is waiting." all="#/orders" open={(o) => go('#/orders/' + o.id)}
+              cols={[
+                { head: 'Order', val: (o) => o.code, cell: (o) => <span className="code">{o.code}</span>, nowrap: true },
+                { head: 'By', val: (o) => o.by, cell: (o) => o.by },
+                { head: 'When', val: (o) => stamp(o.created_at), cell: (o) => when(o.created_at), nowrap: true },
+                { head: 'Quotations', val: (o) => Number(o.quotations) || 0, cell: (o) => <Badge tone="info">{plural(o.quotations, 'quotation', 'quotations')}</Badge>, nowrap: true }
+              ]}
+              phone={(o) => (
+                <Row onClick={() => go('#/orders/' + o.id)} title={o.code} sub={<>{o.by} · {when(o.created_at)}</>}
+                  right={<Badge tone="info">{plural(o.quotations, 'quotation', 'quotations')}</Badge>} />
+              )} />
+            <Block across title="Active breakdowns" rows={d.breakdowns} none="No breakdown is open." all="#/breakdowns" open={(b) => go('#/breakdowns/' + b.id)}
+              cols={[
+                { head: 'Breakdown', val: (b) => b.code, cell: (b) => <span className="code">{b.code}</span>, nowrap: true },
+                { head: 'Section', val: (b) => b.section, cell: (b) => <b>{b.section}</b> },
+                { head: 'Reported by', val: (b) => b.reported_by, cell: (b) => b.reported_by },
+                { head: 'Reported', val: (b) => stamp(b.reported_at), cell: (b) => when(b.reported_at), nowrap: true },
+                { head: 'Attended by', val: (b) => b.attended_by, cell: (b) => b.attended_by || DASH },
+                { head: 'Status', val: bdWord, cell: (b) => <Badge tone={b.status === 'open' ? 'bad' : statusTone(b.status)}>{bdWord(b)}</Badge>, nowrap: true }
+              ]}
+              phone={(b) => (
+                <Row onClick={() => go('#/breakdowns/' + b.id)} title={<>{b.code} · {b.section}</>}
+                  sub={<>Reported by {b.reported_by}, {when(b.reported_at)}{b.attended_by ? ' · attended by ' + b.attended_by : ''}</>}
+                  right={<Badge tone={b.status === 'open' ? 'bad' : statusTone(b.status)}>{b.status === 'open' ? 'Not attended' : statusWord(b.status)}</Badge>} />
+              )} />
+            <Block title="Low stock" rows={d.low} none="Nothing is below its minimum." all="#/items" open={(i) => go('#/items/' + i.id)}
+              cols={[
+                { head: 'Item no.', val: (i) => i.item_no, cell: (i) => <span className="code">{i.item_no}</span>, nowrap: true },
+                { head: 'Item', val: (i) => i.name, cell: (i) => <b>{i.name}</b>, w: 150 },
+                { head: 'Available', num: true, val: (i) => Number(i.available) || 0, cell: (i) => <><span className="fig neg">{num(i.available)}</span> <span className="mute">{i.unit}</span></> },
+                { head: 'Minimum', num: true, val: (i) => Number(i.min_qty) || 0, cell: (i) => num(i.min_qty) }
+              ]}
+              phone={(i) => (
+                <Row onClick={() => go('#/items/' + i.id)} title={i.name} sub={i.item_no}
+                  right={<>
+                    <span className="fig neg">{num(i.available)} <small className="mute">{i.unit} available</small></span>
+                    <span className="mute small">minimum {num(i.min_qty)}</span>
+                  </>} />
+              )} />
+            <Block across title="Issues not confirmed" rows={d.unconfirmed} none="Every issue has been confirmed." open={(x) => go('#/indents/' + x.indent_id)}
+              cols={[
+                { head: 'Indent', val: (x) => x.code, cell: (x) => <span className="code">{x.code}</span>, nowrap: true },
+                { head: 'Item', val: (x) => x.name, cell: (x) => <b>{x.name}</b>, w: 170 },
+                { head: 'Quantity', num: true, val: (x) => Number(x.qty) || 0, cell: (x) => <><span className="fig">{num(x.qty)}</span> <span className="mute">{x.unit}</span></> },
+                { head: 'Raised by', val: (x) => x.raiser, cell: (x) => x.raiser },
+                { head: 'Given by', val: (x) => x.issuer, cell: (x) => x.issuer },
+                { head: 'Given', val: (x) => stamp(x.issued_at), cell: (x) => when(x.issued_at), nowrap: true }
+              ]}
+              phone={(x) => (
+                <Row onClick={() => go('#/indents/' + x.indent_id)} title={<>{x.code} · {num(x.qty)} {x.unit} {x.name}</>}
+                  sub={<>Raised by {x.raiser} · given by {x.issuer}, {when(x.issued_at)}</>} />
+              )} />
+            <Block title="Invoices missing" rows={d.invoices} none="No invoice is missing." all="#/invoices"
+              cols={[
+                { head: 'Receipt', val: (r) => r.code, cell: (r) => <span className="code">{r.code}</span>, nowrap: true },
+                { head: 'Order', val: (r) => r.order_code, cell: (r) => <span className="code">{r.order_code}</span>, nowrap: true },
+                { head: 'Received by', val: (r) => r.received_by, cell: (r) => r.received_by },
+                {
+                  head: 'Invoice expected', val: (r) => stamp(r.invoice_expected), nowrap: true,
+                  cell: (r) => (r.invoice_expected ? <span className={isLate(r) ? 'neg' : undefined}>{day(r.invoice_expected)}</span> : <span className="mute">No date given</span>)
+                }
+              ]}
+              phone={(r) => (
+                <Row title={r.code} sub={<>Order {r.order_code} · received by {r.received_by}</>}
+                  right={<span className={isLate(r) ? 'neg small' : 'mute small'}>{r.invoice_expected ? 'Expected ' + day(r.invoice_expected) : 'No date given'}</span>} />
+              )} />
+            <Block title="At the gate, not received" rows={d.gates} none="Everything at the gate has been received." all="#/gate-register" open={() => go('#/gate-register')}
+              cols={[
+                { head: 'Gate entry', val: (g) => g.code, cell: (g) => <span className="code">{g.code}</span>, nowrap: true },
+                { head: 'Guard', val: (g) => g.guard, cell: (g) => g.guard },
+                { head: 'At the gate', val: (g) => stamp(g.at), cell: (g) => when(g.at), nowrap: true }
+              ]}
+              phone={(g) => (
+                <Row onClick={() => go('#/gate-register')} title={g.code} sub={<>Guard {g.guard} · {when(g.at)}</>} />
+              )} />
+            <Block title="Audit reports" rows={d.audits} none="No audit yet." all="#/audit" open={(a) => go('#/audit/' + a.id)}
+              cols={[
+                { head: 'Audit', val: (a) => a.code, cell: (a) => <span className="code">{a.code}</span>, nowrap: true },
+                {
+                  head: 'Differences', num: true, val: (a) => (a.finalised_at && filled(a.differences) ? Number(a.differences) : null),
+                  cell: (a) => (a.finalised_at && filled(a.differences) ? <span className="fig">{num(a.differences)}</span> : DASH)
+                },
+                { head: 'Closed by', val: (a) => (a.finalised_at ? a.finalised_by || 'nobody' : ''), cell: (a) => (a.finalised_at ? a.finalised_by || 'nobody' : DASH) },
+                { head: 'Closed', val: (a) => stamp(a.finalised_at), cell: (a) => (a.finalised_at ? when(a.finalised_at) : <span className="mute">Counting is still going on</span>), nowrap: true },
+                { head: 'Status', val: (a) => statusWord(a.status), cell: (a) => <Badge tone={statusTone(a.status)}>{statusWord(a.status)}</Badge>, nowrap: true }
+              ]}
+              phone={(a) => (
+                <Row onClick={() => go('#/audit/' + a.id)} title={a.code}
+                  sub={a.finalised_at ? <>{a.differences === null || a.differences === undefined ? '' : plural(a.differences, 'difference', 'differences') + ' · '}closed by {a.finalised_by || 'nobody'}, {when(a.finalised_at)}</> : 'Counting is still going on'}
+                  right={<Badge tone={statusTone(a.status)}>{statusWord(a.status)}</Badge>} />
+              )} />
           </div>
 
           <div className="btnrow">
@@ -175,6 +289,16 @@ export function Flags() {
   const kinds = Object.keys(labels).sort(byKind);
   if (kind && !kinds.includes(kind)) kinds.push(kind);
   const list = st.data?.flags || [];
+  const kindOf = (f: any): string => labels[f.kind] || words(f.kind);
+  const cols: Col<any>[] = [
+    { head: 'Kind', val: kindOf, cell: (f) => <Badge tone={f.closed_at ? 'mute' : 'warn'}>{kindOf(f)}</Badge>, nowrap: true },
+    { head: 'Flag', val: (f) => f.title, cell: (f) => <b>{f.title}</b>, w: 220 },
+    { head: 'Record', val: (f) => f.ref, cell: (f) => (f.ref ? <span className="code">{f.ref}</span> : DASH), nowrap: true },
+    { head: 'Raised', val: (f) => stamp(f.created_at), cell: (f) => when(f.created_at), nowrap: true },
+    { head: 'Closed by', hide: tab !== 'all', val: (f) => (f.closed_at ? f.closed_by || 'someone' : ''), cell: (f) => (f.closed_at ? f.closed_by || 'someone' : DASH) },
+    { head: 'Closing note', hide: tab !== 'all', w: 180, cell: (f) => (f.closed_at && f.close_note ? <span style={{ overflowWrap: 'anywhere' }}>{f.close_note}</span> : DASH) },
+    { head: 'Status', hide: tab !== 'all', val: (f) => (f.closed_at ? 'Closed' : 'Open'), cell: (f) => <Badge tone={f.closed_at ? 'ok' : 'warn'}>{f.closed_at ? 'Closed' : 'Open'}</Badge>, nowrap: true }
+  ];
   return (
     <Page title="Flags" back>
       <Tabs value={tab} onChange={setTab} options={[['open', 'Open'], ['all', 'All']]} />
@@ -183,15 +307,18 @@ export function Flags() {
         {kinds.map((k) => <option key={k} value={k}>{labels[k] || words(k)}</option>)}
       </select>
       <Loading state={st} />
-      <Card><div className="list">
-        {list.map((f) => (
-          <Row key={f.id} onClick={() => go('#/flags/' + f.id)}
-            title={<><Badge tone={f.closed_at ? 'mute' : 'warn'}>{labels[f.kind] || words(f.kind)}</Badge> {f.title}</>}
-            sub={<>{when(f.created_at)}{f.ref ? ' · ' + f.ref : ''}{f.closed_at ? <><br />Closed by {f.closed_by || 'someone'}: {f.close_note}</> : null}</>}
-            right={tab === 'all' ? <Badge tone={f.closed_at ? 'ok' : 'warn'}>{f.closed_at ? 'Closed' : 'Open'}</Badge> : undefined} />
-        ))}
-        {st.data && !list.length ? <Empty>{tab === 'open' ? 'Nothing is flagged.' : 'No flags yet.'}</Empty> : null}
-      </div></Card>
+      {st.data ? (
+        <Listing>
+          <Grid rows={list} cols={cols} rowKey={(f) => f.id} noun="flags" onOpen={(f) => go('#/flags/' + f.id)}
+            empty={<Empty>{tab === 'open' ? 'Nothing is flagged.' : 'No flags yet.'}</Empty>}
+            phone={(f) => (
+              <Row onClick={() => go('#/flags/' + f.id)}
+                title={<><Badge tone={f.closed_at ? 'mute' : 'warn'}>{labels[f.kind] || words(f.kind)}</Badge> {f.title}</>}
+                sub={<>{when(f.created_at)}{f.ref ? ' · ' + f.ref : ''}{f.closed_at ? <><br />Closed by {f.closed_by || 'someone'}: {f.close_note}</> : null}</>}
+                right={tab === 'all' ? <Badge tone={f.closed_at ? 'ok' : 'warn'}>{f.closed_at ? 'Closed' : 'Open'}</Badge> : undefined} />
+            )} />
+        </Listing>
+      ) : null}
     </Page>
   );
 }
@@ -204,16 +331,12 @@ function Table(p: { rows: any[] }) {
   const rows = p.rows.filter(isObj);
   /* Lines of material read best as "item, quantity". */
   if (rows.length && rows.every((r) => 'qty' in r && ('name' in r || 'material_text' in r))) {
+    const named = (r: any): string => r.name || r.material_text || 'Not named';
     return (
-      <div className="scrollx"><table className="tbl">
-        <thead><tr><th>Item</th><th className="n">Quantity</th></tr></thead>
-        <tbody>{rows.map((r, i) => (
-          <tr key={i}>
-            <td>{r.name || r.material_text || 'Not named'}{!r.name && r.material_text ? <div className="mute small">Typed in, not picked from the item list</div> : null}</td>
-            <td className="n">{num(r.qty)} {r.unit || ''}</td>
-          </tr>
-        ))}</tbody>
-      </table></div>
+      <Grid rows={rows} rowKey={(r) => rows.indexOf(r)} cols={[
+        { head: 'Item', val: named, cell: (r) => <>{named(r)}{!r.name && r.material_text ? <small>Typed in, not picked from the item list</small> : null}</> },
+        { head: 'Quantity', num: true, val: (r) => Number(r.qty) || 0, cell: (r) => <>{num(r.qty)} {r.unit || ''}</> }
+      ]} />
     );
   }
   let cols: string[] = [];
@@ -222,12 +345,10 @@ function Table(p: { rows: any[] }) {
   const named = cols.filter((k) => k !== 'id' && !k.endsWith('_id'));
   if (named.length) cols = named;
   return (
-    <div className="scrollx"><table className="tbl">
-      <thead><tr>{cols.map((k) => <th key={k} className={rows.every((r) => !filled(r[k]) || typeof r[k] === 'number') ? 'n' : undefined}>{words(k)}</th>)}</tr></thead>
-      <tbody>{rows.map((r, i) => (
-        <tr key={i}>{cols.map((k) => <td key={k} className={typeof r[k] === 'number' ? 'n' : undefined}>{compact(r[k])}</td>)}</tr>
-      ))}</tbody>
-    </table></div>
+    <Grid rows={rows} rowKey={(r) => rows.indexOf(r)} cols={cols.map((k): Col<any> => ({
+      head: words(k), num: rows.every((r) => !filled(r[k]) || typeof r[k] === 'number'),
+      val: (r) => (typeof r[k] === 'number' ? r[k] : compact(r[k])), cell: (r) => compact(r[k])
+    }))} />
   );
 }
 
@@ -292,7 +413,7 @@ export function FlagView(p: { id: number }) {
       <Detail detail={f.detail} />
 
       <Card title="Full history">
-        {history.map((e) => <Entry key={e.id} e={e} />)}
+        {history.length ? <Entries list={history} /> : null}
         {!history.length ? <span className="mute">Nothing else is recorded about this.</span> : null}
         {f.ref ? <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => go('#/log?ref=' + encodeURIComponent(f.ref))}>Open {f.ref} in the log</button> : null}
       </Card>
@@ -336,7 +457,7 @@ export function LogView() {
       ) : <div className="mute small">Newest first.</div>}
       <Loading state={st} />
       {st.loading && st.data ? <div className="mute small">Loading…</div> : null}
-      {list.map((e) => <Entry key={e.id} e={e} />)}
+      {list.length ? <Entries list={list} noun={ref ? 'entries' : 'loaded entries'} /> : null}
       {st.data && !list.length ? <Empty>{ref ? 'Nothing is recorded under “' + ref + '”.' : 'The log is empty.'}</Empty> : null}
       {!ref && first.length >= 200 && !end ? <Btn block kind="ghost" busy={act.busy} onClick={more}>Older</Btn> : null}
       {!ref && end ? <div className="mute small" style={{ textAlign: 'center' }}>That is the start of the log.</div> : null}
@@ -346,6 +467,7 @@ export function LogView() {
 
 /* ------------------------------------------------------ gate register -- */
 export function GateRegister() {
+  const wide = useWide();
   const [tab, setTab] = useState<'all' | 'waiting' | 'store'>('all');
   const st = useLoad<{ entries: any[] }>('/control/gate');
   const all = st.data?.entries || [];
@@ -355,11 +477,55 @@ export function GateRegister() {
       <b>{num(l.qty)} {l.unit || ''}</b> {l.name || l.material_text}{!l.name && l.material_text ? <span className="mute"> (typed in)</span> : null}
     </div>
   );
+  /* On a computer: one entry to a line, what the guard wrote in the columns at the left, what the store received at the right. */
+  const got = (g: any): boolean => g.kind === 'store' && !!g.receipt;
+  const cols: Col<any>[] = [
+    { head: 'Gate entry', val: (g) => g.code, cell: (g) => <span className="code">{g.code}</span>, nowrap: true },
+    { head: 'Guard', val: (g) => g.guard, cell: (g) => g.guard },
+    { head: 'At the gate', val: (g) => stamp(g.at), cell: (g) => when(g.at), nowrap: true },
+    {
+      head: 'Dealer', val: (g) => g.vendor || g.dealer_text, w: 130,
+      cell: (g) => (g.vendor || g.dealer_text ? <>{g.vendor || g.dealer_text}{!g.vendor && g.dealer_text ? <span className="mute"> (typed in)</span> : null}</> : <span className="mute">Not written</span>)
+    },
+    { head: 'Invoice', val: (g) => g.invoice_no || (g.no_invoice ? 'No invoice' : ''), cell: (g) => g.invoice_no || <span className="mute">{g.no_invoice ? 'No invoice' : 'Not written'}</span> },
+    { head: 'Vehicle', val: (g) => g.vehicle_no, cell: (g) => g.vehicle_no || <span className="mute">Not written</span>, nowrap: true },
+    {
+      head: 'Guard wrote', w: 180, cell: (g) => (
+        <>
+          {g.kind !== 'store' && g.note ? <div className="small" style={{ overflowWrap: 'anywhere' }}>{g.note}</div> : null}
+          {(g.lines || []).map(material)}
+        </>
+      )
+    },
+    { head: 'Receipt', val: (g) => (got(g) ? g.receipt : ''), cell: (g) => (got(g) ? <span className="code">{g.receipt}</span> : DASH), nowrap: true },
+    {
+      head: 'Order', val: (g) => (got(g) ? g.order_code : ''),
+      cell: (g) => (got(g) && g.order_code ? <><span className="code">{g.order_code}</span>{g.order_vendor ? <small>{g.order_vendor}</small> : null}</> : DASH)
+    },
+    { head: 'Received by', val: (g) => (got(g) ? g.received_by : ''), cell: (g) => (got(g) ? g.received_by : DASH) },
+    { head: 'Received', val: (g) => (got(g) ? stamp(g.received_at) : null), cell: (g) => (got(g) ? when(g.received_at) : DASH), nowrap: true },
+    {
+      head: 'Store received', w: 180, cell: (g) => (g.kind !== 'store' ? <span className="mute">Not for the store. Nothing is received against this entry.</span>
+        : g.receipt ? <>{(g.received || []).map(material)}</> : <b>Not received by the store yet.</b>)
+    },
+    {
+      head: 'Status', val: (g) => (g.closed_at ? 'Closed' : 'Open'), nowrap: true, cell: (g) => (
+        <span style={WRAP}>
+          {g.kind !== 'store' ? <Badge>Not for the store</Badge> : null}
+          <Badge tone={g.closed_at ? 'ok' : 'warn'}>{g.closed_at ? 'Closed' : 'Open'}</Badge>
+        </span>
+      )
+    }
+  ];
   return (
     <Page title="Gate register" sub="What the guard wrote beside what the store received" back>
       <Tabs value={tab} onChange={setTab} options={[['all', 'All'], ['waiting', 'Not received'], ['store', 'For the store only']]} />
       <Loading state={st} />
-      {list.map((g) => (
+      {/* On a phone each entry stays the card it was: the grid's own phone list would set the cards edge to edge. */}
+      {wide && list.length ? (
+        <Grid rows={list} cols={cols} rowKey={(g) => g.id} noun="entries" tone={(g) => (g.kind === 'store' && !g.receipt ? 'warn' : undefined)} />
+      ) : null}
+      {wide ? null : list.map((g) => (
         <Card key={g.id}>
           <div className="line-h">
             <div className="line-n">{g.code}</div>
@@ -513,12 +679,15 @@ function SectionsCard() {
   return (
     <Card title="Plant sections">
       <Loading state={st} />
-      <div className="list">
-        {list.map((x) => (
-          <Row key={x.id} onClick={() => setEdit({ ...x })} title={x.name} right={x.active ? undefined : <Badge>Switched off</Badge>} />
-        ))}
-        {st.data && !list.length ? <Empty>No sections yet.</Empty> : null}
-      </div>
+      {st.data ? (
+        <Grid rows={list} rowKey={(x) => x.id} onOpen={(x) => setEdit({ ...x })} tone={(x) => (x.active ? undefined : 'dim')}
+          empty={<Empty>No sections yet.</Empty>}
+          cols={[
+            { head: 'Section', val: (x) => x.name, cell: (x) => <b>{x.name}</b> },
+            { head: 'Status', val: (x) => (x.active ? 'In use' : 'Switched off'), cell: (x) => (x.active ? <Badge tone="ok">In use</Badge> : <Badge>Switched off</Badge>), nowrap: true }
+          ]}
+          phone={(x) => <Row onClick={() => setEdit({ ...x })} title={x.name} right={x.active ? undefined : <Badge>Switched off</Badge>} />} />
+      ) : null}
       <form style={{ display: 'flex', gap: 8 }} onSubmit={(e) => { e.preventDefault(); if (name.trim()) add(); }}>
         <input className="inp" style={{ flex: 1, minWidth: 0 }} placeholder="New section" value={name} onChange={(e) => setName(e.target.value)} />
         <Btn type="submit" kind="dark" busy={act.busy && !edit} disabled={!name.trim()}>Add</Btn>

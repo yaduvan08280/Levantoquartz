@@ -104,7 +104,10 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       const u = prodUsers().find((p) => p.username.toLowerCase() === who.username.toLowerCase());
       return {
         me: { id: who.id, name: who.name, username: who.username, caps: CAPS.filter((c) => may(who, c)) },
-        unread: unread!.n, to_confirm: waiting!.n, telegram: { bot: T.botPublic().username, linked: !!(u && u.chatId) }
+        unread: unread!.n, to_confirm: waiting!.n,
+        /* Items waiting on this person's purchase list, not yet sent. */
+        cart: may(who, 'store') ? (await one<{ n: number }>(pool, 'SELECT count(*)::int AS n FROM st_cart_lines WHERE person_id = $1', [who.id]))!.n : 0,
+        telegram: { bot: T.botPublic().username, linked: !!(u && u.chatId) }
       };
     });
     get('/home', async ({ who }) => T_((c) => C.home(c, who)));

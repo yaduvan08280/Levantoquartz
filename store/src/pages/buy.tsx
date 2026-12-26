@@ -1,16 +1,18 @@
 /* Buying: the lists waiting to be ordered, orders with their quotations,
    approval and dispatch, and the vendors. */
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api, when, day, num, money, isoDay, type Uploaded } from '../api';
 import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemPicker, FilePick, Files, Tabs, KV,
   useLoad, useAct, useSession, useCan, go, back, toast, statusTone, statusWord
 } from '../ui';
+import { Grid, useWide, type Col } from '../grid';
 
 const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's');
 const okRate = (v: string | undefined) => v !== undefined && v !== '' && isFinite(Number(v));
 const place = (v: { vendor?: string; vendor_location?: string }) => (v.vendor || '') + (v.vendor_location ? ', ' + v.vendor_location : '');
 const HUB: Record<string, string> = { dealer: 'Direct from dealer', jaipur: 'From Jaipur' };
+const none = <span className="mute">-</span>;
 
 /* ------------------------------------------------------ lists to order -- */
 export function Buy() {
@@ -39,6 +41,35 @@ export function Buy() {
     toast(r.order.code + ' started');
     go('#/orders/' + r.order.id);
   });
+  const sellersOf = (l: any): string[] => (l.vendors || []).map((id: number) => names.get(id)).filter(Boolean);
+  const quoteWord = (l: any) => (l.needs_quotation ? 'Needs quotation' : 'No quotation needed');
+  /* One list's lines on a computer: the details at the left, the tick and the quantity at the right. */
+  const cols = (rows: any[]): Col<any>[] => {
+    const bought = rows.some((l) => l.last);
+    return [
+      { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+      { head: 'Item', val: (l) => l.name, cell: (l) => <b>{l.name}</b>, w: 170 },
+      { head: 'To order', num: true, val: (l) => Number(l.open_qty) || 0, cell: (l) => <><span className="fig">{num(l.open_qty)}</span> <span className="mute">{l.unit}</span></> },
+      { head: 'Asked', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => num(l.qty) },
+      { head: 'Last rate', num: true, hide: !bought, val: (l) => (l.last ? Number(l.last.rate) : null), cell: (l) => (l.last ? money(l.last.rate) : none) },
+      { head: 'Last bought from', hide: !bought, val: (l) => (l.last ? l.last.vendor : ''), cell: (l) => (l.last ? l.last.vendor : none) },
+      { head: 'Last bought', hide: !bought, val: (l) => (l.last ? new Date(l.last.at).getTime() : null), cell: (l) => (l.last ? day(l.last.at) : none), nowrap: true },
+      { head: 'Sold by', hide: !rows.some((l) => sellersOf(l).length), val: (l) => sellersOf(l).join(', '), cell: (l) => sellersOf(l).join(', ') || none },
+      { head: 'Quotation', val: quoteWord, cell: (l) => <Badge tone={l.needs_quotation ? 'warn' : 'ok'}>{quoteWord(l)}</Badge>, nowrap: true },
+      { head: 'Tick', num: true, cell: (l) => (
+        <label className="check" style={{ justifyContent: 'flex-end' }}>
+          <input type="checkbox" aria-label={'Order ' + l.name} checked={picked[l.id] !== undefined} onChange={() => toggle(l)} />
+        </label>
+      ) },
+      { head: 'Quantity on this order', num: true, cell: (l) => (picked[l.id] !== undefined ? (
+        <>
+          <Qty value={picked[l.id]} onChange={(v) => setPicked((p) => ({ ...p, [l.id]: v }))} unit={l.unit} decimals={l.decimals} max={l.open_qty} />
+          {Number(picked[l.id]) > l.open_qty ? <div className="small neg">Not more than {num(l.open_qty)} {l.unit}.</div> : null}
+        </>
+      ) : none) },
+      { head: '', num: true, cell: (l) => <button className="link" onClick={() => setDrop(l)}>Will not buy</button> }
+    ];
+  };
 
   return (
     <Page title="Lists to order" back="#/" action={<Btn small kind="ghost" onClick={() => go('#/orders')}>Orders</Btn>}>
@@ -46,11 +77,12 @@ export function Buy() {
       <Loading state={st} />
       {groups.map((g) => (
         <Card key={g.code} title={'List ' + g.code}>
-          {g.lines.map((l) => {
+          <Grid rows={g.lines} rowKey={(l) => l.id} cols={cols(g.lines)} tone={(l) => (picked[l.id] !== undefined ? 'green' : undefined)}
+            phone={(l) => {
             const on = picked[l.id] !== undefined;
-            const sellers = (l.vendors || []).map((id: number) => names.get(id)).filter(Boolean);
+            const sellers = sellersOf(l);
             return (
-              <div className="line" key={l.id}>
+              <div className="line">
                 <label className="check" style={{ alignItems: 'flex-start' }}>
                   <input type="checkbox" style={{ width: 30, height: 30, flex: 'none', marginTop: 2 }} checked={on} onChange={() => toggle(l)} />
                   <span style={{ flex: 1, minWidth: 0 }}>
@@ -73,7 +105,7 @@ export function Buy() {
                 ) : null}
               </div>
             );
-          })}
+          }} />
         </Card>
       ))}
       {st.data && !lines.length ? <Card><Empty>Nothing is waiting to be ordered.</Empty></Card> : null}
@@ -114,18 +146,32 @@ export function Orders() {
   const [tab, setTab] = useState<string>(options[0][0]);
   const st = useLoad<{ orders: any[] }>('/orders?status=' + GROUPS[tab], [s.unread]);
   const list = st.data?.orders || [];
+  const wide = useWide();
+  const nothing = tab === 'approve' ? 'Nothing is waiting for your approval.' : tab === 'hand' ? 'No orders in hand.' : 'Nothing here.';
+  const cols: Col<any>[] = [
+    { head: 'Order', val: (o) => o.code, cell: (o) => <span className="code">{o.code}</span>, nowrap: true },
+    { head: 'Vendor', val: (o) => o.vendor, cell: (o) => (o.vendor ? <b>{o.vendor}</b> : <span className="mute">No vendor yet</span>), w: 170 },
+    { head: 'Made by', val: (o) => o.created_by, cell: (o) => o.created_by || none },
+    { head: 'Made on', val: (o) => new Date(o.created_at).getTime(), cell: (o) => when(o.created_at), nowrap: true },
+    { head: 'Items', num: true, val: (o) => Number(o.lines) || 0, cell: (o) => num(o.lines) },
+    { head: 'Total', num: true, hide: !priced, val: (o) => Number(o.total) || 0, cell: (o) => (o.total > 0 ? <span className="fig">{money(o.total)}</span> : none) },
+    { head: 'Status', val: (o) => statusWord(o.status), cell: (o) => <Badge tone={statusTone(o.status)}>{statusWord(o.status)}</Badge>, nowrap: true }
+  ];
+  /* The ticks under a heading belong to one tab: each tab starts with every line showing. */
+  const grid = (
+    <Grid key={tab} rows={list} cols={cols} rowKey={(o) => o.id} noun="orders" onOpen={(o) => go('#/orders/' + o.id)}
+      empty={wide ? nothing : st.data ? <Empty>{nothing}</Empty> : null}
+      phone={(o) => (
+        <Row onClick={() => go('#/orders/' + o.id)} title={o.code}
+          sub={<>{o.vendor || 'No vendor yet'}<br />{o.created_by} · {plural(o.lines, 'item')}{priced && o.total > 0 ? ' · ' + money(o.total) : ''}</>}
+          right={<><Badge tone={statusTone(o.status)}>{statusWord(o.status)}</Badge><span className="mute small">{when(o.created_at)}</span></>} />
+      )} />
+  );
   return (
     <Page title={approving ? 'Quotations to approve' : 'Orders'} back="#/">
       <Tabs value={tab} onChange={setTab} options={options} />
       <Loading state={st} />
-      <Card><div className="list">
-        {list.map((o) => (
-          <Row key={o.id} onClick={() => go('#/orders/' + o.id)} title={o.code}
-            sub={<>{o.vendor || 'No vendor yet'}<br />{o.created_by} · {plural(o.lines, 'item')}{priced && o.total > 0 ? ' · ' + money(o.total) : ''}</>}
-            right={<><Badge tone={statusTone(o.status)}>{statusWord(o.status)}</Badge><span className="mute small">{when(o.created_at)}</span></>} />
-        ))}
-        {st.data && !list.length ? <Empty>{tab === 'approve' ? 'Nothing is waiting for your approval.' : tab === 'hand' ? 'No orders in hand.' : 'Nothing here.'}</Empty> : null}
-      </div></Card>
+      {wide ? (st.data ? grid : null) : <Card>{grid}</Card>}
     </Page>
   );
 }
@@ -156,7 +202,39 @@ export function OrderView(p: { id: number }) {
   const canCancel = buyer && !['received', 'cancelled'].includes(o.status) && !o.lines.some((l: any) => l.received > 0);
   const lowest = open.length > 1 ? Math.min(...open.map((q) => q.total)) : -1;
   const approving = open.find((q) => q.id === approveId);
-
+  const closable = (l: any) => buyer && o.status === 'dispatched' && l.status === 'open' && l.revised_qty - l.received > 0;
+  const lineState = (l: any) => (l.status === 'received' ? 'Received' : l.status === 'cancelled' ? (l.received > 0 ? 'Balance closed' : 'Not coming') : '');
+  const lastRates = o.lines.some((l: any) => l.last_rate != null);
+  const itemCols: Col<any>[] = [
+    { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+    { head: 'Item', val: (l) => l.name, cell: (l) => <b>{l.name}</b>, w: 170 },
+    { head: 'List', val: (l) => l.list_code, cell: (l) => l.list_code || none, nowrap: true },
+    { head: 'Quantity', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => <><span className="fig">{num(l.qty)}</span> <span className="mute">{l.unit}</span></> },
+    { head: 'Rate', num: true, hide: !o.lines.some((l: any) => l.rate != null), val: (l) => (l.rate != null ? Number(l.rate) : null),
+      cell: (l) => (l.rate != null ? <><b>{money(l.rate)}</b>{l.last_rate != null && l.rate > l.last_rate ? <div className="small neg">above last rate</div> : null}</> : none) },
+    { head: 'Amount', num: true, hide: !o.lines.some((l: any) => l.rate != null), val: (l) => (l.rate != null ? l.rate * (l.revised_qty != null ? l.revised_qty : l.qty) : null),
+      cell: (l) => (l.rate != null ? money(l.rate * (l.revised_qty != null ? l.revised_qty : l.qty)) : none) },
+    { head: 'Last rate', num: true, hide: !lastRates, val: (l) => (l.last_rate != null ? Number(l.last_rate) : null), cell: (l) => (l.last_rate != null ? money(l.last_rate) : none) },
+    { head: 'Being sent', num: true, hide: !o.lines.some((l: any) => l.revised_qty != null), val: (l) => (l.revised_qty != null ? Number(l.revised_qty) : null),
+      cell: (l) => (l.revised_qty != null ? <><b>{num(l.revised_qty)}</b> <span className="mute">{l.unit}</span></> : none) },
+    { head: 'Received', num: true, hide: !o.lines.some((l: any) => l.revised_qty != null), val: (l) => (l.revised_qty != null ? Number(l.received) || 0 : null),
+      cell: (l) => (l.revised_qty != null ? <b>{num(l.received)}</b> : none) },
+    { head: 'Status', hide: !o.lines.some((l: any) => lineState(l)), val: lineState,
+      cell: (l) => (l.status === 'received' ? <Badge tone="ok">Received</Badge> : l.status === 'cancelled' ? <><Badge tone="warn">{lineState(l)}</Badge><small>{l.cancel_reason}</small></> : none) },
+    { head: '', num: true, hide: !o.lines.some(closable), cell: (l) => (closable(l) ? <Btn small kind="ghost" onClick={() => setClosing(l)}>Close the balance</Btn> : null) }
+  ];
+  /* A quotation's rates, item by item. */
+  const rateCols = (q: any): Col<any>[] => {
+    const rate = (l: any) => (q.rates ? q.rates[l.id] : undefined);
+    return [
+      { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+      { head: 'Item', val: (l) => l.name, cell: (l) => <b>{l.name}</b>, w: 170 },
+      { head: 'Quantity', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => <>{num(l.qty)} <span className="mute">{l.unit}</span></> },
+      { head: 'Last rate', num: true, hide: !lastRates, val: (l) => (l.last_rate != null ? Number(l.last_rate) : null), cell: (l) => (l.last_rate != null ? money(l.last_rate) : none) },
+      { head: 'Rate', num: true, val: (l) => (rate(l) != null ? Number(rate(l)) : null),
+        cell: (l) => { const r = rate(l); return r == null ? <span className="neg">no rate</span> : <><span className="fig">{money(r)}</span>{l.last_rate != null && r > l.last_rate ? <div className="small neg">above last rate</div> : null}</>; } }
+    ];
+  };
   const submit = () => act.run(() => api.post(`/orders/${o.id}/submit`, {}), 'Sent for approval').then(done);
   const remove = (q: any) => act.run(() => api.post(`/orders/${o.id}/quotation`, { id: q.id, withdraw: true }), 'Quotation removed').then(() => { setRemoving(0); done(); });
   /* Someone else may have decided in the meantime: the message is shown, and the page shows how it stands. */
@@ -185,8 +263,8 @@ export function OrderView(p: { id: number }) {
       </Card>
 
       <Card title="Items">
-        {o.lines.map((l: any) => (
-          <div className="line" key={l.id}>
+        <Grid rows={o.lines} rowKey={(l) => l.id} cols={itemCols} tone={(l) => (l.status === 'cancelled' ? 'warn' : undefined)} phone={(l) => (
+          <div className="line">
             <div className="line-h">
               <div>
                 <div className="line-n">{l.name}</div>
@@ -206,7 +284,7 @@ export function OrderView(p: { id: number }) {
             {buyer && o.status === 'dispatched' && l.status === 'open' && l.revised_qty - l.received > 0
               ? <Btn small kind="ghost" onClick={() => setClosing(l)}>Close the balance</Btn> : null}
           </div>
-        ))}
+        )} />
       </Card>
 
       {buyer && o.status === 'draft' && !o.needs_approval ? <PlaceForm order={o} lines={live} onDone={done} /> : null}
@@ -229,16 +307,18 @@ export function OrderView(p: { id: number }) {
                   {q.status === 'selected' ? <Badge tone="ok">Approved</Badge> : q.status === 'passed' ? <Badge>Not chosen</Badge> : q.total === lowest ? <Badge tone="info">Lowest total</Badge> : null}
                 </div>
               </div>
-              {o.lines.map((l: any) => {
+              <Grid rows={o.lines.filter((l: any) => (q.rates && q.rates[l.id] != null) || l.status !== 'cancelled')} rowKey={(l) => l.id} cols={rateCols(q)}
+                tone={(l) => (q.rates && q.rates[l.id] != null ? undefined : 'red')}
+                phone={(l) => {
                 const r = q.rates ? q.rates[l.id] : undefined;
-                if (r == null) return l.status === 'cancelled' ? null : <div className="small neg" key={l.id}>{l.name}: no rate</div>;
+                if (r == null) return <div className="small neg">{l.name}: no rate</div>;
                 return (
-                  <div className="small" key={l.id}>
+                  <div className="small">
                     {l.name} <span className="mute">× {num(l.qty)} {l.unit}</span> at <b>{money(r)}</b>
                     {l.last_rate != null && r > l.last_rate ? <span className="neg"> · above last rate {money(l.last_rate)}</span> : null}
                   </div>
                 );
-              })}
+              }} />
               {q.note ? <div className="small">Note: {q.note}</div> : null}
               <Files files={q.files || []} />
               {editable && q.status === 'open' ? (
@@ -314,14 +394,12 @@ function VendorSelect(p: { value: number; onChange: (id: number) => void }) {
   );
 }
 
-/** A rate for every item of the order. */
-function Rates(p: { lines: any[]; value: Record<number, string>; onChange: (v: Record<number, string>) => void }) {
-  return (
-    <>
-      {p.lines.map((l) => {
+/** A rate for every item of the order. On a page (`grid`) the items are lines with the box at the right; in a pop-up they stay cards. */
+function Rates(p: { lines: any[]; value: Record<number, string>; onChange: (v: Record<number, string>) => void; grid?: boolean }) {
+  const card = (l: any) => {
         const v = p.value[l.id] || '';
         return (
-          <div className="line" key={l.id}>
+          <div className="line">
             <div className="line-h">
               <div className="line-n">{l.name}</div>
               <div className="fig" style={{ flex: 'none' }}>{num(l.qty)} <small className="mute">{l.unit}</small></div>
@@ -333,8 +411,24 @@ function Rates(p: { lines: any[]; value: Record<number, string>; onChange: (v: R
             {okRate(v) ? <div className="mute small">Amount {money(Number(v) * l.qty)}</div> : null}
           </div>
         );
-      })}
-    </>
+  };
+  if (!p.grid) return <>{p.lines.map((l) => <Fragment key={l.id}>{card(l)}</Fragment>)}</>;
+  const typed = (l: any) => p.value[l.id] || '';
+  return (
+    <Grid rows={p.lines} rowKey={(l) => l.id} phone={card}
+      cols={[
+        { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+        { head: 'Item', val: (l) => l.name, cell: (l) => <b>{l.name}</b>, w: 170 },
+        { head: 'Quantity', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => <><span className="fig">{num(l.qty)}</span> <span className="mute">{l.unit}</span></> },
+        { head: 'Last rate', num: true, hide: !p.lines.some((l) => l.last_rate != null), val: (l) => (l.last_rate != null ? Number(l.last_rate) : null), cell: (l) => (l.last_rate != null ? money(l.last_rate) : none) },
+        { head: 'Amount', num: true, cell: (l) => (okRate(typed(l)) ? money(Number(typed(l)) * l.qty) : none) },
+        { head: 'Rate per unit', num: true, cell: (l) => (
+          <>
+            <Qty value={typed(l)} onChange={(x) => p.onChange({ ...p.value, [l.id]: x })} decimals unit="₹" placeholder="0.00" />
+            {l.last_rate != null && okRate(typed(l)) && Number(typed(l)) > l.last_rate ? <div className="small neg">above last rate</div> : null}
+          </>
+        ) }
+      ]} />
   );
 }
 const sum = (lines: any[], rates: Record<number, string>) => lines.reduce((t, l) => t + (okRate(rates[l.id]) ? Number(rates[l.id]) * l.qty : 0), 0);
@@ -349,7 +443,7 @@ function PlaceForm(p: { order: any; lines: any[]; onDone: () => void }) {
   return (
     <Card title="Vendor and rates">
       <VendorSelect value={vendor} onChange={setVendor} />
-      <Rates lines={p.lines} value={rates} onChange={setRates} />
+      <Rates grid lines={p.lines} value={rates} onChange={setRates} />
       <Btn big block kind="primary" busy={act.busy} disabled={!ready} onClick={save}>Place the order{ready ? ' · ' + money(sum(p.lines, rates)) : ''}</Btn>
     </Card>
   );
@@ -409,10 +503,23 @@ function DispatchForm(p: { order: any; lines: any[]; onDone: () => void }) {
         </div>
       </div>
       <Field label="Vehicle number"><input className="inp" value={vehicle} maxLength={20} autoCapitalize="characters" onChange={(e) => setVehicle(e.target.value.toUpperCase())} placeholder="RJ14 GA 1234" /></Field>
-      {p.lines.map((l) => {
+      <Grid rows={p.lines} rowKey={(l) => l.id} tone={(l) => (Number(sent[l.id]) > l.qty ? 'warn' : undefined)}
+        cols={[
+          { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+          { head: 'Item', val: (l) => l.name, cell: (l) => <b>{l.name}</b>, w: 170 },
+          { head: 'Ordered', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => <><span className="fig">{num(l.qty)}</span> <span className="mute">{l.unit}</span></> },
+          { head: 'Back onto the purchase list', num: true, cell: (l) => (okRate(sent[l.id]) && Number(sent[l.id]) < l.qty ? <>{num(l.qty - Number(sent[l.id]))} <span className="mute">{l.unit}</span></> : none) },
+          { head: 'Quantity being sent', num: true, cell: (l) => (
+            <>
+              <Qty value={sent[l.id] || ''} onChange={(v) => setSent((x) => ({ ...x, [l.id]: v }))} unit={l.unit} decimals={l.decimals} />
+              {Number(sent[l.id]) > l.qty ? <div className="small">That is more than the {num(l.qty)} {l.unit} ordered.</div> : null}
+            </>
+          ) }
+        ]}
+        phone={(l) => {
         const n = Number(sent[l.id]);
         return (
-          <div className="line" key={l.id}>
+          <div className="line">
             <div className="line-h">
               <div className="line-n">{l.name}</div>
               <div className="mute small" style={{ flex: 'none' }}>Ordered {num(l.qty)} {l.unit}</div>
@@ -422,7 +529,7 @@ function DispatchForm(p: { order: any; lines: any[]; onDone: () => void }) {
             {n > l.qty ? <div className="alert warn small">That is more than the {num(l.qty)} {l.unit} ordered.</div> : null}
           </div>
         );
-      })}
+      }} />
       <Btn big block kind="primary" busy={act.busy} disabled={!ready} onClick={save}>Save the dispatch</Btn>
     </Card>
   );
@@ -433,17 +540,30 @@ export function Vendors() {
   const can = useCan();
   const st = useLoad<{ vendors: any[] }>('/vendors?all=1');
   const list = [...(st.data?.vendors || [])].sort((a, b) => Number(b.active !== false) - Number(a.active !== false));
+  const wide = useWide();
+  const state = (v: any) => (v.active === false ? 'Not in use' : 'In use');
+  const cols: Col<any>[] = [
+    { head: 'Vendor', val: (v) => v.name, cell: (v) => <b>{v.name}</b>, w: 180 },
+    { head: 'Location', val: (v) => v.location, cell: (v) => v.location || none },
+    { head: 'Category', val: (v) => v.category, cell: (v) => v.category || none },
+    { head: 'GST number', val: (v) => (v.gst ? v.gst_no : 'No GST'), cell: (v) => (v.gst ? <span className="code">{v.gst_no}</span> : <span className="mute">No GST</span>), nowrap: true },
+    { head: 'Items supplied', num: true, val: (v) => Number(v.items) || 0, cell: (v) => num(v.items || 0) },
+    { head: 'Status', val: state, cell: (v) => <Badge tone={v.active === false ? 'bad' : 'ok'}>{state(v)}</Badge>, nowrap: true }
+  ];
+  const grid = (
+    <Grid rows={list} cols={cols} rowKey={(v) => v.id} noun="vendors" onOpen={(v) => go('#/vendors/' + v.id)}
+      tone={(v) => (v.active === false ? 'dim' : undefined)}
+      empty={wide ? 'No vendors yet.' : st.data ? <Empty>No vendors yet.</Empty> : null}
+      phone={(v) => (
+        <Row onClick={() => go('#/vendors/' + v.id)} title={v.name}
+          sub={<>{[v.location, v.category].filter(Boolean).join(' · ')}<br />{v.gst ? 'GST ' + v.gst_no : 'No GST'}</>}
+          right={<>{v.active === false ? <Badge tone="bad">Not in use</Badge> : null}<span className="mute small">{plural(v.items || 0, 'item')}</span></>} />
+      )} />
+  );
   return (
     <Page title="Vendors" back="#/" action={can('purchase') ? <Btn small kind="primary" onClick={() => go('#/vendors/new')}>Add a vendor</Btn> : undefined}>
       <Loading state={st} />
-      <Card><div className="list">
-        {list.map((v) => (
-          <Row key={v.id} onClick={() => go('#/vendors/' + v.id)} title={v.name}
-            sub={<>{[v.location, v.category].filter(Boolean).join(' · ')}<br />{v.gst ? 'GST ' + v.gst_no : 'No GST'}</>}
-            right={<>{v.active === false ? <Badge tone="bad">Not in use</Badge> : null}<span className="mute small">{plural(v.items || 0, 'item')}</span></>} />
-        ))}
-        {st.data && !list.length ? <Empty>No vendors yet.</Empty> : null}
-      </div></Card>
+      {wide ? (st.data ? grid : null) : <Card>{grid}</Card>}
     </Page>
   );
 }
@@ -460,6 +580,7 @@ export function VendorEdit(p: { id: number }) {
   const [newCats, setNewCats] = useState<{ id: number; name: string }[]>([]);
   const [catName, setCatName] = useState<string | null>(null);
   const [retire, setRetire] = useState(false);
+  const wide = useWide();
   const v = st.data?.vendor;
   const set = (patch: Partial<VendorForm>) => setF((x) => ({ ...x, ...patch }));
 
@@ -486,6 +607,11 @@ export function VendorEdit(p: { id: number }) {
 
   if (p.id && !v) return <Page title="Vendor" back><Loading state={st} /></Page>;
   const editing = can('purchase') && (!v || v.active);
+  const supplied: Col<any>[] = [
+    { head: 'Item no.', val: (i) => i.item_no, cell: (i) => <span className="code">{i.item_no}</span>, nowrap: true },
+    { head: 'Item', val: (i) => i.name, cell: (i) => <b>{i.name}</b>, w: 200 },
+    { head: 'Unit', val: (i) => i.unit, cell: (i) => i.unit || none }
+  ];
   return (
     <Page title={v ? v.name : 'New vendor'} sub={v && v.location ? v.location : undefined} back>
       {v && !v.active ? <div className="alert bad"><b>Not in use:</b> {v.cancel_reason}</div> : null}
@@ -524,13 +650,12 @@ export function VendorEdit(p: { id: number }) {
           </Card>
 
           <Card title="Items supplied">
-            <div className="list">
-              {items.map((i) => (
-                <Row key={i.id} title={i.name} sub={<>{i.item_no} · {i.unit}</>}
+            <Grid rows={items} rowKey={(i) => i.id} empty={wide ? 'No items chosen yet.' : <Empty>No items chosen yet.</Empty>}
+              cols={supplied.concat({ head: '', num: true, cell: (i) => <button className="link" onClick={() => setItems((x) => x.filter((y) => y.id !== i.id))}>Remove</button> })}
+              phone={(i) => (
+                <Row title={i.name} sub={<>{i.item_no} · {i.unit}</>}
                   right={<button className="link" onClick={() => setItems((x) => x.filter((y) => y.id !== i.id))}>Remove</button>} />
-              ))}
-              {!items.length ? <Empty>No items chosen yet.</Empty> : null}
-            </div>
+              )} />
             <Btn big kind="dark" onClick={() => setPicking(true)}>Add items</Btn>
             <div className="mute small">An item can be with many vendors.</div>
           </Card>
@@ -546,10 +671,8 @@ export function VendorEdit(p: { id: number }) {
             <KV k="Category">{v.category || 'None'}</KV>
           </Card>
           <Card title="Items supplied">
-            <div className="list">
-              {(v.items || []).map((i: any) => <Row key={i.id} title={i.name} sub={<>{i.item_no} · {i.unit}</>} />)}
-              {!(v.items || []).length ? <Empty>No items.</Empty> : null}
-            </div>
+            <Grid rows={v.items || []} rowKey={(i) => i.id} cols={supplied} empty={wide ? 'No items.' : <Empty>No items.</Empty>}
+              phone={(i) => <Row title={i.name} sub={<>{i.item_no} · {i.unit}</>} />} />
           </Card>
           {can('purchase') && !v.active
             ? <Btn big block kind="primary" busy={act.busy} onClick={() => act.run(() => api.post('/vendors', { id: v.id, active: true }), 'Back in use').then((ok) => { if (ok) st.reload(); })}>Put back in use</Btn> : null}
@@ -558,6 +681,17 @@ export function VendorEdit(p: { id: number }) {
 
       {v && (v.prices || []).length ? (
         <Card title="Recent purchases">
+          {wide ? (
+            <Grid<any> rows={v.prices.map((x: any, i: number) => ({ ...x, n: i }))} rowKey={(x) => x.n}
+              cols={[
+                { head: 'Date', val: (x) => new Date(x.at).getTime(), cell: (x) => day(x.at), nowrap: true },
+                { head: 'Item no.', val: (x) => x.item_no, cell: (x) => <span className="code">{x.item_no}</span>, nowrap: true },
+                { head: 'Item', val: (x) => x.name, cell: (x) => <b>{x.name}</b>, w: 200 },
+                { head: 'Qty', num: true, val: (x) => Number(x.qty) || 0, cell: (x) => num(x.qty) },
+                { head: 'Rate', num: true, val: (x) => Number(x.rate) || 0, cell: (x) => <span className="fig">{money(x.rate)}</span> },
+                { head: 'Order', val: (x) => x.code, cell: (x) => <span className="code">{x.code}</span>, nowrap: true }
+              ]} />
+          ) : (
           <div className="scrollx">
             <table className="tbl">
               <thead><tr><th>Date</th><th>Item</th><th className="n">Qty</th><th className="n">Rate</th><th>Order</th></tr></thead>
@@ -574,6 +708,7 @@ export function VendorEdit(p: { id: number }) {
               </tbody>
             </table>
           </div>
+          )}
         </Card>
       ) : null}
 

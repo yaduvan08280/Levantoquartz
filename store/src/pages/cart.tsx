@@ -1,12 +1,13 @@
 /* The store person's purchase list: what to buy, sent to purchase with one
    button, and what became of every list that was sent. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, when, num } from '../api';
 import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemPicker, KV,
   useLoad, useAct, useSession, useCan, go, toast, statusTone, statusWord
 } from '../ui';
 import { Scanner } from '../scan';
+import { Grid, useWide, type Col } from '../grid';
 
 const say = (e: any) => { if (e && e.message !== 'leaving') toast(String(e.message || e), true); };
 const plural = (n: number, word: string) => n + ' ' + word + (n === 1 ? '' : 's');
@@ -93,26 +94,43 @@ export function Cart() {
     <Page title="Purchase list" sub="What the store needs bought" back="#/">
       <Loading state={st} />
       <Card title="Items to buy">
-        {lines.map((l) => (
-          <div className="line" key={l.item_id}>
-            <div className="line-h">
-              <div>
-                <div className="line-n">{l.name}</div>
-                <div className="mute small">{l.item_no}{l.slang ? ' · ' + l.slang : ''}</div>
-                <div className="mute small">
-                  In stock {num(l.on_hand)} {l.unit} · on order {num(l.on_order)}
-                  {l.min_qty > 0 && l.available < l.min_qty ? <> <Badge tone="bad">Low</Badge></> : null}
+        {lines.length ? (
+          <Grid rows={lines} rowKey={(l) => l.item_id}
+            cols={[
+              { head: 'Item', val: (l) => l.name, cell: (l) => <><b>{l.name}</b>{l.min_qty > 0 && l.available < l.min_qty ? <> <Badge tone="bad">Low</Badge></> : null}</>, w: 180 },
+              { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+              { head: 'Called', val: (l) => l.slang, cell: (l) => l.slang || <span className="mute">-</span> },
+              { head: 'In stock', num: true, val: (l) => Number(l.on_hand) || 0, cell: (l) => <>{num(l.on_hand)} <span className="mute">{l.unit}</span></> },
+              { head: 'On order', num: true, val: (l) => Number(l.on_order) || 0, cell: (l) => (l.on_order > 0 ? num(l.on_order) : <span className="mute">-</span>) },
+              { head: 'Keep between', num: true, cell: (l) => (l.max_qty > 0 ? num(l.min_qty) + ' and ' + num(l.max_qty) : l.min_qty > 0 ? 'at least ' + num(l.min_qty) : <span className="mute">-</span>), nowrap: true },
+              { head: 'Quantity to buy', num: true, cell: (l) => (
+                <div onBlur={() => { save(l.item_id, latest.current[l.item_id] || '').catch(say); }}>
+                  <Qty value={qtys[l.item_id] || ''} onChange={(v) => setQty(l.item_id, v)} unit={l.unit} decimals={l.decimals} />
                 </div>
+              ) },
+              { head: '', num: true, cell: (l) => <button className="link" onClick={() => remove(l.item_id)}>Remove</button> }
+            ]}
+            phone={(l) => (
+          <div className="line">
+              <div className="line-h">
+                <div>
+                  <div className="line-n">{l.name}</div>
+                  <div className="mute small">{l.item_no}{l.slang ? ' · ' + l.slang : ''}</div>
+                  <div className="mute small">
+                    In stock {num(l.on_hand)} {l.unit} · on order {num(l.on_order)}
+                    {l.min_qty > 0 && l.available < l.min_qty ? <> <Badge tone="bad">Low</Badge></> : null}
+                  </div>
+                </div>
+                <button className="link" onClick={() => remove(l.item_id)}>Remove</button>
               </div>
-              <button className="link" onClick={() => remove(l.item_id)}>Remove</button>
+              <div onBlur={() => { save(l.item_id, latest.current[l.item_id] || '').catch(say); }}>
+                <Field label="Quantity to buy" hint={l.max_qty > 0 ? 'Keep between ' + num(l.min_qty) + ' and ' + num(l.max_qty) + ' ' + l.unit : l.min_qty > 0 ? 'Keep at least ' + num(l.min_qty) + ' ' + l.unit : undefined}>
+                  <Qty value={qtys[l.item_id] || ''} onChange={(v) => setQty(l.item_id, v)} unit={l.unit} decimals={l.decimals} />
+                </Field>
+              </div>
             </div>
-            <div onBlur={() => { save(l.item_id, latest.current[l.item_id] || '').catch(say); }}>
-              <Field label="Quantity to buy" hint={l.max_qty > 0 ? 'Keep between ' + num(l.min_qty) + ' and ' + num(l.max_qty) + ' ' + l.unit : l.min_qty > 0 ? 'Keep at least ' + num(l.min_qty) + ' ' + l.unit : undefined}>
-                <Qty value={qtys[l.item_id] || ''} onChange={(v) => setQty(l.item_id, v)} unit={l.unit} decimals={l.decimals} />
-              </Field>
-            </div>
-          </div>
-        ))}
+              )} />
+        ) : null}
         {st.data && !lines.length ? <Empty>Nothing on the list yet. Add what needs buying.</Empty> : null}
         <div className="btnrow">
           <Btn big kind="dark" onClick={() => setSheet('pick')}>Add an item</Btn>
@@ -172,22 +190,40 @@ function Recommended(p: { onClose: () => void; onAdded: () => void }) {
 }
 
 /* ------------------------------------------------------- lists I sent -- */
+const DASH = <span className="mute">-</span>;
+/* A screen's main list stands on its own on a computer, as the item list does; on a phone it stays in its card. */
+function Listing(p: { children: ReactNode }) {
+  const wide = useWide();
+  return wide ? <>{p.children}</> : <Card>{p.children}</Card>;
+}
+
 export function Lists() {
   const s = useSession(), can = useCan();
   const st = useLoad<{ lists: any[] }>('/lists', [s.unread]);
   const lists = st.data?.lists || [];
   const all = can('purchase', 'store_manager');
+  const cols: Col<any>[] = [
+    { head: 'List', val: (l) => l.code, cell: (l) => <span className="code">{l.code}</span>, nowrap: true },
+    { head: 'Sent by', val: (l) => l.sent_by, cell: (l) => <b>{l.sent_by}</b> },
+    { head: 'Sent', val: (l) => new Date(l.sent_at).getTime(), cell: (l) => when(l.sent_at), nowrap: true },
+    { head: 'Items', num: true, val: (l) => Number(l.lines) || 0, cell: (l) => <span className="fig">{num(l.lines)}</span> },
+    { head: 'To order', num: true, val: (l) => Number(l.pending) || 0, cell: (l) => num(l.pending) },
+    { head: 'Received', num: true, val: (l) => Number(l.received) || 0, cell: (l) => num(l.received) }
+  ];
   return (
     <Page title={all ? 'Purchase lists' : 'Lists I sent'} back>
       <Loading state={st} />
-      <Card><div className="list">
-        {lists.map((l) => (
-          <Row key={l.id} onClick={() => go('#/lists/' + l.id)} title={l.code}
-            sub={<>Sent by {l.sent_by}<br />{plural(l.lines, 'item')} · {l.pending} to order · {l.received} received</>}
-            right={<span className="mute small">{when(l.sent_at)}</span>} />
-        ))}
-        {st.data && !lists.length ? <Empty>{all ? 'No purchase list has been sent yet.' : 'You have not sent a purchase list yet.'}</Empty> : null}
-      </div></Card>
+      {st.data ? (
+        <Listing>
+          <Grid rows={lists} cols={cols} rowKey={(l) => l.id} noun="lists" onOpen={(l) => go('#/lists/' + l.id)}
+            empty={<Empty>{all ? 'No purchase list has been sent yet.' : 'You have not sent a purchase list yet.'}</Empty>}
+            phone={(l) => (
+              <Row onClick={() => go('#/lists/' + l.id)} title={l.code}
+                sub={<>Sent by {l.sent_by}<br />{plural(l.lines, 'item')} · {l.pending} to order · {l.received} received</>}
+                right={<span className="mute small">{when(l.sent_at)}</span>} />
+            )} />
+        </Listing>
+      ) : null}
     </Page>
   );
 }
@@ -197,8 +233,37 @@ export function ListView(p: { id: number }) {
   const s = useSession(), can = useCan();
   const st = useLoad<{ list: any }>('/lists/' + p.id, [s.unread]);
   const [drop, setDrop] = useState<any>(null);
+  const wide = useWide();
   const list = st.data?.list;
   const buyer = can('purchase');
+  /* On a computer: one item to a line. Its orders stand one under the other, the same in each of their three columns. */
+  const orders = (l: any): any[] => l.orders || [];
+  const cols: Col<any>[] = [
+    { head: 'Item', val: (l) => l.name, cell: (l) => <b>{l.name}</b>, w: 170 },
+    { head: 'Item no.', val: (l) => l.item_no, cell: (l) => <span className="code">{l.item_no}</span>, nowrap: true },
+    { head: 'Asked', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => <><span className="fig">{num(l.qty)}</span> <span className="mute">{l.unit}</span></> },
+    {
+      head: 'Order', nowrap: true, cell: (l) => (orders(l).length
+        ? orders(l).map((o) => <div key={o.order_id}>{buyer ? <button className="link" onClick={() => go('#/orders/' + o.order_id)}>{o.code}</button> : <b>{o.code}</b>}</div>)
+        : l.status === 'pending' ? <span className="mute">Not ordered yet.</span> : DASH)
+    },
+    { head: 'Order status', nowrap: true, cell: (l) => (orders(l).length ? orders(l).map((o) => <div key={o.order_id}>{statusWord(o.status)}</div>) : DASH) },
+    {
+      head: 'Received', nowrap: true, cell: (l) => (orders(l).length
+        ? orders(l).map((o) => <div key={o.order_id}>{num(o.received)} of {num(o.qty)} {l.unit}{o.line_status === 'cancelled' ? <span className="mute"> · the rest is not coming</span> : null}</div>)
+        : DASH)
+    },
+    {
+      head: 'Still to order', num: true, val: (l) => (orders(l).length > 0 && l.open_qty > 0 ? Number(l.open_qty) : null),
+      cell: (l) => (orders(l).length > 0 && l.open_qty > 0 ? <>{num(l.open_qty)} <span className="mute">{l.unit}</span></> : DASH)
+    },
+    {
+      head: 'Will not be bought', w: 150,
+      cell: (l) => (l.dropped > 0 ? <>{num(l.dropped)} {l.unit}<small style={{ overflowWrap: 'anywhere' }}>{l.cancel_reason}</small></> : DASH)
+    },
+    { head: 'Status', val: (l) => statusWord(l.status), cell: (l) => <Badge tone={statusTone(l.status)}>{statusWord(l.status)}</Badge>, nowrap: true },
+    { head: '', num: true, hide: !buyer, cell: (l) => (l.open_qty > 0 ? <Btn small kind="ghost" onClick={() => setDrop(l)}>Will not buy the rest</Btn> : null) }
+  ];
   if (!list) return <Page title="Purchase list" back><Loading state={st} /></Page>;
   return (
     <Page title={list.code} sub={'Sent by ' + list.sent_by} back>
@@ -208,7 +273,8 @@ export function ListView(p: { id: number }) {
         {list.note ? <KV k="Note">{list.note}</KV> : null}
       </Card>
       <Card title="Items">
-        {list.lines.map((l: any) => {
+        {/* On a phone the lines stay the cards they were: the grid's own phone list would set the cards edge to edge. */}
+        {wide ? <Grid rows={list.lines} cols={cols} rowKey={(l) => l.id} tone={(l) => (l.dropped > 0 ? 'warn' : undefined)} /> : list.lines.map((l: any) => {
           const orders: any[] = l.orders || [];
           return (
             <div className="line" key={l.id}>
