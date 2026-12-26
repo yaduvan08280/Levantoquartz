@@ -18,19 +18,33 @@ export function useScanner(on: boolean, onCode: (code: string) => void): void {
   useEffect(() => {
     if (!on) return;
     let buf = '', first = 0, last = 0, done = 0, idle = 0;
+    /* The scanner types into whatever box has the cursor. What that box held before the code began is kept, and put back once the keys turn out to be a scan. */
+    let held: { el: HTMLInputElement | HTMLTextAreaElement; value: string } | null = null;
+    const putBack = () => {
+      const h = held; held = null;
+      if (!h || !h.el.isConnected || h.el.value === h.value) return;
+      const proto = h.el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(h.el, h.value);
+      h.el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
     /* A scanner sends a dozen characters in well under a second; nobody types that fast. */
     const take = (now: number): boolean => {
       const code = buf; buf = '';
       clearTimeout(idle);
       if (code.length < 8 || (now - first) / code.length >= 60) return false;
       done = now;
+      putBack();
       /* The codes are capitals and digits. A scanner "types" with Shift, so with Caps Lock on they arrive in small letters. */
       cb.current(code.toUpperCase());
       return true;
     };
     const key = (e: KeyboardEvent) => {
       const now = performance.now();
-      if (now - last > 120) { buf = ''; first = now; }
+      if (now - last > 120) {
+        buf = ''; first = now;
+        const a = document.activeElement;
+        held = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ? { el: a, value: a.value } : null;
+      }
       last = now;
       if (e.key === 'Enter' || e.key === 'Tab') {
         /* The key a scanner ends its code with must not press whatever button happens to be in focus. */

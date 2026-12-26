@@ -214,3 +214,39 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 }
 @media(max-width:860px){.split.side-last .split-side{order:1}}
 .split-side>.btn.blk{align-self:stretch;min-width:0}
+
+/* ---------- rows of a new indent: an item box and a quantity, ready to fill ---------- */
+.irows{display:flex;flex-direction:column;gap:8px}
+.irow{display:grid;grid-template-columns:20px minmax(0,1fr) 170px 28px;gap:10px;align-items:start}
+.irow-head{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);margin-bottom:-2px}
+.irow-n{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;font-weight:600;color:var(--ink-soft);padding-top:12px;text-align:right}
+.irow.has .irow-n{color:var(--ink)}
+.irow-item{display:flex;flex-direction:column;gap:5px;min-width:0}
+.irow-sub{font-size:11.5px;color:var(--ink-soft);padding-left:2px}
+.irow .qty .inp{max-width:none;min-width:0}
+.irow .qty-u{min-width:34px}
+.irow-x{width:28px;height:28px;margin-top:7px;border-radius:50%;border:1px solid var(--line);background:var(--surface2);color:var(--ink-soft);font-size:16px;line-height:1;display:grid;place-items:center}
+.irow-x:hover{border-color:var(--bad);color:var(--bad)}
+.isearch{position:relative}
+.isearch .inp.set{font-weight:700;background:var(--surface)}
+.isearch-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 34px rgba(35,34,32,.16);padding:5px;max-height:300px;overflow-y:auto}
+.isearch-opt{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;padding:8px 10px;border-radius:9px}
+.isearch-opt.on{background:var(--amber-wash)}
+.isearch-opt b{display:block;font-size:13px}
+.isearch-opt small{display:block;font-size:11.5px;color:var(--ink-soft)}
+.isearch-opt .stockfig{flex:0 0 auto;font-size:13px}
+.isearch-none{display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:9px 10px;font-size:12.5px;color:var(--ink-soft)}
+@media(max-width:860px){
+  .irow{grid-template-columns:minmax(0,1fr) 112px 28px;gap:8px}
+  .irow-n,.irow-head>span:first-child{display:none}
+  .irow .qty-u{min-width:0}
+  .irow-x{margin-top:10px}
+  .isearch-opt{padding:11px 10px}
+}
+/* the scanner's on/off button: a green dot while it is listening */
+.scanpill{display:inline-flex;align-items:center;gap:8px}
+.scanpill.on{background:var(--ok-wash,#E3F3E8);border:1px solid #5FD08B;color:#1F6B3F}
+.scan-dot{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.45);flex:0 0 auto}
+.scanpill.on .scan-dot{background:#3DBE72;box-shadow:0 0 0 3px rgba(95,208,139,.28);animation:pulse 1.6s infinite}
+.only-phone{display:none}
+@media(max-width:860px){.only-phone{display:inline-flex}}

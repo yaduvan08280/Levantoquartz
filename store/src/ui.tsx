@@ -2,7 +2,7 @@
    and classes as Container Tracker and Marketing (tracker.css), so a card, a
    button, a list row, a pop-up and a form field are the ones people already
    know from the other apps. */
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKey } from 'react';
 import { api, fileUrl, upload, num, type Uploaded } from './api';
 
 /* -------------------------------------------------------- who am I -- */
@@ -199,6 +199,63 @@ export function ItemPicker(p: { onPick: (it: ItemLite) => void; onClose: () => v
         {st.data && !items.length ? <Empty><b>Nothing matches</b>{debounced ? '“' + debounced + '” is not an item number, name or nickname.' : 'No items yet.'}</Empty> : null}
       </div>
     </Sheet>
+  );
+}
+
+/**
+ * The same search, without a pop-up: a box on the page, with the matches
+ * dropping down under it as the person types. Arrow keys and Enter choose.
+ */
+export function ItemSearch(p: {
+  item?: ItemLite; text: string; onText: (t: string) => void; onPick: (it: ItemLite) => void;
+  onUnknown?: (text: string) => void; exclude?: number[]; placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [hits, setHits] = useState<ItemLite[] | null>(null);
+  const [at, setAt] = useState(0);
+  const q = p.item ? '' : p.text.trim();
+  useEffect(() => {
+    setHits(null);
+    if (!q) return;
+    let dead = false;
+    const id = setTimeout(() => {
+      api.get<{ items: ItemLite[] }>('/items?limit=8&q=' + encodeURIComponent(q))
+        .then((r) => { if (!dead) { setHits(r.items); setAt(0); } }, () => { if (!dead) setHits([]); });
+    }, 180);
+    return () => { dead = true; clearTimeout(id); };
+  }, [q]);
+  const list = (hits || []).filter((i) => !(p.exclude || []).includes(i.id));
+  const show = open && !!q && hits !== null;
+  const pick = (it: ItemLite) => { setOpen(false); p.onPick(it); };
+  const key = (e: ReactKey) => {
+    if (!show) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setAt((a) => Math.min(a + 1, list.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((a) => Math.max(a - 1, 0)); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (list[at]) pick(list[at]); }
+    else if (e.key === 'Escape') setOpen(false);
+  };
+  return (
+    <div className="isearch">
+      <input className={'inp' + (p.item ? ' set' : '')} value={p.item ? p.item.name : p.text} placeholder={p.placeholder || 'Item name or number'}
+        onChange={(e) => { p.onText(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key}
+        autoComplete="off" spellCheck={false} role="combobox" aria-expanded={show} />
+      {show ? (
+        <div className="isearch-list" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+          {list.map((i, n) => (
+            <button type="button" key={i.id} role="option" aria-selected={n === at} className={'isearch-opt' + (n === at ? ' on' : '')} onMouseEnter={() => setAt(n)} onClick={() => pick(i)}>
+              <span><b>{i.name}</b><small>{i.item_no}{i.slang ? ' · ' + i.slang : ''}</small></span>
+              {i.available !== undefined ? <span className="stockfig">{num(i.available)} <small>{i.unit}</small></span> : null}
+            </button>
+          ))}
+          {!list.length ? (
+            <div className="isearch-none">
+              <span>{hits && hits.length ? 'That item is already on this list.' : 'No item is called “' + q + '”.'}</span>
+              {p.onUnknown && !(hits && hits.length) ? <button type="button" className="link" onClick={() => { setOpen(false); p.onUnknown!(q); }}>Ask for it by description</button> : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
