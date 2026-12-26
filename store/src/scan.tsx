@@ -17,21 +17,34 @@ export function useScanner(on: boolean, onCode: (code: string) => void): void {
   cb.current = onCode;
   useEffect(() => {
     if (!on) return;
-    let buf = '', first = 0, last = 0;
+    let buf = '', first = 0, last = 0, done = 0, idle = 0;
+    /* A scanner sends a dozen characters in well under a second; nobody types that fast. */
+    const take = (now: number): boolean => {
+      const code = buf; buf = '';
+      clearTimeout(idle);
+      if (code.length < 8 || (now - first) / code.length >= 60) return false;
+      done = now;
+      /* The codes are capitals and digits. A scanner "types" with Shift, so with Caps Lock on they arrive in small letters. */
+      cb.current(code.toUpperCase());
+      return true;
+    };
     const key = (e: KeyboardEvent) => {
       const now = performance.now();
       if (now - last > 120) { buf = ''; first = now; }
       last = now;
-      if (e.key === 'Enter') {
-        const code = buf; buf = '';
-        /* A scanner sends a dozen characters in well under a second. */
-        if (code.length >= 8 && (now - first) / code.length < 60) { e.preventDefault(); cb.current(code); }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        /* The key a scanner ends its code with must not press whatever button happens to be in focus. */
+        if (take(now) || now - done < 250) { e.preventDefault(); e.stopPropagation(); }
         return;
       }
-      if (e.key.length === 1) buf += e.key;
+      if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
+      buf += e.key;
+      /* A scanner set to send no Enter after the code: the code is taken once the keys stop. */
+      clearTimeout(idle);
+      idle = window.setTimeout(() => take(last), 110);
     };
     window.addEventListener('keydown', key, true);
-    return () => window.removeEventListener('keydown', key, true);
+    return () => { clearTimeout(idle); window.removeEventListener('keydown', key, true); };
   }, [on]);
 }
 

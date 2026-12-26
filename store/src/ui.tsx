@@ -94,6 +94,14 @@ export const Card = (p: { children: ReactNode; title?: ReactNode; sub?: ReactNod
     <div className="card-body">{p.children}</div>
   </section>
 );
+/**
+ * A screen in two parts, as the forms app has it: what is being worked on at
+ * the left, and at the right a panel that stays in view with the record's
+ * details and its buttons. On a phone the panel comes first, then the rest.
+ */
+export const Split = (p: { children: ReactNode; side: ReactNode; phone?: 'first' | 'last' }) => (
+  <div className={'split' + (p.phone === 'last' ? ' side-last' : '')}><div className="split-main">{p.children}</div><aside className="split-side">{p.side}</aside></div>
+);
 const KIND = { primary: 'btn-amber', dark: 'btn-dark', ghost: 'btn-ghost', bad: 'btn-bad', ok: 'btn-ok' } as const;
 /** A button. `block` marks a page's own main button: at the right on a computer, full width on a phone. */
 export function Btn(p: { children: ReactNode; onClick?: () => void; kind?: keyof typeof KIND; big?: boolean; block?: boolean; busy?: boolean; disabled?: boolean; small?: boolean; type?: 'button' | 'submit' }) {

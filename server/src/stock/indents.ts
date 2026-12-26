@@ -183,7 +183,7 @@ async function settle(c: Db, who: Who, ind: any): Promise<boolean> {
 
 /** Which line of this indent a scanned label belongs to. Rejects a label that is not on the indent. */
 async function scannedLine(c: Db, ind: any, barcode: unknown): Promise<{ line: any; item: any }> {
-  const codeText = text(barcode, 80);
+  const codeText = text(barcode, 80).toUpperCase();   // a scanner with Caps Lock on sends small letters
   need(codeText, 'Scan the label on the item.');
   const row = await one<{ id: number }>(c, 'SELECT id FROM st_items WHERE barcode = $1', [codeText]);
   need(row, 'That label is not a store item. Scan the label on the item itself.', 404);

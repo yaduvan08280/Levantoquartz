@@ -286,6 +286,8 @@ test('green slip: several items, purpose required, issue by scan only, original 
   await refused(409, 'store1', 'POST', `/indents/${ind.id}/issue`, { barcode: items['CAN-01'].barcode, qty: 1 }, /is not on GS-/);
   await refused(404, 'store1', 'POST', `/indents/${ind.id}/issue`, { barcode: 'GLV-01', qty: 1 }, /not a store item/);
   assert.equal((await ok('store1', 'POST', `/indents/${ind.id}/scan`, { barcode: g.barcode })).line.left, 6);
+  /* A handheld scanner "types" its code; with Caps Lock on the letters arrive small. Still the same label. */
+  assert.equal((await ok('store1', 'POST', `/indents/${ind.id}/scan`, { barcode: g.barcode.toLowerCase() })).line.left, 6);
   await refused(409, 'store1', 'POST', `/indents/${ind.id}/issue`, { barcode: g.barcode, qty: 7 }, /Only 6/);
   await ok('store1', 'POST', `/indents/${ind.id}/issue`, { barcode: g.barcode, qty: 6 });
   assert.equal((await stockOf(g.id)).on_hand, 14);

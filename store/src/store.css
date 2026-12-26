@@ -185,3 +185,32 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .side>.nav{flex:1 1 auto;min-height:0;overflow-y:auto;margin-right:-10px;padding-right:10px;padding-bottom:10px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent}
 .side>.nav::-webkit-scrollbar{width:8px}
 .side>.nav::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:8px;border:2px solid var(--charcoal)}
+
+/* ---------- a screen in two parts (computer) ---------- */
+.view.detail,.view.form{max-width:none}
+.split{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr);gap:16px;align-items:start}
+.split-main,.split-side{display:flex;flex-direction:column;gap:16px;min-width:0}
+.split-side{position:sticky;top:18px}
+.split-side .card-body>.attr{flex-basis:100%}
+.split-side .btn.blk,.split-side .card-body>.btn.blk{align-self:stretch;width:100%;margin-left:0;min-width:0;flex:1 1 100%}
+.split .card+.card{margin-top:0}
+/* a form that is only cards: they sit two abreast and fill the width */
+.view.form:not(:has(.split)){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.view.form:not(:has(.split))>*{grid-column:1/-1}
+.view.form:not(:has(.split))>.card{grid-column:auto}
+.view.form:not(:has(.split))>.card:only-of-type,.view.form:not(:has(.split))>.card:last-of-type:nth-of-type(odd){grid-column:1/-1}
+.view.form:not(:has(.split))>.btn.blk{justify-self:end}
+/* fields inside a card pair up; long ones take the row */
+.card-body>.fld{flex:1 1 calc(50% - 5px)}
+.card-body>.fld:has(textarea),.card-body>.fld:has(.secttiles),.card-body>.fld:has(.files),.split-side .card-body>.fld,.modal .fld{flex-basis:100%}
+.fld>span i{color:var(--bad);font-style:normal}
+@media(max-width:1100px){.split{grid-template-columns:minmax(0,1.4fr) minmax(280px,1fr)}}
+@media(max-width:860px){
+  .split{display:flex;flex-direction:column;gap:12px}
+  .split-side{position:static;order:-1;gap:12px}
+  .split-main{gap:12px}
+  .view.form:not(:has(.split)){display:flex}
+  .card-body>.fld{flex-basis:100%}
+}
+@media(max-width:860px){.split.side-last .split-side{order:1}}
+.split-side>.btn.blk{align-self:stretch;min-width:0}

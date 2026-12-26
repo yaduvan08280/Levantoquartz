@@ -6,7 +6,7 @@ import { api, when } from '../api';
 import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, Tabs, KV,
   useLoad, useAct, useSession, useCan, go, toast, statusTone, statusWord
-} from '../ui';
+, Split } from '../ui';
 
 /* ------------------------------------------------------------ shared -- */
 function Sections(p: { value: number; onChange: (id: number) => void }) {
@@ -25,9 +25,15 @@ function Sections(p: { value: number; onChange: (id: number) => void }) {
 
 /** The slips raised under one breakdown or one maintenance. */
 function Slips(p: { slip: 'red' | 'yellow'; indents: any[] }) {
-  if (!p.indents.length) return null;
+  if (!p.indents.length) {
+    return (
+      <Card title={p.slip === 'red' ? 'Red slips' : 'Yellow slips'} sub="Items asked for under this number">
+        <Empty><b>No {p.slip} slip yet</b>{p.slip === 'red' ? 'Raise one for the items this breakdown needs. They are held for it at once.' : 'Raise one for the items this maintenance needs.'}</Empty>
+      </Card>
+    );
+  }
   return (
-    <Card title={p.slip === 'red' ? 'Red slips' : 'Yellow slips'}>
+    <Card title={p.slip === 'red' ? 'Red slips' : 'Yellow slips'} sub="Items asked for under this number">
       <div className="list">
         {p.indents.map((i) => (
           <Row key={i.id} onClick={() => go('#/indents/' + i.id)} title={<><SlipTag slip={p.slip} /> {i.code}</>} sub={i.purpose}
@@ -60,12 +66,18 @@ export function BreakdownNew() {
     go('#/breakdowns/' + r.breakdown.id);
   });
   return (
-    <Page title="Report a breakdown" back>
-      <Card title="Where is it?"><Sections value={section} onChange={setSection} /></Card>
-      <Card title="What happened? (optional)">
-        <textarea className="inp" rows={2} maxLength={400} placeholder="A few words, if it helps" value={note} onChange={(e) => setNote(e.target.value)} />
-      </Card>
-      <Btn big block kind="bad" busy={act.busy} disabled={!section} onClick={send}>Report breakdown</Btn>
+    <Page title="Report a breakdown" sub="Pick the section. Maintenance is told at once." back>
+      <Split phone="last" side={
+        <Card title="Report it">
+          <label className="fld"><span>What happened? (optional)</span>
+            <textarea className="inp" rows={3} maxLength={400} placeholder="A few words, if it helps" value={note} onChange={(e) => setNote(e.target.value)} />
+          </label>
+          <Btn block kind="bad" busy={act.busy} disabled={!section} onClick={send}>Report breakdown</Btn>
+          {!section ? <small className="hint">Choose the section first.</small> : null}
+        </Card>
+      }>
+        <Card title="Where is it?"><Sections value={section} onChange={setSection} /></Card>
+      </Split>
     </Page>
   );
 }
@@ -104,7 +116,8 @@ export function BreakdownView(p: { id: number }) {
   /* The server tells us the reporter's name, not their id, so the name is what is compared. It checks again itself. */
   const canCancel = b.status === 'open' && !b.slips && (b.mine || can('control'));
   return (
-    <Page title={b.code} sub={b.section} back>
+    <Page title={b.code} sub={'Breakdown in ' + b.section} back>
+      <Split side={<>
       <Card tone={b.status === 'open' ? 'red' : undefined}>
         <div className="line-h"><b style={{ fontSize: 18 }}>Breakdown in {b.section}</b><Badge tone={bdTone(b.status)}>{bdWord(b.status)}</Badge></div>
         <KV k="Section">{b.section}</KV>
@@ -115,13 +128,17 @@ export function BreakdownView(p: { id: number }) {
         {b.resolve_note ? <KV k="What was done">{b.resolve_note}</KV> : null}
         {b.cancel_reason ? <KV k="Cancelled because">{b.cancel_reason}</KV> : null}
       </Card>
-
-      {maint && b.status === 'open' ? <Btn big block kind="primary" busy={act.busy} onClick={() => act.run(() => api.post(`/breakdowns/${p.id}/attend`, {}), 'You are on it. The reporter has been told.').then(done)}>I am on it</Btn> : null}
-      {maint && live ? <Btn big block kind="dark" onClick={() => go('#/new?slip=red&breakdown=' + p.id)}>Raise a red slip</Btn> : null}
-      {maint && live ? <Btn big block kind="ok" onClick={() => setSheet('resolve')}>Resolved</Btn> : null}
+        {(maint && live) || canCancel ? (
+          <Card title="What to do">
+      {maint && b.status === 'open' ? <Btn block kind="primary" busy={act.busy} onClick={() => act.run(() => api.post(`/breakdowns/${p.id}/attend`, {}), 'You are on it. The reporter has been told.').then(done)}>I am on it</Btn> : null}
+      {maint && live ? <Btn block kind="dark" onClick={() => go('#/new?slip=red&breakdown=' + p.id)}>Raise a red slip</Btn> : null}
+      {maint && live ? <Btn block kind="ok" onClick={() => setSheet('resolve')}>Resolved</Btn> : null}
       {canCancel ? <Btn block kind="ghost" onClick={() => setSheet('cancel')}>Cancel this breakdown</Btn> : null}
-
-      <Slips slip="red" indents={b.indents || []} />
+          </Card>
+        ) : null}
+      </>}>
+        <Slips slip="red" indents={b.indents || []} />
+      </Split>
 
       {sheet === 'resolve' ? (
         <ReasonSheet title="Breakdown resolved" label="What was done?" button="Mark as resolved" onClose={() => setSheet(null)}
@@ -181,11 +198,8 @@ export function MaintenanceNew() {
   });
 
   return (
-    <Page title="Log maintenance" back>
-      <Card title="Plant section"><Sections value={section} onChange={setSection} /></Card>
-      <Card title="What is the maintenance about?">
-        <textarea className="inp" rows={2} maxLength={400} placeholder="For example: panel service, belt change" value={about} onChange={(e) => setAbout(e.target.value)} />
-      </Card>
+    <Page title="Log maintenance" sub="Current or upcoming work, and how long the plant is shut down for it." back>
+      <Split phone="last" side={<>
       <Card title="When?">
         <Tabs value={time} onChange={setTime} options={[['now', 'Now'], ['later', 'Upcoming']]} />
         {time === 'later' ? <Field label="Date and time"><input className="inp" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} /></Field> : null}
@@ -207,7 +221,13 @@ export function MaintenanceNew() {
           </>
         ) : null}
       </Card>
-      <Btn big block kind="primary" busy={act.busy} disabled={!ready} onClick={send}>Log maintenance</Btn>
+        <Btn block kind="primary" busy={act.busy} disabled={!ready} onClick={send}>Log maintenance</Btn>
+      </>}>
+      <Card title="Plant section"><Sections value={section} onChange={setSection} /></Card>
+      <Card title="What is the maintenance about?">
+        <textarea className="inp" rows={2} maxLength={400} placeholder="For example: panel service, belt change" value={about} onChange={(e) => setAbout(e.target.value)} />
+      </Card>
+      </Split>
     </Page>
   );
 }
@@ -225,7 +245,8 @@ export function MaintenanceView(p: { id: number }) {
   const mine = can('maintenance') && m.status === 'planned';
   const markDone = () => act.run(() => api.post(`/maintenance/${p.id}/close`, { note: note.trim() }), m.code + ' marked done').then((ok) => { if (ok) { setSheet(null); done(); } });
   return (
-    <Page title={m.code} sub={m.section} back>
+    <Page title={m.code} sub={m.section + ' · ' + m.about} back>
+      <Split side={<>
       <Card>
         <div className="line-h"><b style={{ fontSize: 18 }}>{m.about}</b><Badge tone={statusTone(m.status)}>{statusWord(m.status)}</Badge></div>
         <KV k="Section">{m.section}</KV>
@@ -236,16 +257,16 @@ export function MaintenanceView(p: { id: number }) {
         {m.done_note ? <KV k="Note">{m.done_note}</KV> : null}
         {m.cancel_reason ? <KV k="Cancelled because">{m.cancel_reason}</KV> : null}
       </Card>
-
       {mine ? (
-        <>
-          <Btn big block kind="primary" onClick={() => go('#/new?slip=yellow&maintenance=' + p.id)}>Raise a yellow slip</Btn>
-          <Btn big block kind="ok" onClick={() => { setNote(''); setSheet('done'); }}>Mark done</Btn>
+        <Card title="What to do">
+          <Btn block kind="primary" onClick={() => go('#/new?slip=yellow&maintenance=' + p.id)}>Raise a yellow slip</Btn>
+          <Btn block kind="ok" onClick={() => { setNote(''); setSheet('done'); }}>Mark done</Btn>
           <Btn block kind="ghost" onClick={() => setSheet('cancel')}>Cancel this maintenance</Btn>
-        </>
+        </Card>
       ) : null}
-
-      <Slips slip="yellow" indents={m.indents || []} />
+      </>}>
+        <Slips slip="yellow" indents={m.indents || []} />
+      </Split>
 
       {sheet === 'done' ? (
         <Sheet title="Maintenance done" onClose={() => setSheet(null)} foot={<Btn big block kind="ok" busy={act.busy} onClick={markDone}>Mark done</Btn>}>

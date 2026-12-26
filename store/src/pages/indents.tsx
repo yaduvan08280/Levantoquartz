@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { api, when, num, type Uploaded } from '../api';
 import {
-  Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, ItemPicker, FilePick, Files, Tabs, KV,
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, ItemPicker, FilePick, Files, Tabs, KV, Split,
   useLoad, useAct, useSession, useCan, go, query, toast, statusTone, statusWord, type ItemLite
 } from '../ui';
 import { Scanner } from '../scan';
@@ -38,45 +38,54 @@ export function NewIndent() {
   });
 
   return (
-    <Page title={slip === 'green' ? 'New indent' : slip === 'red' ? 'Red slip' : 'Yellow slip'} sub={p ? p.code + ' · ' + p.section : undefined} back>
+    <Page title={slip === 'green' ? 'New indent' : slip === 'red' ? 'Red slip' : 'Yellow slip'}
+      sub={p ? p.code + ' · ' + p.section : 'Ask the store for what you need. It goes to the store person at once.'} back>
       {slip !== 'green' ? <Loading state={parent} /> : null}
-      {slip === 'green' ? (
-        <Card title="Plant section">
-          <div className="secttiles">
-            {(sections.data?.sections || []).filter((s) => s.active).map((s) => (
-              <button key={s.id} className={'sect' + (section === s.id ? ' on' : '')} onClick={() => setSection(s.id)}>{s.name}</button>
-            ))}
+      <Split phone="last" side={
+        <Card title="This indent" sub={lines.length ? lines.length + ' item' + (lines.length > 1 ? 's' : '') : 'No items yet'}>
+          {slip === 'green' ? (
+            <div className="fld">
+              <span>Plant section <i>*</i></span>
+              <div className="secttiles">
+                {(sections.data?.sections || []).filter((s) => s.active).map((s) => (
+                  <button key={s.id} type="button" className={'sect' + (section === s.id ? ' on' : '')} onClick={() => setSection(s.id)}>{s.name}</button>
+                ))}
+              </div>
+            </div>
+          ) : p ? <KV k={slip === 'red' ? 'Breakdown' : 'Maintenance'}>{p.code} · {p.section}</KV> : null}
+          <label className="fld"><span>What is it for? <i>*</i></span>
+            <textarea className="inp" rows={3} placeholder="Purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)} />
+          </label>
+          <div className="fld"><span>Photo or video (optional)</span><FilePick kind="indent" video files={files} onChange={setFiles} max={4} label="Photo or video" /></div>
+          <Btn block kind="primary" busy={act.busy} disabled={!lines.length || !purpose.trim() || (slip === 'green' && !section)} onClick={send}>Send to the store</Btn>
+          {!lines.length ? <small className="hint">Add at least one item.</small> : slip === 'green' && !section ? <small className="hint">Choose the plant section.</small> : !purpose.trim() ? <small className="hint">Say what it is for.</small> : null}
+        </Card>
+      }>
+        <Card title="Items" sub="Search by number, name or what you call it">
+          {lines.map((l) => (
+            <div className="line" key={l.key}>
+              <div className="line-h">
+                <div>
+                  {l.item ? <><div className="line-n">{l.item.name}</div><div className="mute small">{l.item.item_no}{l.item.available !== undefined ? ' · ' + num(l.item.available) + ' ' + l.item.unit + ' available' : ''}</div></> : <div className="line-n">Item not known</div>}
+                </div>
+                <button className="link" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>Remove</button>
+              </div>
+              {!l.item ? (
+                <>
+                  <Field label="Describe what you need"><textarea className="inp" rows={2} value={l.desc} onChange={(e) => set(l.key, { desc: e.target.value })} /></Field>
+                  <FilePick kind="indent" video files={l.files} onChange={(f) => set(l.key, { files: f })} max={3} />
+                </>
+              ) : null}
+              <Field label="Quantity"><Qty value={l.qty} onChange={(v) => set(l.key, { qty: v })} unit={l.item?.unit} decimals={l.item ? l.item.decimals : true} /></Field>
+            </div>
+          ))}
+          {!lines.length ? <Empty><b>Nothing added yet</b>Add each item you need, with its quantity.</Empty> : null}
+          <div className="btnrow">
+            <Btn kind="dark" onClick={() => setPicking(true)}>+ Add an item</Btn>
+            <Btn kind="ghost" onClick={() => setLines((ls) => ls.concat({ key: nextKey++, desc: '', qty: '', files: [] }))}>I don't know its name</Btn>
           </div>
         </Card>
-      ) : null}
-      <Card title="Items">
-        {lines.map((l) => (
-          <div className="line" key={l.key}>
-            <div className="line-h">
-              <div>
-                {l.item ? <><div className="line-n">{l.item.name}</div><div className="mute small">{l.item.item_no}{l.item.available !== undefined ? ' · ' + num(l.item.available) + ' ' + l.item.unit + ' available' : ''}</div></> : <div className="line-n">Item not known</div>}
-              </div>
-              <button className="link" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>Remove</button>
-            </div>
-            {!l.item ? (
-              <>
-                <Field label="Describe what you need"><textarea className="inp" rows={2} value={l.desc} onChange={(e) => set(l.key, { desc: e.target.value })} /></Field>
-                <FilePick kind="indent" video files={l.files} onChange={(f) => set(l.key, { files: f })} max={3} />
-              </>
-            ) : null}
-            <Field label="Quantity"><Qty value={l.qty} onChange={(v) => set(l.key, { qty: v })} unit={l.item?.unit} decimals={l.item ? l.item.decimals : true} /></Field>
-          </div>
-        ))}
-        <div className="btnrow">
-          <Btn big kind="dark" onClick={() => setPicking(true)}>Add an item</Btn>
-          <Btn big kind="ghost" onClick={() => setLines((ls) => ls.concat({ key: nextKey++, desc: '', qty: '', files: [] }))}>I don't know its name</Btn>
-        </div>
-      </Card>
-      <Card title="What is it for?">
-        <textarea className="inp" rows={2} placeholder="Purpose (required)" value={purpose} onChange={(e) => setPurpose(e.target.value)} />
-        <FilePick kind="indent" video files={files} onChange={setFiles} max={4} label="Photo or video (optional)" />
-      </Card>
-      <Btn big block kind="primary" busy={act.busy} disabled={!lines.length || !purpose.trim() || (slip === 'green' && !section)} onClick={send}>Send to the store</Btn>
+      </Split>
       {picking ? <ItemPicker exclude={lines.filter((l) => l.item).map((l) => l.item!.id)} onClose={() => setPicking(false)}
         onPick={(it) => { setLines((ls) => ls.concat({ key: nextKey++, item: it, desc: '', qty: '', files: [] })); setPicking(false); }} /> : null}
     </Page>
@@ -170,7 +179,8 @@ export function IndentView(p: { id: number }) {
   const waiting = ind.issues.filter((x: any) => !x.confirmed_at);
   const canReturn = store && (ind.status === 'open' || ind.status === 'fulfilled') && ind.lines.some((l: any) => l.issued - l.returned > 0);
   return (
-    <Page title={ind.code} sub={ind.raised_by + ' · ' + ind.section} back>
+    <Page title={ind.code} sub={ind.raised_by + ' · ' + ind.section + ' · ' + ind.purpose} back>
+      <Split side={<>
       <Card tone={ind.slip === 'red' && ind.status === 'open' ? 'red' : undefined}>
         <div className="line-h"><SlipTag slip={ind.slip} /><Badge tone={statusTone(ind.status)}>{statusWord(ind.status)}</Badge></div>
         <KV k="Raised by">{ind.raised_by}, {when(ind.created_at)}</KV>
@@ -181,7 +191,6 @@ export function IndentView(p: { id: number }) {
         {ind.returns_until ? <KV k="Returns until">{when(ind.returns_until)}</KV> : null}
         <Files files={ind.files.filter((f: any) => f.entity === 'indent')} />
       </Card>
-
       {ind.mine && waiting.length ? (
         <Card tone="warn" title="Confirm what you received">
           {waiting.map((x: any) => (
@@ -196,7 +205,16 @@ export function IndentView(p: { id: number }) {
           ))}
         </Card>
       ) : null}
-
+        {(store && ind.status === 'open') || canReturn || (ind.mine && ind.status === 'open' && !ind.issues.length) ? (
+          <Card title="What to do">
+            {store && ind.status === 'open' ? <Btn block kind="primary" onClick={() => { setScanErr(''); setScan(true); }}>Scan an item to give</Btn> : null}
+            {store && ind.status === 'open' ? <small className="hint">Scan the 2D label on the item. An item cannot be picked by hand.</small> : null}
+            {canReturn ? <Btn block kind="dark" onClick={() => setRet({})}>Take a return</Btn> : null}
+            {store && ind.status === 'open' ? <Btn block kind="ghost" onClick={() => setSheet('finish')}>Nothing more to give</Btn> : null}
+            {ind.mine && ind.status === 'open' && !ind.issues.length ? <Btn block kind="ghost" onClick={() => setSheet('cancel')}>Cancel this indent</Btn> : null}
+          </Card>
+        ) : null}
+      </>}>
       <Card title="Items">
         {ind.lines.map((l: any) => {
           const left = Math.round((l.qty - l.issued) * 1000) / 1000;
@@ -231,16 +249,6 @@ export function IndentView(p: { id: number }) {
           );
         })}
       </Card>
-
-      {store && ind.status === 'open' ? (
-        <>
-          <Btn big block kind="primary" onClick={() => { setScanErr(''); setScan(true); }}>Scan an item to give</Btn>
-          <Btn block kind="ghost" onClick={() => setSheet('finish')}>Nothing more to give</Btn>
-        </>
-      ) : null}
-      {canReturn ? <Btn block kind="dark" onClick={() => setRet({})}>Take a return</Btn> : null}
-      {ind.mine && ind.status === 'open' && !ind.issues.length ? <Btn block kind="ghost" onClick={() => setSheet('cancel')}>Cancel this indent</Btn> : null}
-
       {ind.issues.length ? (
         <Card title="Given">
           <div className="list">{ind.issues.map((x: any) => (
@@ -254,13 +262,16 @@ export function IndentView(p: { id: number }) {
           <div className="list">{ind.returns.map((x: any) => <Row key={x.id} title={<>{num(x.qty)} {x.unit} {x.name}</>} sub={<>{x.reason} · taken by {x.taken_by}, {when(x.at)}</>} />)}</div>
         </Card>
       ) : null}
+      </Split>
 
       {scan ? <Scanner title={'Give on ' + ind.code} onClose={() => setScan(false)} onCode={onCode} busy={act.busy} error={scanErr} /> : null}
       {give ? (
         <Sheet title={give.line.name} onClose={() => setGive(null)}
           foot={<Btn big block kind="primary" busy={act.busy} disabled={!(Number(giveQty) > 0)} onClick={issue}>Give {giveQty || '0'} {give.line.unit}</Btn>}>
           <div className="alert ok">Scanned: {give.line.item_no}. {num(give.line.left)} {give.line.unit} to give on this indent{give.line.can_give < give.line.left ? ', ' + num(give.line.can_give) + ' can be given now' : ''}.</div>
-          <Field label="Quantity given"><Qty value={giveQty} onChange={setGiveQty} unit={give.line.unit} decimals={give.line.decimals} max={give.line.can_give} autoFocus /></Field>
+          <div onKeyDown={(e) => { if (e.key === 'Enter' && Number(giveQty) > 0) { e.preventDefault(); issue(); } }}>
+            <Field label="Quantity given" hint="Type the quantity and press Enter."><Qty value={giveQty} onChange={setGiveQty} unit={give.line.unit} decimals={give.line.decimals} max={give.line.can_give} autoFocus /></Field>
+          </div>
         </Sheet>
       ) : null}
       {edit ? <EditLine line={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); done(); }} /> : null}

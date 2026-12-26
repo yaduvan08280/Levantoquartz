@@ -364,6 +364,18 @@ function parseRows(pasted: string): { rows: ImportRow[]; header: boolean } {
   return { rows, header };
 }
 
+/* A few made-up items, to see how an import works before the real list is ready. */
+const EXAMPLE = [
+  ['TEST-GLV', 'Safety gloves', 'dastane', 'pair', 20, 100, 3, 60],
+  ['TEST-MSK', 'Dust mask', 'mask', 'pcs', 50, 300, 3, 180],
+  ['TEST-BLT', 'V-belt A40', 'patta', 'pcs', 4, 16, 5, 10],
+  ['TEST-FUS', '10A fuse', 'fuse', 'pcs', 10, 50, 2, 6],
+  ['TEST-BRG', 'Bearing 6204', 'chakri bearing', 'pcs', 4, 20, 5, 8],
+  ['TEST-TAP', 'Teflon tape', 'safed tape', 'roll', 10, 50, 2, 25],
+  ['TEST-CAN', 'Polishing chemical can', 'chemical dabba', 'can', 10, 60, 7, 12],
+  ['TEST-OIL', 'Hydraulic oil 68', 'tel', 'litre', 40, 200, 4, 120]
+].map((r) => r.join('\t')).join('\n');
+
 export function ItemImport() {
   const can = useCan();
   const [pasted, setPasted] = useState('');
@@ -393,6 +405,7 @@ export function ItemImport() {
         <textarea className="inp" rows={7} value={pasted} onChange={(e) => { setPasted(e.target.value); setError(''); }} placeholder="Paste the rows here"
           style={{ fontFamily: 'ui-monospace, Menlo, Consolas, monospace', fontSize: 13, whiteSpace: 'pre', overflowX: 'auto' }} />
         <span className="mute small">Only the item number and name are needed. A heading row is skipped. If one row is wrong, nothing is saved.</span>
+        {!pasted.trim() ? <button type="button" className="link" style={{ alignSelf: 'flex-start', flex: '0 0 auto' }} onClick={() => setPasted(EXAMPLE)}>Fill in example rows to try it</button> : null}
       </Card>
 
       {rows.length ? (

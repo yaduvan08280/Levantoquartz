@@ -284,7 +284,7 @@ export async function saveSection(c: Db, who: Who, b: { id?: unknown; name?: unk
 
 /** What a scanned code is: an item, or a shelf with the items kept on it. Null when it is neither. */
 export async function scanCode(c: Db, scanned: unknown): Promise<{ type: 'item'; item: any } | { type: 'shelf'; shelf: any; items: any[] } | null> {
-  const s = text(scanned, 80);
+  const s = text(scanned, 80).toUpperCase();          // a scanner with Caps Lock on sends small letters
   if (!s) return null;
   const it = await one<{ id: number }>(c, 'SELECT id FROM st_items WHERE barcode = $1', [s]);
   if (it) return { type: 'item', item: await itemById(c, it.id) };
