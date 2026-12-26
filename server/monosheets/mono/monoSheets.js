@@ -349,6 +349,7 @@ function onRemote(wbId, ev) {
 
   if (layout) renderSidebar();
   if (wbId !== activeId() || !_grid) return;
+  _grid._findStale();      // their edit may have added or removed a match of an open search
   _grid._rebaseMeta();     // a collaborator's change to the sheet's settings is not this user's undo step
   const sh = _grid.sheet(), sid = sh.id;
   // Mid-edit, never rebuild the grid under the caret: repaint the cells only.
