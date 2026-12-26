@@ -208,24 +208,26 @@ export function makeBlob(buf: Buffer, contentType: string, name: string): Blob {
  */
 const WORKER_SOURCE = `
 const { parentPort } = require('node:worker_threads');
-parentPort.on('message', async (job) => {
-  const flag = new Int32Array(job.sab);
-  let out;
+async function one(job, timeoutMs) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), job.timeoutMs);
     const res = await fetch(job.url, {
       method: job.method, headers: job.headers, body: job.body,
       redirect: job.followRedirects ? 'follow' : 'manual', signal: ctl.signal
     });
     const text = await res.text();
-    clearTimeout(timer);
     const headers = {};
     res.headers.forEach((v, k) => { headers[k] = v; });
-    out = { ok: true, status: res.status, text, headers };
+    return { ok: true, status: res.status, text, headers };
   } catch (e) {
-    out = { ok: false, error: String((e && e.cause && e.cause.message) || (e && e.message) || e) };
-  }
+    return { ok: false, error: String((e && e.cause && e.cause.message) || (e && e.message) || e) };
+  } finally { clearTimeout(timer); }
+}
+parentPort.on('message', async (job) => {
+  const flag = new Int32Array(job.sab);
+  /* A batch (fetchAll) goes out side by side, so it takes as long as its slowest request, not their sum. */
+  const out = job.batch ? await Promise.all(job.batch.map((j) => one(j, job.timeoutMs))) : await one(job, job.timeoutMs);
   job.port.postMessage(out);
   Atomics.store(flag, 0, 1);
   Atomics.notify(flag, 0);
@@ -234,16 +236,20 @@ parentPort.on('message', async (job) => {
 
 let fetchWorker: Worker | null = null;
 
-export function fetchSync(url: string, opts: any) {
+type FetchResult = { ok: boolean; status?: number; text?: string; headers?: Record<string, string>; error?: string };
+
+function worker(): Worker {
   if (!fetchWorker) {
     fetchWorker = new Worker(WORKER_SOURCE, { eval: true });
     fetchWorker.unref();
     fetchWorker.on('error', () => { fetchWorker = null; });
     fetchWorker.on('exit', () => { fetchWorker = null; });
   }
-  const sab = new SharedArrayBuffer(4);
-  const flag = new Int32Array(sab);
-  const { port1, port2 } = new MessageChannel();
+  return fetchWorker;
+}
+
+/** A request as the worker sends it: the method, headers and body worked out from Apps Script's options. */
+function wireRequest(url: string, opts: any) {
   const headers: Record<string, string> = Object.assign({}, opts.headers || {});
   if (opts.contentType && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
     headers['Content-Type'] = opts.contentType;
@@ -254,20 +260,40 @@ export function fetchSync(url: string, opts: any) {
     if (!headers['Content-Type']) headers['Content-Type'] = 'application/x-www-form-urlencoded';
   }
   const method = String(opts.method || (body ? 'post' : 'get')).toUpperCase();
-  fetchWorker.postMessage({
-    url, method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body,
-    followRedirects: opts.followRedirects !== false, timeoutMs: config.fetchTimeoutMs, sab, port: port2
-  }, [port2]);
+  return { url, method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body, followRedirects: opts.followRedirects !== false };
+}
+
+/** Hand the worker a job and wait for its answer; null when it gave none in time. */
+function askWorker(job: object): unknown {
+  const sab = new SharedArrayBuffer(4);
+  const flag = new Int32Array(sab);
+  const { port1, port2 } = new MessageChannel();
+  const w = worker();
+  w.postMessage({ ...job, timeoutMs: config.fetchTimeoutMs, sab, port: port2 }, [port2]);
   Atomics.wait(flag, 0, 0, config.fetchTimeoutMs + 3000);
   const msg = receiveMessageOnPort(port1);
   port1.close();
   if (!msg) {
     /* The worker is stuck on this request; start a clean one for the next. */
-    try { fetchWorker.terminate(); } catch { /* already gone */ }
+    try { w.terminate(); } catch { /* already gone */ }
     fetchWorker = null;
-    throw new Error('No answer from ' + safeHost(url) + ' in ' + Math.round(config.fetchTimeoutMs / 1000) + 's');
+    return null;
   }
-  return msg.message as { ok: boolean; status?: number; text?: string; headers?: Record<string, string>; error?: string };
+  return msg.message;
+}
+
+export function fetchSync(url: string, opts: any): FetchResult {
+  const out = askWorker(wireRequest(url, opts));
+  if (!out) throw new Error('No answer from ' + safeHost(url) + ' in ' + Math.round(config.fetchTimeoutMs / 1000) + 's');
+  return out as FetchResult;
+}
+
+/** Several requests at once. Each gets its own answer; one that fails does not take the others with it. */
+export function fetchManySync(requests: { url: string; opts: any }[]): FetchResult[] {
+  if (!requests.length) return [];
+  const out = askWorker({ batch: requests.map((r) => wireRequest(r.url, r.opts)) });
+  if (!out) return requests.map((r) => ({ ok: false, error: 'No answer from ' + safeHost(r.url) + ' in ' + Math.round(config.fetchTimeoutMs / 1000) + 's' }));
+  return out as FetchResult[];
 }
 
 function safeHost(url: string): string {
@@ -283,27 +309,61 @@ let telegramGate: ((token: string, method: string) => boolean) | null = null;
 export function setTelegramGate(g: typeof telegramGate): void { telegramGate = g; }
 const TG_CALL = /^https:\/\/api\.telegram\.org\/bot([^/?]+)\/(\w+)/;
 
+export interface HttpResponse { getResponseCode: () => number; getContentText: () => string; getAllHeaders: () => Record<string, string>; getHeaders: () => Record<string, string> }
+const httpResponse = (code: number, text: string, headers: Record<string, string> = {}): HttpResponse => ({
+  getResponseCode: () => code, getContentText: () => text, getAllHeaders: () => headers, getHeaders: () => headers
+});
+/** A send through a paused bot: answered as if Telegram took it, and not sent. */
+function heldBack(url: string): HttpResponse | null {
+  const tg = telegramGate && TG_CALL.exec(url);
+  return tg && telegramGate!(decodeURIComponent(tg[1]), tg[2]) ? httpResponse(200, JSON.stringify({ ok: true, result: { message_id: 0 } })) : null;
+}
+/* Tests point every app's Telegram calls at a stand-in (as reports/bot.ts does). */
+const realUrl = (url: string): string =>
+  (process.env.TELEGRAM_API && url.startsWith('https://api.telegram.org/') ? process.env.TELEGRAM_API.replace(/\/+$/, '') + url.slice(24) : url);
+
+/** One request of a batch: its answer, or why there was none. */
+export type Settled = { response: HttpResponse; error?: undefined } | { response?: undefined; error: string };
+
+/**
+ * A batch of requests, sent side by side, each with its own outcome. A
+ * request that could not be made at all (no network, no answer in time) is
+ * reported as an error for that request alone; the rest still go out.
+ */
+export function fetchAllSettled(requests: any[]): Settled[] {
+  const list = (Array.isArray(requests) ? requests : []).map((r) => (typeof r === 'string' ? { url: r } : (r || {})));
+  const out: Settled[] = new Array(list.length);
+  const send: { url: string; opts: any; at: number }[] = [];
+  list.forEach((r, i) => {
+    const url = String(r.url || '');
+    const held = heldBack(url);
+    if (held) out[i] = { response: held }; else send.push({ url: realUrl(url), opts: r, at: i });
+  });
+  fetchManySync(send).forEach((r, k) => {
+    const s = send[k];
+    if (!r.ok) out[s.at] = { error: 'Request to ' + safeHost(s.url) + ' failed: ' + r.error };
+    else if (!s.opts.muteHttpExceptions && (r.status as number) >= 400) out[s.at] = { error: 'Request failed for ' + safeHost(s.url) + ' returned code ' + r.status };
+    else out[s.at] = { response: httpResponse(r.status as number, r.text || '', r.headers || {}) };
+  });
+  return out;
+}
+
 export const UrlFetchApp = {
-  fetch(url: string, opts?: any) {
+  fetch(url: string, opts?: any): HttpResponse {
     const o = opts || {};
-    const tg = telegramGate && TG_CALL.exec(url);
-    if (tg && telegramGate!(decodeURIComponent(tg[1]), tg[2])) {
-      const text = JSON.stringify({ ok: true, result: { message_id: 0 } });
-      return { getResponseCode: () => 200, getContentText: () => text, getAllHeaders: () => ({}), getHeaders: () => ({}) };
-    }
-    /* Tests point every app's Telegram calls at a stand-in (as reports/bot.ts does). */
-    if (process.env.TELEGRAM_API && url.startsWith('https://api.telegram.org/')) url = process.env.TELEGRAM_API.replace(/\/+$/, '') + url.slice(24);
+    const held = heldBack(url);
+    if (held) return held;
+    url = realUrl(url);
     const r = fetchSync(url, o);
     if (!r.ok) throw new Error('Request to ' + safeHost(url) + ' failed: ' + r.error);
     if (!o.muteHttpExceptions && (r.status as number) >= 400) {
       throw new Error('Request failed for ' + safeHost(url) + ' returned code ' + r.status);
     }
-    return {
-      getResponseCode: () => r.status,
-      getContentText: () => r.text || '',
-      getAllHeaders: () => r.headers || {},
-      getHeaders: () => r.headers || {}
-    };
+    return httpResponse(r.status as number, r.text || '', r.headers || {});
+  },
+  /** As in Apps Script: every request is made, the answers come back in order, and a request that failed is an error. */
+  fetchAll(requests: any[]): HttpResponse[] {
+    return fetchAllSettled(requests).map((s) => { if (s.error !== undefined) throw new Error(s.error); return s.response; });
   }
 };
 

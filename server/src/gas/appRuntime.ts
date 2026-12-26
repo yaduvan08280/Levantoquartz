@@ -19,7 +19,7 @@ import { config } from '../config.js';
 import { Workbook } from '../store/workbook.js';
 import { makeSpreadsheetApp } from './spreadsheet.js';
 import {
-  MemoryCache, makeProperties, LockService, Utilities, UrlFetchApp, makeScriptApp, Session, Logger,
+  MemoryCache, makeProperties, LockService, Utilities, UrlFetchApp, fetchAllSettled, makeScriptApp, Session, Logger,
   makeBlob, listTriggers, bytesToBuffer, needDiskSpace, type Trigger
 } from './services.js';
 
@@ -43,6 +43,8 @@ export class AppRuntime {
   private services: any[] = [];
   private current: Instance | null = null;
   private uploads = new Map<string, { file: string; size: number; got: number; at: number }>();
+  /** Chats a queued Telegram message could not reach, and how many runs in a row (see fetchAll below). */
+  private unreached = new Map<string, number>();
   names: string[] = [];
 
   constructor(public wb: Workbook, public opts: AppOptions) {}
@@ -239,6 +241,43 @@ export class AppRuntime {
       return UrlFetchApp.fetch(url, o);
     };
 
+    /* fetchAll is how Container Tracker sends its queued Telegram messages
+       (Notify.js flushQueue_): new tasks, deadlines, approvals, reminders. It
+       takes them off its queue first and sends them all at once, so a message
+       that cannot reach Telegram at all (no network, no answer in time) would
+       be lost. Such a message goes back on the app's queue here and is sent
+       again at its next run; after three runs in a row it is given up. Both
+       are said in the server's log. An answer from Telegram, even a refusal
+       (the person blocked the bot), is an answer: that message is done. */
+    const TG_SEND = /^https:\/\/api\.telegram\.org\/bot[^/?]+\/sendMessage\b/;
+    const fetchAll = (requests: any[]) => {
+      const list = (Array.isArray(requests) ? requests : []).map((r) => (typeof r === 'string' ? { url: r } : (r || {})));
+      const message = (r: any): { c: string; t: string } | null => {
+        if (!TG_SEND.test(String(r.url || '')) || typeof r.payload !== 'string') return null;
+        try { const p = JSON.parse(r.payload); return p && p.chat_id && p.text ? { c: String(p.chat_id), t: String(p.text) } : null; } catch { return null; }
+      };
+      let failed = '';
+      const out = fetchAllSettled(list).map((s, i) => {
+        const m = message(list[i]);
+        if (s.error === undefined) { if (m) self.unreached.delete(m.c); return s.response; }
+        if (!m || !self.has('queueMsg_')) { failed = failed || s.error; return null; }
+        const runs = (self.unreached.get(m.c) || 0) + 1;
+        if (runs >= 3) {
+          self.unreached.delete(m.c);
+          console.warn('[' + self.opts.id + '] a Telegram message could not be sent in three runs and is given up: ' + s.error);
+        } else {
+          self.unreached.set(m.c, runs);
+          props.setProperty('NQ_' + Date.now() + '_' + Math.floor(Math.random() * 1e6), JSON.stringify(m));
+          console.warn('[' + self.opts.id + '] a Telegram message could not be sent and is kept for the next run: ' + s.error);
+        }
+        const text = JSON.stringify({ ok: false, description: s.error });
+        return { getResponseCode: () => 599, getContentText: () => text, getHeaders: () => ({}), getAllHeaders: () => ({}) };
+      });
+      /* Anything else that failed is an error, as it is in Apps Script. */
+      if (failed) throw new Error(failed);
+      return out;
+    };
+
     const byName: Record<string, any> = {
       SpreadsheetApp: makeSpreadsheetApp(this.wb, this.opts.id, this.opts.title),
       CacheService: { getScriptCache: () => cache, getUserCache: () => cache, getDocumentCache: () => cache },
@@ -250,7 +289,7 @@ export class AppRuntime {
           return makeBlob(buf, contentType || 'application/octet-stream', name || 'file');
         }
       }),
-      UrlFetchApp: { fetch },
+      UrlFetchApp: { fetch, fetchAll },
       DriveApp,
       ScriptApp: makeScriptApp(this.wb, this.triggerScope, () => this.publicUrl()),
       Session, Logger, HtmlService,

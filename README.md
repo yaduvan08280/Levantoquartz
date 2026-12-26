@@ -296,8 +296,17 @@ same way Domestic Marketing does.
   `http://localhost` test copy.
 - The "Documents" tab was one spreadsheet formula over Containers; it is
   reproduced in `server/src/store/computed.ts` and stays live.
-- Its five-minute deadline check (`cronTick`) is registered by the app
-  itself on first open and run by the scheduler.
+- Its five-minute deadline check (`cronTick`) is run by the scheduler. It is
+  registered by the app's own setup, and by the server as it starts if it is
+  missing (an imported workbook never ran that setup).
+- **Queued Telegram messages** (new tasks, deadlines, approvals, reminders)
+  are sent in one go with Apps Script's `fetchAll`, after the app has taken
+  them off its queue. The server provides `fetchAll`: the batch goes out side
+  by side in the background thread, so it holds the app for as long as its
+  slowest message, not their sum. A message that cannot reach Telegram at all
+  is put back on the queue and sent at the next run (three runs, then given
+  up), and the server's log says so; a refusal by Telegram is final. A paused
+  bot sends nothing. `server/test/tracker-queue.test.ts` covers it.
 
 ## Installing it as an app
 
