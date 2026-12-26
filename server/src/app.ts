@@ -64,7 +64,7 @@ export function ensureBundleColumns(): void {
  * lived in Apps Script, not in the sheet, so they do not arrive with the
  * data: register whichever are missing.
  */
-async function ensureJobs(): Promise<void> {
+export async function ensureJobs(): Promise<void> {
   const have = new Set(listTriggers(wb).map((t) => t.handler));
   try {
     if (rt.has('setup') && rt.has('heartbeat') && !have.has('heartbeat')) rt.call('setup', []);
@@ -74,6 +74,15 @@ async function ensureJobs(): Promise<void> {
     }
   } catch (e: any) {
     console.warn('could not register background jobs: ' + (e && e.message));
+  }
+  /* Container Tracker's five-minute job (deadlines, reminders, sending what is
+     queued for Telegram) was registered only by its own setup, which a
+     workbook that was imported never ran. */
+  try {
+    if (tracker.installed && wb.tabsOf(tracker.id).length && tracker.has('cronTick') && tracker.has('installTriggers_')
+      && !tracker.triggers().some((t) => t.handler === 'cronTick')) tracker.evalIn('installTriggers_()');
+  } catch (e: any) {
+    console.warn('could not register Container Tracker\'s background job: ' + (e && e.message));
   }
   await wb.flush();
 }
