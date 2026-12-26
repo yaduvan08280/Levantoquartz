@@ -32,7 +32,7 @@ import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
-import { hasHistory, endSessionsOf, tx as storeTx } from '../stock/core.js';
+import { hasHistory, endSessionsOf, tx as storeTx, allRoles, setRoles, checkRoles, ROLES, ROLE_LABEL, CLASH, StockError } from '../stock/core.js';
 import { archive as storeArchive } from '../stock/control.js';
 import { strongHash, forgetPassword, prepare, settle } from '../passwords.js';
 
@@ -305,6 +305,31 @@ function visiblePeople(me: Admin): any[] {
   return hidden.size ? listPeople().filter((u) => !hidden.has(String(u.username).toLowerCase())) : listPeople();
 }
 
+/* Store roles (what a person does in the Store app) are set here, on the
+   person, beside their other access. Only the top administrators may set
+   them: they decide who issues, who buys, who guards and who approves. */
+async function peopleFor(me: Admin): Promise<any[]> {
+  const people = visiblePeople(me);
+  if (!me.super) return people;
+  let by: Record<string, string[]> = {};
+  try { by = await allRoles(); } catch { /* the store module is not there yet */ }
+  return people.map((u) => ({ ...u, store: by[String(u.username).toLowerCase()] || [] }));
+}
+/** Refuses store roles that cannot be given, before anything else on the form is saved. */
+function wantedStoreRoles(me: Admin, b: any, prodRole: string): string[] | null {
+  if (!b || !b.store || !Array.isArray(b.store.roles)) return null;
+  if (!me.super) throw new HttpError(403, 'You do not have access to this.');
+  try { return checkRoles(b.store.roles, prodRole); }
+  catch (e: any) { throw new HttpError(400, e instanceof StockError ? e.message : 'Those store roles cannot be saved.'); }
+}
+async function saveStoreRoles(me: Admin, username: string, roles: string[] | null, changed: Record<string, unknown>): Promise<void> {
+  if (!roles) return;
+  try {
+    const ch = await setRoles(me.username, username, roles);
+    if (ch.added.length || ch.removed.length) changed.store = { ...(ch.added.length ? { added: ch.added } : {}), ...(ch.removed.length ? { removed: ch.removed } : {}) };
+  } catch (e: any) { throw new HttpError(400, e instanceof StockError ? e.message : 'The store roles could not be saved.'); }
+}
+
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.setErrorHandler((err: any, _req, reply) => {
     const status = err instanceof HttpError || err instanceof MasterError ? err.status : (err.statusCode || 500);
@@ -371,7 +396,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/admin/users', async (req) => {
     const me = await requireAdmin(req);
     return {
-      ok: true, users: visiblePeople(me), forms: formCatalog(), roles: rt.global('FORMS_ROLES'),
+      ok: true, users: await peopleFor(me), forms: formCatalog(), roles: rt.global('FORMS_ROLES'),
+      store: me.super ? { roles: ROLES.map((id) => ({ id, label: ROLE_LABEL[id] })), clash: CLASH } : null,
       marketing: { ready: SIDES[0].ready(), roles: SIDES[0].roles() },
       tracker: { ready: SIDES[1].ready(), roles: SIDES[1].roles(), steps: SIDES[1].steps() }
     };
@@ -395,12 +421,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const made: Record<string, unknown> = {};
       await applySides(username, String(b.display || '').trim() || username.toUpperCase(), false, b, made, password);
       await audit(me.username, 'user.create', { detail: { username, ...made } });
-      return { ok: true, users: visiblePeople(me) };
+      return { ok: true, users: await peopleFor(me) };
     }
     const roles: string[] = rt.global('FORMS_ROLES');
     const role = roles.indexOf(String(b.role)) === -1 ? 'operator' : String(b.role);
     const assigned = assignedText(b.forms, b.all);
     checkSides(username, true, b);
+    const storeRoles = wantedStoreRoles(me, b, role);
     await commit(() => {
       const t = usersTab();
       const cols = userCols(t);
@@ -417,9 +444,11 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     });
     rt.cache.clearData();
     const made: Record<string, unknown> = {};
-    try { await applySides(username, String(b.display || '').trim() || username.toUpperCase(), true, b, made); }
-    finally { await audit(me.username, 'user.create', { detail: { username, role, forms: assigned, ...made } }); }
-    return { ok: true, users: visiblePeople(me) };
+    try {
+      await applySides(username, String(b.display || '').trim() || username.toUpperCase(), true, b, made);
+      await saveStoreRoles(me, username, storeRoles, made);
+    } finally { await audit(me.username, 'user.create', { detail: { username, role, forms: assigned, ...made } }); }
+    return { ok: true, users: await peopleFor(me) };
   });
 
   app.patch('/api/admin/users/:username', async (req) => {
@@ -471,9 +500,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
       try { await applySides(uname, newName, !!b.grantProd, b, changed, password, force); }
       finally { if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } }); }
-      return { ok: true, users: visiblePeople(me) };
+      return { ok: true, users: await peopleFor(me) };
     }
     let signOut = false;
+    /* Store roles are checked against the role the person will have after this save. */
+    const before = listUsers().find((u) => u.username.toLowerCase() === target.toLowerCase());
+    const prodRoles: string[] = rt.global('FORMS_ROLES');
+    const roleAfter = b.role === undefined ? (before ? before.role : 'operator') : (prodRoles.indexOf(String(b.role)) === -1 ? 'operator' : String(b.role));
+    const storeRoles = wantedStoreRoles(me, b, roleAfter);
     /* "This is a different person": the other app's account of the same name
        gets a username of its own and becomes a person of its own in the list. */
     for (const side of SIDES) {
@@ -565,6 +599,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     try {
       const person = listUsers().find((u) => u.username.toLowerCase() === target.toLowerCase());
       await applySides(target.toLowerCase(), person ? person.display : '', true, b, changed);
+      await saveStoreRoles(me, target, storeRoles, changed);
       if (changed.display) {
         /* Their name follows them into the apps the form did not touch. */
         for (const side of SIDES) {
@@ -577,7 +612,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       /* What did change is on record even if another app's part was refused. */
       if (Object.keys(changed).length) await audit(me.username, 'user.update', { detail: { username: target, ...changed } });
     }
-    return { ok: true, users: visiblePeople(me) };
+    return { ok: true, users: await peopleFor(me) };
   });
 
   app.delete('/api/admin/users/:username', async (req) => {
@@ -592,7 +627,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       const gone: Record<string, string> = {};
       for (const a of accts) { await a.side.save({ username: a.user.username, active: false }); gone[a.side.rt.id] = 'access removed'; }
       await audit(me.username, 'user.delete', { detail: { username: target, ...gone } });
-      return { ok: true, users: visiblePeople(me) };
+      return { ok: true, users: await peopleFor(me) };
     }
     /* Someone whose name is on store records (an issue, a receipt, a gate
        entry) is never removed, or the username could be given to another
@@ -619,7 +654,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     /* Their own access to the other apps goes with them; a separate account that only shares the name does not. */
     for (const a of accts) if (a.user.active && a.user.linked) await a.side.save({ username: a.user.username, active: false });
     await audit(me.username, 'user.delete', { detail: { username: target, ...(keep ? { kept: 'switched off, not removed: their name is on store records' } : {}) } });
-    return { ok: true, users: visiblePeople(me) };
+    return { ok: true, users: await peopleFor(me) };
   });
 
   /* ----------------------------------------------------------- masters */

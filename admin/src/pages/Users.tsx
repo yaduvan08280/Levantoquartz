@@ -15,6 +15,8 @@ interface Draft {
   trk: boolean; hadTrk: boolean; trkLinked: boolean; trkRole: string; trkMobile: string; trkSteps: string[]; joinTrk: boolean;
   /* a same-named account in another app: 'same' joins it, 'other' gives it a username of its own */
   mktWho: '' | 'same' | 'other'; mktNewName: string; trkWho: '' | 'same' | 'other'; trkNewName: string;
+  /* store app: what they do there */
+  store: string[];
 }
 
 const ROLE_HELP: Record<string, string> = {
@@ -36,6 +38,8 @@ const TRK_HELP: Record<string, string> = {
 
 interface Mkt { ready: boolean; roles: Record<string, string> }
 interface Trk { ready: boolean; roles: Record<string, string>; steps: [string, string][] }
+/** The Store app's roles, and which of them one person cannot hold together. */
+interface StoreInfo { roles: { id: string; label: string }[]; clash: [string, string][] }
 
 export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
@@ -43,6 +47,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [roles, setRoles] = useState<string[]>([]);
   const [mkt, setMkt] = useState<Mkt>({ ready: false, roles: {} });
   const [trk, setTrk] = useState<Trk>({ ready: false, roles: {}, steps: [] });
+  const [store, setStore] = useState<StoreInfo | null>(null);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
   const [show, setShow] = useState<'active' | 'all'>('active');
@@ -62,6 +67,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
         seen.current = sig;
         setUsers(r.users); setForms(r.forms); setRoles(r.roles);
         setMkt(r.marketing || { ready: false, roles: {} }); setTrk(r.tracker || { ready: false, roles: {}, steps: [] });
+        setStore(r.store || null);
       }
       if (!quiet) setError('');
       return r.users;
@@ -108,7 +114,8 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     mktRole: u.mkt?.role || 'exec', mktMobile: u.mkt?.mobile || '', mktAreas: u.mkt?.areas || '', join: false,
     trk: inTrk(u), hadTrk: !!u.trk, trkLinked: !!u.trk && u.trk.linked,
     trkRole: u.trk?.role || 'user', trkMobile: u.trk?.mobile || '', trkSteps: u.trk?.steps || [], joinTrk: false,
-    mktWho: '', mktNewName: u.username + '.mkt', trkWho: '', trkNewName: u.username + '.ct'
+    mktWho: '', mktNewName: u.username + '.mkt', trkWho: '', trkNewName: u.username + '.ct',
+    store: u.store || []
   });
   const add = () => setDraft({
     username: '', display: '', password: '', isNew: true,
@@ -116,7 +123,8 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     super: false, superFixed: false, telegramLinked: false, unlinkTelegram: false,
     mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false,
     trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false,
-    mktWho: '', mktNewName: '', trkWho: '', trkNewName: ''
+    mktWho: '', mktNewName: '', trkWho: '', trkNewName: '',
+    store: []
   });
 
   return (
@@ -141,7 +149,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
       </div>
       <section className="card">
         <table className="tbl hover">
-          <thead><tr><th>User</th><th>Production</th><th>Marketing</th><th>Containers</th><th>Last sign-in</th><th></th></tr></thead>
+          <thead><tr><th>User</th><th>Production</th><th>Marketing</th><th>Containers</th>{store && <th>Store</th>}<th>Last sign-in</th><th></th></tr></thead>
           <tbody>
             {list.map((u) => (
               <tr key={u.username} className={anyActive(u) ? '' : 'off'} onClick={() => edit(u)}>
@@ -170,6 +178,12 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
                     {u.trk.steps.length > 0 && <div className="sub">{u.trk.steps.map((k) => stepName[k] || k).join(', ')}</div>}
                   </>}
                 </td>
+                {store && (
+                  <td className="wrap">
+                    {!(u.store && u.store.length) ? <span className="muted">—</span>
+                      : u.store.map((r) => <span key={r} className="pill">{(store.roles.find((x) => x.id === r) || { label: r }).label}</span>)}
+                  </td>
+                )}
                 <td className="num">{u.lastLogin || <span className="muted">{u.prod ? 'Never' : '—'}</span>}</td>
                 <td className="right"><button className="btn sm" onClick={(e) => { e.stopPropagation(); edit(u); }}>Edit</button></td>
               </tr>
@@ -178,14 +192,14 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
           </tbody>
         </table>
       </section>
-      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk}
+      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk} store={store}
         onClose={() => setDraft(null)} onSaved={(l) => { seen.current = ''; setUsers(l); setDraft(null); }} />}
     </>
   );
 }
 
-function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }: {
-  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk;
+function Editor({ draft, me, isSuper, forms, roles, mkt, trk, store, onClose, onSaved }: {
+  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk; store: StoreInfo | null;
   onClose: () => void; onSaved: (users: User[]) => void;
 }) {
   const [d, setD] = useState<Draft>(draft);
@@ -236,7 +250,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
       if (d.isNew) {
         r = await api('/users', { method: 'POST', json: {
           username: d.username, display: d.display, password: d.password, prod: d.prod, active: d.active, ...prodPart,
-          super: isSuper && d.super ? true : undefined, mkt: mk, trk: tk
+          super: isSuper && d.super ? true : undefined, mkt: mk, trk: tk, store: store && d.prod ? { roles: d.store } : undefined
         } });
       } else if (!d.hadProd) {
         r = await api('/users/' + encodeURIComponent(d.username), { method: 'PATCH', json: {
@@ -244,6 +258,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
         } });
       } else {
         const body: any = { display: d.display, active: d.active, ...prodPart, mkt: mk, trk: tk };
+        if (store) body.store = { roles: d.store };
         if (d.password) body.password = d.password;
         if (d.unlinkTelegram) body.unlinkTelegram = true;
         if (isSuper && d.super !== draft.super) body.super = d.super;
@@ -414,6 +429,32 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
                 </>}
               </>}
           </fieldset>
+
+          {store && d.prod && (
+            <fieldset>
+              <legend>Store — stock, purchase, maintenance &amp; gate</legend>
+              <p className="muted" style={{ margin: '0 0 6px' }}>
+                What this person does in the Store app. Supervisors can already raise green slips, report breakdowns and confirm what they receive.
+                Someone who only works in the store can have “No production forms” above.
+              </p>
+              {store.roles.map((r) => {
+                const on = d.store.includes(r.id);
+                const clash = store.clash.filter(([a, b]) => (a === r.id && d.store.includes(b)) || (b === r.id && d.store.includes(a)))
+                  .map(([a, b]) => (store.roles.find((x) => x.id === (a === r.id ? b : a)) || { label: '' }).label)[0];
+                const needsAdmin = r.id === 'approver' && d.role !== 'admin';
+                return (
+                  <label key={r.id} className="check">
+                    <input type="checkbox" checked={on} disabled={!on && (!!clash || needsAdmin)}
+                      onChange={(e) => set({ store: e.target.checked ? d.store.concat(r.id) : d.store.filter((x) => x !== r.id) })} />
+                    <span>{r.label}
+                      {!on && clash && <i className="hint">Cannot be the same person as “{clash}”: one checks the other's work</i>}
+                      {!on && !clash && needsAdmin && <i className="hint">Only for someone whose role is admin</i>}
+                    </span>
+                  </label>
+                );
+              })}
+            </fieldset>
+          )}
         </div>
         <footer>
           {!d.isNew && !isSelf && <button type="button" className="btn bad ghost" onClick={remove} disabled={busy}>Remove user</button>}

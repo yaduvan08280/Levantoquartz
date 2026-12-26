@@ -12,7 +12,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
 import { pool } from '../db.js';
 import {
-  type Db, type Who, StockError, need, tx, one, all, must, may, ROLES, ROLE_LABEL, CLASH, sessionWho, endSession, prodUsers, allRoles, setRoles, peopleWith
+  type Db, type Who, StockError, need, tx, one, all, must, may, ROLES, sessionWho, endSession, prodUsers
 } from '../stock/core.js';
 import * as S from '../stock/stock.js';
 import * as I from '../stock/indents.js';
@@ -23,7 +23,6 @@ import * as A from '../stock/audit.js';
 import * as C from '../stock/control.js';
 import * as T from '../stock/telegram.js';
 import { saveFile, openFile } from '../stock/files.js';
-import { isSuper } from '../super.js';
 
 const CAPS = [...ROLES, 'control'] as const;
 
@@ -108,6 +107,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
         unread: unread!.n, to_confirm: waiting!.n, telegram: { bot: T.botPublic().username, linked: !!(u && u.chatId) }
       };
     });
+    get('/home', async ({ who }) => T_((c) => C.home(c, who)));
     post('/logout', async ({ req }) => { await endSession(String(req.headers.authorization || '').slice(7).trim()); });
 
     get('/notifications', async ({ who }) => ({
@@ -288,25 +288,6 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       if (body.remove) await T.clearBot(); else await T.setBot(String(body.token || ''));
       await tx((c) => c.query(`INSERT INTO st_log(person_id, actor, action, entity, entity_id, ref) VALUES ($1,$2,$3,'bot','store','store bot')`, [who.id, who.name, body.remove ? 'bot.remove' : 'bot.set']));
       return { bot: T.botPublic() };
-    });
-    /* Who holds which store role. */
-    get('/control/people', async ({ who }) => {
-      must(who, 'control');
-      const roles = await allRoles();
-      return {
-        people: prodUsers().filter((u) => u.active).map((u) => ({
-          username: u.username, name: u.display, role: u.role, telegram: !!u.chatId, top: isSuper(u.username), roles: roles[u.username.toLowerCase()] || []
-        })).sort((a, b) => a.name.localeCompare(b.name)),
-        roles: ROLES.map((r) => ({ id: r, label: ROLE_LABEL[r] })), clash: CLASH
-      };
-    });
-    post('/control/people/:username/roles', async ({ who, params, body }) => {
-      must(who, 'control');
-      return { changed: await setRoles(who.username, String(params.username || ''), body.roles) };
-    });
-    get('/control/approvers', async ({ who }) => {
-      must(who, 'control');
-      return { approvers: await all(pool, 'SELECT id, name, username FROM st_people WHERE id = ANY($1::int[]) ORDER BY name', [await peopleWith(pool, 'approver')]) };
     });
   }, { prefix: '/api/store' });
 }

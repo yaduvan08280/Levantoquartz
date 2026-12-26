@@ -214,15 +214,21 @@ export async function allRoles(): Promise<Record<string, Role[]>> {
     'SELECT p.username, r.role FROM st_person_roles r JOIN st_people p ON p.id = r.person_id ORDER BY r.role')) (out[r.username] = out[r.username] || []).push(r.role);
   return out;
 }
-/** Set someone's store roles. `by` is the administrator doing it. Returns what changed. */
-export async function setRoles(by: string, username: string, roles: unknown): Promise<{ added: Role[]; removed: Role[] }> {
-  const p = prodUser(username);
-  need(p, 'No user called "' + username + '".', 404);
+/** The store roles asked for, checked: none that clash, and quotations only to an administrator. Throws with the reason. */
+export function checkRoles(roles: unknown, prodRole: string): Role[] {
   const want = [...new Set((Array.isArray(roles) ? roles : []).map(String))].filter((r): r is Role => (ROLES as readonly string[]).includes(r));
   for (const [a, b] of CLASH) {
     need(!(want.includes(a) && want.includes(b)), '"' + ROLE_LABEL[a] + '" and "' + ROLE_LABEL[b] + '" cannot be the same person: one checks the other\'s work.');
   }
-  need(!want.includes('approver') || p!.role === 'admin', 'Only an administrator can receive quotations.');
+  need(!want.includes('approver') || prodRole === 'admin', 'Only an administrator can receive quotations.');
+  return want;
+}
+
+/** Set someone's store roles. `by` is the administrator doing it. Returns what changed. */
+export async function setRoles(by: string, username: string, roles: unknown): Promise<{ added: Role[]; removed: Role[] }> {
+  const p = prodUser(username);
+  need(p, 'No user called "' + username + '".', 404);
+  const want = checkRoles(roles, p!.role);
   return tx(async (c) => {
     const id = await personId(c, p!.username, p!.display), byId = await personId(c, by);
     const have = (await all<{ role: Role }>(c, 'SELECT role FROM st_person_roles WHERE person_id = $1 FOR UPDATE', [id])).map((r) => r.role);

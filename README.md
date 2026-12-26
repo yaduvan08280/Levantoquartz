@@ -674,8 +674,8 @@ a named person.
 | Admin ticked "Receives quotations" | Approves a quotation or sends the order back, in the app or with the buttons on Telegram |
 | Guard | Gate register for incoming deliveries, scrap sales |
 
-Roles are ticked per person inside the Store app (People and roles), on top
-of their production role. Roles that check each other cannot be one person:
+Roles are ticked per person in the admin panel's Users page (the Store block
+on each user), on top of their production role, by the top administrators. Roles that check each other cannot be one person:
 store person with store manager, purchase, guard or approver; purchase with
 guard or approver. Someone who only works in the store (a guard) gets an
 account with **No production forms** in the admin panel's Users page, and
@@ -736,7 +736,8 @@ The help chatbot and Raw data do not see the store's tables.
 
 1. Deploy. The tables are created as the app starts; nobody sees anything new
    until they hold a role.
-2. Store app > People and roles: tick each person's roles.
+2. Admin panel > Users: open each person and tick their roles in the Store
+   block.
 3. Store app > Items: add the items, or paste them from Excel (Import), with
    opening stock. Print labels (Items > Labels) and stick them on.
 4. Optional: create a bot with @BotFather and paste its token under

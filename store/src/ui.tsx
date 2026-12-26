@@ -1,5 +1,7 @@
-/* The parts every screen is built from. Phone first: large buttons, one
-   column, sheets that slide up from the bottom. */
+/* The parts every Store screen is built from. They render the same markup
+   and classes as Container Tracker and Marketing (tracker.css), so a card, a
+   button, a list row, a pop-up and a form field are the ones people already
+   know from the other apps. */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, fileUrl, upload, num, type Uploaded } from './api';
 
@@ -10,6 +12,10 @@ export interface Session { me: Me; unread: number; to_confirm: number; telegram:
 export const SessionCtx = createContext<Session>(null as any);
 export const useSession = () => useContext(SessionCtx);
 export const useCan = () => { const s = useSession(); return (...caps: Cap[]) => caps.some((c) => s.me.caps.includes(c)); };
+
+/** Where the screen sits in the app: a place in the side menu (no back arrow), and how wide its content runs. */
+export interface Place { top: boolean; width: '' | 'detail' | 'form' }
+export const PlaceCtx = createContext<Place>({ top: false, width: '' });
 
 /* --------------------------------------------------------- routing -- */
 export const go = (hash: string) => { location.hash = hash; };
@@ -56,63 +62,81 @@ export function ToastHost() {
   const [t, set] = useState<{ text: string; bad: boolean } | null>(null);
   showToast = set;
   useEffect(() => { if (!t) return; const id = setTimeout(() => set(null), t.bad ? 6000 : 2600); return () => clearTimeout(id); }, [t]);
-  return t ? <div className={'toast' + (t.bad ? ' bad' : '')} role="status" onClick={() => set(null)}>{t.text}</div> : null;
+  return <div className={'toast' + (t ? ' on' : '') + (t && t.bad ? ' err' : '')} role="status" onClick={() => set(null)}>{t ? t.text : ''}</div>;
 }
 
 /* ---------------------------------------------------------- layout -- */
+/** A screen: its title and one line under it in the top bar, its buttons at the top right, then its content. */
 export function Page(p: { title: string; sub?: ReactNode; back?: boolean | string; action?: ReactNode; children: ReactNode }) {
+  const place = useContext(PlaceCtx), s = useSession();
   return (
-    <div className="page">
-      <header className="top">
-        {p.back ? <button className="iconbtn" aria-label="Back" onClick={() => (typeof p.back === 'string' ? go(p.back) : back())}><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button> : null}
-        <div className="top-t"><h1>{p.title}</h1>{p.sub ? <div className="top-s">{p.sub}</div> : null}</div>
-        {p.action}
-        <span id="stApps" />
-      </header>
-      <main className="body">{p.children}</main>
-    </div>
+    <>
+      <div className="topbar">
+        <div className="hello">
+          {p.back && !place.top ? (
+            <button className="back" aria-label="Back" onClick={() => (typeof p.back === 'string' ? go(p.back) : back())}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4"><path d="M15 5l-7 7 7 7" /></svg>
+            </button>
+          ) : null}
+          <div className="ht"><h1>{p.title}</h1>{p.sub ? <p>{p.sub}</p> : null}</div>
+          <span id="stApps" />
+          <button className="m-me" aria-label="Profile" onClick={() => go('#/menu')}>{(s.me.name || '?').charAt(0)}</button>
+        </div>
+        {p.action ? <div className="topbar-actions noprint">{p.action}</div> : null}
+      </div>
+      <div className={'view' + (place.width ? ' ' + place.width : '')}>{p.children}</div>
+    </>
   );
 }
-export const Card = (p: { children: ReactNode; title?: ReactNode; tone?: 'red' | 'warn' | 'ok'; onClick?: () => void; className?: string }) => (
+export const Card = (p: { children: ReactNode; title?: ReactNode; sub?: ReactNode; tone?: 'red' | 'warn' | 'ok'; onClick?: () => void; className?: string }) => (
   <section className={'card' + (p.tone ? ' ' + p.tone : '') + (p.onClick ? ' tap' : '') + (p.className ? ' ' + p.className : '')} onClick={p.onClick}>
-    {p.title ? <h2 className="card-h">{p.title}</h2> : null}{p.children}
+    {p.title ? <div className="card-h"><h3>{p.title}</h3>{p.sub ? <span className="sub">{p.sub}</span> : null}</div> : null}
+    <div className="card-body">{p.children}</div>
   </section>
 );
-export function Btn(p: { children: ReactNode; onClick?: () => void; kind?: 'primary' | 'dark' | 'ghost' | 'bad' | 'ok'; big?: boolean; block?: boolean; busy?: boolean; disabled?: boolean; small?: boolean; type?: 'button' | 'submit' }) {
+const KIND = { primary: 'btn-amber', dark: 'btn-dark', ghost: 'btn-ghost', bad: 'btn-bad', ok: 'btn-ok' } as const;
+/** A button. `block` marks a page's own main button: at the right on a computer, full width on a phone. */
+export function Btn(p: { children: ReactNode; onClick?: () => void; kind?: keyof typeof KIND; big?: boolean; block?: boolean; busy?: boolean; disabled?: boolean; small?: boolean; type?: 'button' | 'submit' }) {
   return (
-    <button type={p.type || 'button'} className={'btn ' + (p.kind || 'dark') + (p.big ? ' big' : '') + (p.block ? ' block' : '') + (p.small ? ' sm' : '')}
-      disabled={p.disabled || p.busy} onClick={p.onClick}>{p.busy ? 'One moment…' : p.children}</button>
+    <button type={p.type || 'button'} className={'btn ' + KIND[p.kind || 'dark'] + (p.small ? ' btn-sm' : '') + (p.block ? ' blk' : '')}
+      disabled={p.disabled || p.busy} onClick={p.onClick}>{p.busy ? <><span className="spin sm" /> One moment…</> : p.children}</button>
   );
 }
 export const Field = (p: { label: string; hint?: ReactNode; children: ReactNode }) => (
-  <label className="fld"><span className="fld-l">{p.label}</span>{p.children}{p.hint ? <span className="fld-h">{p.hint}</span> : null}</label>
+  <label className="fld"><span>{p.label}</span>{p.children}{p.hint ? <small className="hint">{p.hint}</small> : null}</label>
 );
-export const Badge = (p: { children: ReactNode; tone?: 'ok' | 'warn' | 'bad' | 'info' | 'mute' }) => <span className={'badge ' + (p.tone || 'mute')}>{p.children}</span>;
-export const SlipTag = (p: { slip: 'green' | 'red' | 'yellow' }) => <span className={'slip ' + p.slip}>{p.slip === 'green' ? 'Green' : p.slip === 'red' ? 'Red' : 'Yellow'}</span>;
+const TONE = { ok: 'b-done', warn: 'b-warn', bad: 'b-halt', info: 'b-wait', mute: 'b-queued' } as const;
+export const Badge = (p: { children: ReactNode; tone?: keyof typeof TONE }) => <span className={'badge ' + TONE[p.tone || 'mute']}>{p.children}</span>;
+export const SlipTag = (p: { slip: 'green' | 'red' | 'yellow' }) => <span className={'slip ' + p.slip}>{p.slip === 'green' ? 'Green slip' : p.slip === 'red' ? 'Red slip' : 'Yellow slip'}</span>;
 export const Empty = (p: { children: ReactNode }) => <div className="empty">{p.children}</div>;
 export function Loading(p: { state: { loading: boolean; error: string; data: unknown; reload: () => void } }) {
   if (p.state.error) return <div className="alert bad">{p.state.error} <button className="link" onClick={p.state.reload}>Try again</button></div>;
-  if (p.state.loading && !p.state.data) return <div className="empty">Loading…</div>;
+  if (p.state.loading && !p.state.data) return <div className="empty"><span className="spin" style={{ display: 'inline-block' }} /></div>;
   return null;
 }
 /** A row in a list: the main line, a second line, something on the right. */
 export const Row = (p: { title: ReactNode; sub?: ReactNode; right?: ReactNode; onClick?: () => void; tone?: 'red' }) => (
-  <div className={'row' + (p.onClick ? ' tap' : '') + (p.tone ? ' ' + p.tone : '')} onClick={p.onClick} role={p.onClick ? 'button' : undefined}>
-    <div className="row-m"><div className="row-t">{p.title}</div>{p.sub ? <div className="row-s">{p.sub}</div> : null}</div>
-    {p.right ? <div className="row-r">{p.right}</div> : null}
+  <div className={'prow' + (p.onClick ? '' : ' static') + (p.tone ? ' ' + p.tone : '')} onClick={p.onClick} role={p.onClick ? 'button' : undefined} tabIndex={p.onClick ? 0 : undefined}
+    onKeyDown={p.onClick ? (e) => { if (e.key === 'Enter') p.onClick!(); } : undefined}>
+    <div className="prow-main"><div className="t">{p.title}</div>{p.sub ? <div className="s">{p.sub}</div> : null}</div>
+    {p.right ? <div className="prow-r">{p.right}</div> : null}
   </div>
 );
-export const KV = (p: { k: string; children: ReactNode }) => <div className="kv"><span>{p.k}</span><b>{p.children}</b></div>;
+/** One detail of a record: its name small above, its value below, two to a row. */
+export const KV = (p: { k: string; children: ReactNode }) => <div className="attr kv"><div className="k">{p.k}</div><div className="v">{p.children}</div></div>;
 
-/* ---------------------------------------------------------- sheets -- */
-export function Sheet(p: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
+/* ---------------------------------------------------------- pop-ups -- */
+export function Sheet(p: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean }) {
   useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === 'Escape') p.onClose(); }; window.addEventListener('keydown', f); return () => window.removeEventListener('keydown', f); });
   return (
-    <div className="scrim" onClick={(e) => { if (e.target === e.currentTarget) p.onClose(); }}>
-      <div className="sheet" role="dialog" aria-label={p.title}>
-        <div className="sheet-h"><h2>{p.title}</h2><button className="iconbtn" aria-label="Close" onClick={p.onClose}><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
-        <div className="sheet-b">{p.children}</div>
-        {p.foot ? <div className="sheet-f">{p.foot}</div> : null}
+    <div className="modal-scrim on" onMouseDown={(e) => { if (e.target === e.currentTarget) p.onClose(); }}>
+      <div className={'modal' + (p.wide ? ' wide' : '')} role="dialog" aria-label={p.title}>
+        <h2>{p.title}</h2>
+        <div className="modal-body">{p.children}</div>
+        <div className="modal-foot">
+          <button type="button" className="btn btn-ghost" onClick={p.onClose}>{p.foot ? 'Cancel' : 'Close'}</button>
+          {p.foot}
+        </div>
       </div>
     </div>
   );
@@ -124,7 +148,7 @@ export function ReasonSheet(p: { title: string; label?: string; button: string; 
   const act = useAct();
   return (
     <Sheet title={p.title} onClose={p.onClose}
-      foot={<Btn big block kind={p.kind || 'primary'} busy={act.busy} disabled={!text.trim()} onClick={() => act.run(() => p.onSubmit(text.trim())).then((ok) => { if (ok) p.onClose(); })}>{p.button}</Btn>}>
+      foot={<Btn kind={p.kind || 'primary'} busy={act.busy} disabled={!text.trim()} onClick={() => act.run(() => p.onSubmit(text.trim())).then((ok) => { if (ok) p.onClose(); })}>{p.button}</Btn>}>
       {p.children}
       <Field label={p.label || 'Reason'}><textarea className="inp" rows={3} value={text} onChange={(e) => setText(e.target.value)} autoFocus /></Field>
     </Sheet>
@@ -154,14 +178,17 @@ export function ItemPicker(p: { onPick: (it: ItemLite) => void; onClose: () => v
   const items = (st.data?.items || []).filter((i) => !(p.exclude || []).includes(i.id));
   return (
     <Sheet title={p.title || 'Find an item'} onClose={p.onClose}>
-      <input className="inp search" placeholder="Number, name or what you call it" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
+      <div className="search pick-search">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.500-3.500" /></svg>
+        <input className="search-in" placeholder="Number, name or what you call it" value={q} onChange={(e) => setQ(e.target.value)} autoFocus autoComplete="off" spellCheck={false} />
+      </div>
       <Loading state={st} />
-      <div className="list">
+      <div className="plist">
         {items.map((i) => (
           <Row key={i.id} onClick={() => p.onPick(i)} title={i.name} sub={<>{i.item_no}{i.slang ? ' · ' + i.slang : ''}</>}
             right={i.available !== undefined ? <span className="stockfig">{num(i.available)} <small>{i.unit}</small></span> : undefined} />
         ))}
-        {st.data && !items.length ? <Empty>Nothing matches “{debounced}”.</Empty> : null}
+        {st.data && !items.length ? <Empty><b>Nothing matches</b>{debounced ? '“' + debounced + '” is not an item number, name or nickname.' : 'No items yet.'}</Empty> : null}
       </div>
     </Sheet>
   );
@@ -186,10 +213,9 @@ export function FilePick(p: { kind: 'indent' | 'quotation' | 'invoice'; files: U
     <div className="files">
       {p.files.map((f) => <Thumb key={f.id} file={f} onRemove={() => p.onChange(p.files.filter((x) => x.id !== f.id))} />)}
       {p.files.length < (p.max || 6) ? (
-        <label className={'addfile' + (busy ? ' busy' : '')}>
+        <label className={'slot' + (busy ? ' busy' : '')}>
           <input ref={input} type="file" accept={p.video ? 'image/*,video/*' : 'image/*,application/pdf'} capture={p.kind === 'invoice' ? 'environment' : undefined} multiple={p.kind !== 'invoice'} hidden onChange={(e) => pick(e.target.files)} />
-          <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></svg>
-          <span>{busy ? 'Sending…' : (p.label || (p.video ? 'Photo or video' : 'Photo'))}</span>
+          {busy ? <><span className="spin sm" /> Sending…</> : <>＋ {p.label || (p.video ? 'Photo or video' : 'Photo')}</>}
         </label>
       ) : null}
     </div>
@@ -210,7 +236,7 @@ export const Files = (p: { files: { id: string; name: string; mime: string }[] }
 
 /* ------------------------------------------------------- small bits -- */
 export const Tabs = <T extends string>(p: { value: T; onChange: (v: T) => void; options: [T, string][] }) => (
-  <div className="seg" role="tablist">{p.options.map(([v, label]) => <button key={v} role="tab" aria-selected={p.value === v} className={p.value === v ? 'on' : ''} onClick={() => p.onChange(v)}>{label}</button>)}</div>
+  <div className="ctrl-bar noprint" style={{ marginBottom: 0 }}><div className="seg" role="tablist">{p.options.map(([v, label]) => <button key={v} type="button" role="tab" aria-selected={p.value === v} className={p.value === v ? 'on' : ''} onClick={() => p.onChange(v)}>{label}</button>)}</div></div>
 );
 export const statusTone = (s: string): 'ok' | 'warn' | 'bad' | 'info' | 'mute' =>
   (/^(fulfilled|received|done|resolved|approved|final|closed)$/.test(s) ? 'ok' : /^(cancelled|sent_back)$/.test(s) ? 'bad' : /^(awaiting|attending|dispatched|ordered)$/.test(s) ? 'info' : /^(open|pending|planned|draft)$/.test(s) ? 'warn' : 'mute');

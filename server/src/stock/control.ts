@@ -2,7 +2,7 @@
  * What the top level sees: flags and their history, the one-screen overview,
  * consumption alerts, the log, and the module's settings.
  */
-import { type Db, type Who, need, one, all, text, log, must, flag, settings, putSetting, DEFAULTS } from './core.js';
+import { type Db, type Who, need, one, all, text, log, must, may, flag, settings, putSetting, DEFAULTS } from './core.js';
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -203,4 +203,65 @@ export async function archive(c: Db): Promise<Record<string, unknown[]>> {
     out[t] = await all(c, 'SELECT * FROM ' + t.replace(/[^a-z0-9_]/g, ''));
   }
   return out;
+}
+
+/* ------------------------------------------------- the first screen -- */
+
+export interface Kpi { label: string; value: number; sub: string; href: string; bad?: boolean }
+
+/** The four figures a person sees first: what is waiting for someone in their role. */
+export async function home(c: Db, who: Who): Promise<{ kpis: Kpi[] }> {
+  const n = async (sql: string, params: unknown[] = []) => Number((await one<{ n: number }>(c, sql, params))!.n) || 0;
+  const out: Kpi[] = [];
+  const add = (k: Kpi) => { if (!out.some((x) => x.label === k.label)) out.push(k); };
+  const low = () => n(`SELECT count(*)::int AS n FROM st_items i JOIN st_stock s ON s.item_id = i.id WHERE i.active AND i.min_qty > 0 AND (s.on_hand - s.reserved) < i.min_qty`);
+  const awaiting = () => n(`SELECT count(*)::int AS n FROM st_orders WHERE status = 'awaiting'`);
+  const breakdowns = () => n(`SELECT count(*)::int AS n FROM st_breakdowns WHERE status IN ('open','attending')`);
+  const onWay = () => n(`SELECT count(*)::int AS n FROM st_orders WHERE status = 'dispatched'`);
+
+  if (who.control) {
+    const f = await n('SELECT count(*)::int AS n FROM st_flags WHERE closed_at IS NULL');
+    add({ label: 'Open flags', value: f, sub: f ? 'Need looking into' : 'Nothing is flagged', href: '#/flags', bad: f > 0 });
+    add({ label: 'Waiting for approval', value: await awaiting(), sub: 'Orders with quotations', href: '#/orders' });
+    const b = await breakdowns();
+    add({ label: 'Active breakdowns', value: b, sub: 'Open or being attended', href: '#/breakdowns', bad: b > 0 });
+    add({ label: 'Low stock', value: await low(), sub: 'Items below their minimum', href: '#/items' });
+  }
+  if (may(who, 'store')) {
+    const q = await n(`SELECT count(*)::int AS n FROM st_indents WHERE status = 'open'`);
+    const red = await n(`SELECT count(*)::int AS n FROM st_indents WHERE status = 'open' AND slip = 'red'`);
+    add({ label: 'Indents to issue', value: q, sub: red ? red + ' red slip' + (red > 1 ? 's' : '') + ' first' : 'No red slips', href: '#/queue', bad: red > 0 });
+    add({ label: 'On the way', value: await onWay(), sub: 'Orders to receive', href: '#/receive' });
+    const inv = await n('SELECT count(*)::int AS n FROM st_receipts WHERE invoice_file_id IS NULL');
+    add({ label: 'Invoices due', value: inv, sub: 'Receipts with no invoice yet', href: '#/invoices' });
+    add({ label: 'Low stock', value: await low(), sub: 'Items below their minimum', href: '#/items' });
+  }
+  if (may(who, 'purchase')) {
+    add({ label: 'Items to order', value: await n(`SELECT count(*)::int AS n FROM st_purchase_list_lines WHERE status = 'pending'`), sub: 'On lists from the store', href: '#/buy' });
+    add({ label: 'Waiting for approval', value: await awaiting(), sub: 'Orders with quotations', href: '#/orders' });
+    add({ label: 'To dispatch', value: await n(`SELECT count(*)::int AS n FROM st_orders WHERE status = 'approved'`), sub: 'Approved orders', href: '#/orders' });
+    add({ label: 'On the way', value: await onWay(), sub: 'Dispatched, not yet received', href: '#/orders' });
+  }
+  if (may(who, 'approver')) add({ label: 'Waiting for approval', value: await awaiting(), sub: 'Quotations to decide', href: '#/orders' });
+  if (may(who, 'guard')) {
+    add({ label: 'Gate entries today', value: await n(`SELECT count(*)::int AS n FROM st_gate_entries WHERE guard_id = $1 AND at >= date_trunc('day', now())`, [who.id]), sub: 'Made by you', href: '#/gate' });
+    add({ label: 'Waiting for the store', value: await n(`SELECT count(*)::int AS n FROM st_gate_entries WHERE guard_id = $1 AND kind = 'store' AND receipt_id IS NULL`, [who.id]), sub: 'Your entries not received yet', href: '#/gate' });
+    add({ label: 'Scrap sales today', value: await n(`SELECT count(*)::int AS n FROM st_scrap_sales WHERE guard_id = $1 AND at >= date_trunc('day', now())`, [who.id]), sub: 'Recorded by you', href: '#/scrap-sale' });
+  }
+  if (may(who, 'maintenance')) {
+    const b = await breakdowns();
+    add({ label: 'Active breakdowns', value: b, sub: 'Open or being attended', href: '#/breakdowns', bad: b > 0 });
+    add({ label: 'Maintenance planned', value: await n(`SELECT count(*)::int AS n FROM st_maintenance WHERE status = 'planned'`), sub: 'Logged, not done yet', href: '#/maintenance' });
+  }
+  if (may(who, 'store_manager')) {
+    add({ label: 'Low stock', value: await low(), sub: 'Items below their minimum', href: '#/items' });
+    add({ label: 'Audit open', value: await n(`SELECT count(*)::int AS n FROM st_audits WHERE status = 'open'`), sub: 'Count and close it', href: '#/audit' });
+    add({ label: 'Spot check open', value: await n(`SELECT count(*)::int AS n FROM st_spot_checks WHERE status = 'open'`), sub: 'A few items to count', href: '#/spot' });
+  }
+  if (may(who, 'indent') || may(who, 'maintenance')) {
+    add({ label: 'My open indents', value: await n(`SELECT count(*)::int AS n FROM st_indents WHERE raised_by = $1 AND status = 'open'`, [who.id]), sub: 'Waiting at the store', href: '#/mine' });
+    const tc = await n(`SELECT count(*)::int AS n FROM st_issues x JOIN st_indents i ON i.id = x.indent_id WHERE i.raised_by = $1 AND x.confirmed_at IS NULL`, [who.id]);
+    add({ label: 'To confirm', value: tc, sub: 'Issued to you, not confirmed', href: '#/mine', bad: tc > 0 });
+  }
+  return { kpis: out.slice(0, 4) };
 }

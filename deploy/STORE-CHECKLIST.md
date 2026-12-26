@@ -12,7 +12,7 @@ trial copy starts empty; nothing you do there reaches the plant.
 Make these users under **Users** (any password of six characters or more).
 For the last five, tick **No production forms**:
 
-| Username | Production role | Store roles to tick (Store app > People and roles) |
+| Username | Production role | Store roles to tick (the Store block on the same user) |
 |---|---|---|
 | `sup1` | supervisor, all forms | none needed |
 | `sup2` | supervisor, all forms | none needed |
@@ -35,8 +35,8 @@ part has failed.
 1. Sign in as `guard1`. You land in **Store** and the app list offers nothing
    else.
 2. Sign in as an operator with no store role. There is no Store tile.
-3. As `admin`, People and roles: try to tick Store person and Store manager on
-   the same person. The second is greyed out, with the reason.
+3. As `admin`, Users: open a person and try to tick Store person and Store
+   manager together. The second is greyed out, with the reason.
 4. Sign in to Forms as `sup1`, open the app list: Store is there, and opens
    without asking for the password again.
 
@@ -159,4 +159,5 @@ part has failed.
 - `./go-live.sh` copies the database before it updates. If the app does not
   come back, the script says so and points to "Undoing an update" in
   `deploy/BACKUP.md`.
-- Nobody sees the Store app until you tick a role for them.
+- Nobody sees the Store app until you tick a role for them on their user in
+  the admin panel.

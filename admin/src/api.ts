@@ -77,6 +77,8 @@ export interface User {
   mkt: MktUser | null;
   /** Their Container Tracker account, if any. */
   trk: MktUser | null;
+  /** What they do in the Store app. Only sent to those who may set it. */
+  store?: string[];
 }
 export interface AuditEntry {
   id: string; at: string; actor: string; action: string; tab: string | null; row_no: number | null;

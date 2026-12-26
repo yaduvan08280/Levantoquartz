@@ -150,7 +150,53 @@ test('roles that check each other cannot be one person', async () => {
   await assert.rejects(core.setRoles('admin', 'store1', ['store', 'purchase']), /cannot be the same person/);
   await assert.rejects(core.setRoles('admin', 'guard1', ['guard', 'store']), /cannot be the same person/);
   await assert.rejects(core.setRoles('admin', 'oper1', ['approver']), /Only an administrator/);
-  await refused(403, 'admin2', 'POST', '/control/people/store1/roles', { roles: [] });
+});
+
+test('store roles are set on the person in the admin panel, by the top administrators only', async () => {
+  /* The admin panel's own sign-in, for the top administrator and for an ordinary admin. */
+  await commit(() => {
+    const t = wb.tab(String(rt.global('FORMS_CFG').USERS_TAB))!;
+    for (let r = 2; r <= t.lastRow(); r++) if (String(t.get(r, 1)) === 'admin2') t.set(r, 3, 'ALL');
+    setPassword('admin2', 'admin2-pass-1');
+  });
+  const signIn = async (username: string, password: string) =>
+    JSON.parse((await app.inject({ method: 'POST', url: '/api/login', payload: { username, password } })).body).store['levanto.admin.token'] as string;
+  const top = await signIn('admin', 'owner-pass-1'), plain = await signIn('admin2', 'admin2-pass-1');
+  assert.ok(top && plain);
+  const panel = async (token: string, method: 'GET' | 'POST' | 'PATCH', url: string, body?: unknown) => {
+    const r = await app.inject({ method, url: '/api/admin' + url, headers: { authorization: 'Bearer ' + token }, payload: body as any });
+    return { status: r.statusCode, json: JSON.parse(r.body) };
+  };
+  /* The page is told the roles and which of them clash; each person carries theirs. */
+  const page = await panel(top, 'GET', '/users');
+  assert.deepEqual(page.json.store.roles.map((r: any) => r.id).sort(), ['approver', 'guard', 'indent', 'maintenance', 'purchase', 'store', 'store_manager']);
+  assert.deepEqual(page.json.users.find((u: any) => u.username === 'store1').store, ['store']);
+  /* Roles that check each other are refused, and nothing is saved. */
+  const clash = await panel(top, 'PATCH', '/users/store1', { store: { roles: ['store', 'store_manager'] } });
+  assert.equal(clash.status, 400);
+  assert.match(clash.json.error, /cannot be the same person/);
+  assert.deepEqual(await core.rolesOf('store1'), ['store']);
+  assert.equal((await panel(top, 'PATCH', '/users/oper1', { store: { roles: ['approver'] } })).status, 400, 'quotations only go to an administrator');
+  /* Given and taken away. */
+  const given = await panel(top, 'PATCH', '/users/oper1', { store: { roles: ['indent'] } });
+  assert.equal(given.status, 200, JSON.stringify(given.json));
+  assert.deepEqual(given.json.users.find((u: any) => u.username === 'oper1').store, ['indent']);
+  assert.equal((await panel(top, 'PATCH', '/users/oper1', { store: { roles: [] } })).status, 200);
+  assert.deepEqual(await core.rolesOf('oper1'), []);
+  /* A new person with no production forms and a store role, in one go. */
+  const made = await panel(top, 'POST', '/users', { username: 'guard2', display: 'Girdhari Guard', password: 'gate-pass-2', role: 'operator', forms: 'NONE', store: { roles: ['guard'] } });
+  assert.equal(made.status, 200, JSON.stringify(made.json));
+  assert.deepEqual(await core.rolesOf('guard2'), ['guard']);
+  const first = JSON.parse((await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'guard2', password: 'gate-pass-2' } })).body);
+  assert.deepEqual(first.apps, ['store']);
+  /* An ordinary admin is not shown store roles and cannot set them. */
+  const theirs = await panel(plain, 'GET', '/users');
+  assert.equal(theirs.json.store, null);
+  assert.ok(theirs.json.users.every((u: any) => u.store === undefined));
+  assert.equal((await panel(plain, 'PATCH', '/users/store1', { store: { roles: [] } })).status, 403);
+  assert.deepEqual(await core.rolesOf('store1'), ['store']);
+  /* Nor is there any way to set them from inside the Store app. */
+  assert.equal((await call('admin', 'POST', '/control/people/store1/roles', { roles: [] })).status, 404);
 });
 
 test('item master: fields, search by number, name and slang, permissions', async () => {

@@ -111,8 +111,7 @@
     '#levApps svg{width:21px;height:21px;fill:currentColor}' +
     /* on the dark headers (forms, admin) and on the light ones (dashboard, Marketing) */
     '#levApps.forms,#levApps.admin{background:rgba(255,255,255,.1);color:#F2C14E}#levApps.forms{margin-right:6px}#levApps.admin{margin-right:4px}' +
-    '#levApps.store{background:rgba(255,255,255,.1);color:#F2C14E}' +
-    '#levApps.dash,#levApps.mkt,#levApps.trk{background:#232220;color:#F2C14E}#levApps.dash{margin-left:auto}#levApps.mkt,#levApps.trk{margin-left:auto;margin-right:8px}' +
+    '#levApps.dash,#levApps.mkt,#levApps.trk,#levApps.store{background:#232220;color:#F2C14E}#levApps.dash{margin-left:auto}#levApps.mkt,#levApps.trk,#levApps.store{margin-left:auto;margin-right:8px}' +
     '#levApps:active{transform:scale(.94)}' +
     /* The same links inside each app's own menu are now redundant on a phone. */
     'html.lev-apps [data-lev-switch],html.lev-apps .lev-applink{display:none!important}' +

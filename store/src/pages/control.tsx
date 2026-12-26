@@ -154,7 +154,6 @@ export function Overview() {
             <Btn kind="ghost" onClick={() => go('#/flags')}>Flags</Btn>
             <Btn kind="ghost" onClick={() => go('#/log')}>Log</Btn>
             <Btn kind="ghost" onClick={() => go('#/gate-register')}>Gate register</Btn>
-            <Btn kind="ghost" onClick={() => go('#/people')}>People and roles</Btn>
             <Btn kind="ghost" onClick={() => go('#/settings')}>Settings</Btn>
           </div>
         </>
@@ -402,88 +401,6 @@ export function GateRegister() {
   );
 }
 
-/* ---------------------------------------------------- people and roles -- */
-type RoleDef = { id: string; label: string };
-
-export function People() {
-  const s = useSession();
-  const st = useLoad<{ people: any[]; roles: RoleDef[]; clash: [string, string][] }>('/control/people');
-  const [q, setQ] = useState('');
-  const [edit, setEdit] = useState<any>(null);
-  const roles = st.data?.roles || [];
-  const label = (id: string) => roles.find((r) => r.id === id)?.label || words(id);
-  const needle = q.trim().toLowerCase();
-  const list = (st.data?.people || []).filter((u) => !needle || String(u.name).toLowerCase().includes(needle) || String(u.username).toLowerCase().includes(needle));
-  return (
-    <Page title="People and roles" back>
-      <input className="inp" placeholder="Name or username" value={q} onChange={(e) => setQ(e.target.value)} />
-      <Loading state={st} />
-      <Card><div className="list">
-        {list.map((u) => (
-          <Row key={u.username} onClick={() => setEdit(u)} title={u.name || u.username}
-            sub={<>
-              {u.username} · {words(u.role)}
-              <span style={{ ...WRAP, marginTop: 6 }}>
-                {u.top ? <Badge tone="info">All access</Badge> : null}
-                {(u.roles || []).map((r: string) => <Badge key={r} tone="ok">{label(r)}</Badge>)}
-                {!u.top && !(u.roles || []).length ? <span>No store role</span> : null}
-                {u.telegram ? <Badge>Telegram</Badge> : null}
-              </span>
-            </>} />
-        ))}
-        {st.data && !list.length ? <Empty>{needle ? 'Nobody matches “' + q.trim() + '”.' : 'There are no active users.'}</Empty> : null}
-      </div></Card>
-      {edit ? <RolesSheet person={edit} roles={roles} clash={st.data?.clash || []} onClose={() => setEdit(null)}
-        onDone={() => { setEdit(null); st.reload(); s.refresh(); }} /> : null}
-    </Page>
-  );
-}
-
-function RolesSheet(p: { person: any; roles: RoleDef[]; clash: [string, string][]; onClose: () => void; onDone: () => void }) {
-  const u = p.person;
-  /* Quotations go only to administrators, so only they are offered that tick. */
-  const offered = p.roles.filter((r) => r.id !== 'approver' || u.role === 'admin');
-  const had: string[] = (u.roles || []).filter((r: string) => offered.some((o) => o.id === r));
-  const [picked, setPicked] = useState<string[]>(had);
-  const [refused, setRefused] = useState('');
-  const act = useAct();
-  const label = (id: string) => p.roles.find((r) => r.id === id)?.label || words(id);
-  const blocker = (id: string): string => {
-    for (const [a, b] of p.clash) {
-      if (a === id && picked.includes(b)) return b;
-      if (b === id && picked.includes(a)) return a;
-    }
-    return '';
-  };
-  const changed = picked.length !== had.length || picked.some((r) => !had.includes(r));
-  const save = () => act.run(async () => {
-    setRefused('');
-    try { await api.post('/control/people/' + encodeURIComponent(u.username) + '/roles', { roles: picked }); }
-    catch (e: any) { setRefused(String((e && e.message) || e)); throw e; }
-  }, 'Roles saved').then((ok) => { if (ok) p.onDone(); });
-  return (
-    <Sheet title={u.name || u.username} onClose={p.onClose} foot={<Btn big block kind="primary" busy={act.busy} disabled={!changed} onClick={save}>Save</Btn>}>
-      <div className="mute small">{u.username} · {words(u.role)}{u.telegram ? ' · Telegram connected' : ''}</div>
-      {/^sup/.test(String(u.role)) ? <div className="alert small">{words(u.role)}s can already raise green slips and report breakdowns.</div> : null}
-      <div className="list">
-        {offered.map((r) => {
-          const on = picked.includes(r.id), other = on ? '' : blocker(r.id);
-          return (
-            <div key={r.id}>
-              <label className="check" style={other ? { opacity: 0.55 } : undefined}>
-                <input type="checkbox" checked={on} disabled={!!other} onChange={() => setPicked((x) => (on ? x.filter((y) => y !== r.id) : x.concat(r.id)))} />
-                <span>{r.label}</span>
-              </label>
-              {other ? <div className="mute small" style={{ marginLeft: 32, marginBottom: 6 }}>Cannot be the same person as {label(other)}: one checks the other's work</div> : null}
-            </div>
-          );
-        })}
-      </div>
-      {refused ? <div className="alert bad">{refused}</div> : null}
-    </Sheet>
-  );
-}
-
 /* ----------------------------------------------------------- settings -- */
 const RULES: { key: string; label: string; decimal?: boolean; min: number; max: number }[] = [
   { key: 'confirmHours', label: 'Hours before an unconfirmed issue is flagged', min: 1, max: 720 },
@@ -495,7 +412,6 @@ const RULES: { key: string; label: string; decimal?: boolean; min: number; max: 
   { key: 'spotItems', label: 'Items in each spot check', min: 1, max: 50 },
   { key: 'auditDay', label: 'Day of the month the audit opens', min: 1, max: 28 }
 ];
-
 export function Settings() {
   const st = useLoad<any>('/control/settings');
   const d = st.data;
@@ -576,7 +492,7 @@ function BotCard(p: { bot: { set?: boolean; username?: string; tokenEnd?: string
           <Btn big block kind="primary" busy={act.busy} disabled={!token.trim()} onClick={save}>Save</Btn>
         </>
       )}
-      <span className="mute small">Quotations go to the administrators ticked “Receives quotations” under People and roles. Each person connects their own Telegram from Menu &gt; Telegram.</span>
+      <span className="mute small">Quotations go to the administrators ticked “Receives quotations” on their user in the admin panel. Each person connects their own Telegram from Menu &gt; Telegram.</span>
       {removing ? (
         <Sheet title="Remove the Telegram bot" onClose={() => setRemoving(false)} foot={<Btn big block kind="bad" busy={act.busy} onClick={remove}>Remove the bot</Btn>}>
           <div className="alert warn">Alerts and quotations will stop arriving on Telegram. They will still show in the app.</div>
