@@ -22,11 +22,26 @@ export function NewIndent() {
   const [purpose, setPurpose] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [picking, setPicking] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanErr, setScanErr] = useState('');
+  const scanAct = useAct();
   const [files, setFiles] = useState<Uploaded[]>([]);
   const act = useAct();
   const p = parent.data ? (parent.data.breakdown || parent.data.maintenance) : null;
   const set = (key: number, patch: Partial<DraftLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
+  /* A scanned label adds its item to the list. The scan box stays open for the next one. */
+  const onScan = async (barcode: string) => {
+    setScanErr('');
+    const ok = await scanAct.run(async () => {
+      const r = await api.post<{ item: ItemLite }>('/scan', { barcode });
+      const same = (l: DraftLine) => !!l.item && l.item.id === r.item.id;
+      const dup = lines.some(same);
+      if (!dup) setLines((ls) => (ls.some(same) ? ls : ls.concat({ key: nextKey++, item: r.item, desc: '', qty: '', files: [] })));
+      toast(dup ? r.item.name + ' is already on the list' : 'Added: ' + r.item.name);
+    });
+    if (!ok) setScanErr('That label was not accepted. See the message, then scan again.');
+  };
   const send = () => act.run(async () => {
     const r = await api.post<{ indent: { id: number; code: string } }>('/indents', {
       slip, section_id: section, purpose, breakdown_id: slip === 'red' ? parentId : undefined, maintenance_id: slip === 'yellow' ? parentId : undefined,
@@ -82,10 +97,13 @@ export function NewIndent() {
           {!lines.length ? <Empty><b>Nothing added yet</b>Add each item you need, with its quantity.</Empty> : null}
           <div className="btnrow">
             <Btn kind="dark" onClick={() => setPicking(true)}>+ Add an item</Btn>
+            <Btn kind="ghost" onClick={() => { setScanErr(''); setScanning(true); }}>Scan a label</Btn>
             <Btn kind="ghost" onClick={() => setLines((ls) => ls.concat({ key: nextKey++, desc: '', qty: '', files: [] }))}>I don't know its name</Btn>
           </div>
         </Card>
       </Split>
+      {scanning ? <Scanner title="Scan the items you need" hint="Scan each item's label, one after another. Type the quantities afterwards." busy={scanAct.busy} error={scanErr}
+        onClose={() => setScanning(false)} onCode={onScan} /> : null}
       {picking ? <ItemPicker exclude={lines.filter((l) => l.item).map((l) => l.item!.id)} onClose={() => setPicking(false)}
         onPick={(it) => { setLines((ls) => ls.concat({ key: nextKey++, item: it, desc: '', qty: '', files: [] })); setPicking(false); }} /> : null}
     </Page>

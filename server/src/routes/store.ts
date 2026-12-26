@@ -152,6 +152,18 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     get('/shelves', async ({ who }) => { must(who, 'store', 'store_manager'); return { shelves: await all(pool, 'SELECT id, code, name, active, (SELECT count(*)::int FROM st_items i WHERE i.shelf_id = st_shelves.id AND i.active) AS items FROM st_shelves ORDER BY code') }; });
     post('/shelves', async ({ who, body }) => { must(who, 'store_manager'); return { shelf: await T_((c) => S.saveShelf(c, who, body)) }; });
 
+    /* A label scanned while an indent is being written: which item it is. Giving an
+       item out is another call (below), checked against the indent itself. */
+    post('/scan', async ({ who, body }) => {
+      must(who, 'indent', 'maintenance', 'store');
+      const hit = await T_((c) => S.scanCode(c, body.barcode));
+      need(hit, 'That label is not a store item.', 404);
+      need(hit!.type === 'item', 'That is a shelf label. Scan the label on the item itself.', 409);
+      const it: any = { ...(hit as any).item };
+      need(it.active, it.name + ' is no longer in use.', 409);
+      if (!S.seesStock(who)) { delete it.on_hand; delete it.reserved; delete it.available; delete it.min_qty; delete it.max_qty; }
+      return { item: it };
+    });
     get('/items', async ({ who, query }) => ({ items: await T_((c) => S.searchItems(c, who, { q: query.q, low: query.low === '1', all: query.all === '1' && may(who, 'store_manager'), limit: query.limit })) }));
     get('/items/:id', async (x) => {
       const { who } = x;

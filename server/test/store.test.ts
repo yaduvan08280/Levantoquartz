@@ -265,6 +265,10 @@ test('green slip: several items, purpose required, issue by scan only, original 
   const g = items['GLV-01'], b = items['BRG-6204'];
   await refused(400, 'sup1', 'POST', '/indents', { slip: 'green', section_id: sections.Pressing, purpose: '', lines: [{ item_id: g.id, qty: 2 }] }, /what the items are for/);
   await refused(403, 'store1', 'POST', '/indents', { slip: 'green', section_id: sections.Pressing, purpose: 'x', lines: [{ item_id: g.id, qty: 2 }] });
+  /* While writing an indent a label can be scanned to add its item; a shelf label or a stranger's code is not one. */
+  assert.equal((await ok('sup1', 'POST', '/scan', { barcode: g.barcode })).item.item_no, 'GLV-01');
+  await refused(404, 'sup1', 'POST', '/scan', { barcode: 'NOT-A-LABEL' }, /not a store item/);
+  await refused(403, 'guard1', 'POST', '/scan', { barcode: g.barcode });
   const ind = await greenSlip('sup1', [{ item_id: g.id, qty: 10 }, { desc: 'round thing for the press motor', qty: 1 }]);
   assert.match(ind.code, /^GS-\d{6}$/);
   assert.ok((await ok('store1', 'GET', '/notifications')).notifications.some((n: any) => n.title.includes(ind.code)));
