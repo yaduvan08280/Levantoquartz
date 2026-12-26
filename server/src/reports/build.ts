@@ -110,7 +110,7 @@ function abc(list: Slab[]): Abc {
   for (const s of list) if (s.qc && s.qc.abc) o[s.qc.abc]++;
   return o;
 }
-const NOT_COUNTED = 'Only grades A, B and C are counted; A#, B#, C#, Sample and E are left out.';
+const NOT_COUNTED = 'Only grades A, B and C are counted; A#, B#, C#, Sample, E and Repolish Required are left out.';
 
 /* ------------------------------------------------------------ polishing -- */
 export function polishingReport(day: string, slabs = readSlabs()): Built {

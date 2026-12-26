@@ -222,6 +222,7 @@ python3 tools/verify_import.py "/path/to/New Base.xlsx"   # every imported cell 
 npx tsx test/parity-computed.ts   # computed columns vs. the sheet's own formula results (run right after an import)
 npx tsx test/smoke.ts             # every read call, every form, with timings
 npx tsx test/lifecycle.ts         # one slab through all stages (writes test rows — dev database only)
+npx tsx test/dispatch.ts          # the Dispatch app and the repolish round (fills its own data — empty database only)
 ```
 
 ## Safeguards
@@ -307,6 +308,39 @@ Domestic Marketing does. The **Data** tab was added here.
   reproduced in `server/src/store/computed.ts` and stays live.
 - Its five-minute deadline check (`cronTick`) is registered by the app
   itself on first open and run by the scheduler.
+
+## Dispatch app
+
+`/dispatch` (source in `dispatch/`, built into `server/public/dispatch/`; calls in
+`server/src/routes/dispatch.ts`). It uses the forms app's sign-in. Which of its screens a
+person has is ticked on the admin panel's **Users** page; admins have all of them.
+
+- **Dispatch**: the Dispatch form filled by a handheld scanner. A scan fills the empty
+  row and the next one opens; the grade starts on what Q.C. recorded and can be changed.
+  Refused: a slab already on the list, already dispatched, marked for repolish, not
+  through Q.C., or not in the records. It is saved by the Dispatch form's own writer, so
+  the rows and the "Grade Changed" record are the same. An unfinished list is kept on
+  the device.
+- **Stock verification**: the stock by design and size, and how much of it has been
+  scanned. One runs at a time, with any number of scanners. "Count only slabs graded on
+  or after" leaves out old slabs that left before dispatch was recorded in the app.
+  Kept on the tabs *Stock Verifications*, *Stock Verification Scans* and
+  *Stock Verification Missing*. It never changes a slab's own records.
+- **Repolish**: `Repolish Required` is an answer of the Q.C. form's grade list. The slab
+  leaves the dispatch lists (here and in the forms app) and waits on this screen;
+  scanning it (tab *Repolish Scans*) puts it back on the Q.C. form. Every inspection
+  stays as its own Q.C. row and the latest one counts, on the dashboard too. The rules
+  are in `server/legacy/FormsRepolish.gs`.
+- **Labels**: a saved Q.C. entry prints three labels, 75 × 15 mm, Code 128 with the slab
+  number under it (`server/extras/slab-labels.js`, `qc-labels.js`). This screen prints
+  them again, and for stock made before there were labels.
+
+Printing goes through the browser, on the computer the label printer is connected to:
+choose that printer once, with paper 75 × 15 mm, no margins, scale 100%. Chrome started
+with `--kiosk-printing` prints to the default printer without asking. On a phone the
+person taps **Print 3 labels**, and the phone needs a printer it can reach.
+
+A scanner must be in keyboard mode (the usual setting) and read Code 128.
 
 ## Installing it as an app
 

@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { rt, run, runApp, commit } from '../app.js';
+import { rt, wb, run, runApp, commit } from '../app.js';
+import { screensOf } from '../dispatch/access.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { prepare, settle, passwordOk } from '../passwords.js';
 import { SIDES } from '../people.js';
@@ -135,6 +136,7 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', chip: 'DB', ic: '▦' },
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Field sales: visits, customers, orders', chip: 'MK', ic: '◈' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', chip: 'CT', ic: '▤' },
+    disp:  { url: '/dispatch', label: 'Dispatch', hint: 'Scan slabs out, verify stock, repolish', chip: 'DP', ic: '⇥' },
     admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', chip: 'AD', ic: '⚙' }
   };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
@@ -259,7 +261,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
   /* ---- the site as an installable app (Android, Windows, iPhone) ---- */
   const extra = (name: string) => fs.readFileSync(path.join(config.root, 'extras', name));
   app.get('/manifest.webmanifest', async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('application/manifest+json; charset=utf-8').send(JSON.stringify({
-    name: 'Levanto', short_name: 'Levanto', description: 'Levanto Quartz — production forms, dashboard, marketing and container tracking',
+    name: 'Levanto', short_name: 'Levanto', description: 'Levanto Quartz — production forms, dashboard, marketing, container tracking and dispatch',
     id: '/start', start_url: '/start', scope: '/', display: 'standalone', orientation: 'any',
     background_color: '#121110', theme_color: '#121110', lang: 'en',
     icons: [
@@ -269,7 +271,8 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     ],
     shortcuts: [
       { name: 'Forms', url: '/' }, { name: 'Dashboard', url: '/dashboard' },
-      { name: 'Marketing', url: '/marketing' }, { name: 'Containers', url: '/tracker' }
+      { name: 'Marketing', url: '/marketing' }, { name: 'Containers', url: '/tracker' },
+      { name: 'Dispatch', url: '/dispatch' }
     ]
   })));
   app.get('/icons/:name', async (req, reply) => {
@@ -309,6 +312,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       const m = side.user(u.username);
       if (m && m.active && m.linked) apps.push(side.key);
     }
+    if (screensOf(wb, u.username, u.role).length) apps.push('disp');
     if (u.role === 'admin') apps.push('admin');
     return { ok: true, role: u.role, apps };
   });
@@ -347,6 +351,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       await settle(username, password, pass);
       if (token) await identify({ token });           // good for SESSION_DAYS from the start
       if (token && (rt.call('fAssigned_', [u.assigned]) as string[]).length) { store.sw_tok = token; apps.push('forms'); }
+      if (store.sw_tok && screensOf(wb, u.username, u.role).length) apps.push('disp');   // it uses the forms' own sign-in
       const dash = dashValue(u.username);
       if (dash) { store.slabworksKey = dash; apps.push('dash'); }
       for (const side of SIDES) {
@@ -375,7 +380,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(401).send({ ok: false, error: known ? 'Your account has no app assigned yet. Ask your administrator.' : 'Wrong username or password.' });
     }
     attempt.succeeded();
-    const order = ['forms', 'dash', 'mkt', 'trk', 'admin'];
+    const order = ['forms', 'dash', 'mkt', 'trk', 'disp', 'admin'];
     return { ok: true, name, apps: order.filter((a) => apps.indexOf(a) !== -1), store };
   });
 

@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import { config } from './config.js';
 import { formsRoutes } from './routes/forms.js';
 import { adminRoutes } from './routes/admin.js';
+import { dispatchRoutes } from './routes/dispatch.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { ssoRoutes } from './routes/sso.js';
 import { monoRoutes } from './routes/mono.js';
@@ -71,6 +72,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(marketingRoutes);
   await app.register(monoRoutes);
   await app.register(adminRoutes);
+  await app.register(dispatchRoutes);
 
   if (fs.existsSync(config.adminDir)) {
     await app.register(fastifyStatic, { root: config.adminDir, prefix: '/admin/', decorateReply: false, redirect: true });

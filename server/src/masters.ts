@@ -314,6 +314,9 @@ export class Masters {
       const m = keep.get(k);
       if (m) for (const [v, w] of m) d.keep.set(v, w);
     }
+    /* This answer is what the Repolish tab and the Dispatch list go by. */
+    const qcGrades = byArray.get(F.QC_GRADE);
+    if (qcGrades) qcGrades.keep.set(norm(g.FORMS_REPOLISH.word), 'It is what sends a slab to the Repolish tab of the Dispatch app.');
     const out = new Map<string, Def>();
     for (const d of all.concat(sheets)) if (d.uses.length && !out.has(d.id)) out.set(d.id, d);
     this.pairUses = pairUses;

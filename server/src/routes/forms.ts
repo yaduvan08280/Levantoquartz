@@ -60,6 +60,9 @@ function lateBundleSlabs(bundle: string): string[] {
   return [];
 }
 
+/* A saved Q.C. entry prints the slab's barcode labels (extras/qc-labels.js). */
+const QC_LABELS = '\n<script src="/slab-labels.js"></script><script src="/qc-labels.js"></script>';
+
 let template: { head: string; tail: string } | null = null;
 
 function escHtml(s: string): string {
@@ -71,7 +74,7 @@ function buildTemplate(): { head: string; tail: string } {
   let page = read('FormsPage.html');
   const title = String((rt.global('FORMS_CFG') || {}).APP_TITLE || 'Slabworks Production Forms');
   page = page.replace(/<\?!=\s*formsInclude\('FormsCss'\);?\s*\?>/, () => '<title>' + escHtml(title) + '</title>\n' + ssoSnippet('forms') + '\n' + read('FormsCss.html'));
-  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html'));
+  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html') + QC_LABELS);
   const marker = /<\?!=\s*deepLink\s*\?>/;
   const m = marker.exec(page);
   if (!m) throw new Error('FormsPage.html: deep-link marker not found');

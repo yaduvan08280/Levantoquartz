@@ -179,7 +179,9 @@ var FOPT = {
   CAL_DEFECTS: ['Perfect', 'Paperdeep', 'Bend', 'Low Corner Thickness',
                 'Cavity', 'Crack'],
 
-  QC_GRADE: ['A', 'B', 'C', 'A#', 'B#', 'C#', 'Sample', 'E'],
+  /* The last one is not a grade: it sends the slab to repolish, out of the
+     Dispatch list and back to this form once scanned (FormsRepolish.gs). */
+  QC_GRADE: ['A', 'B', 'C', 'A#', 'B#', 'C#', 'Sample', 'E', 'Repolish Required'],
 
   /* Dispatch grades. Deliberately NOT QC_GRADE: Q.C. Final also records C#
      and Sample, which never leave the plant in a container. A slab whose QC

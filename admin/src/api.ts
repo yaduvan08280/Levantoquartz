@@ -73,6 +73,8 @@ export interface User {
   super: boolean; superFixed: boolean;
   /** Has an account on the production side (forms, dashboard, admin panel). */
   prod: boolean;
+  /** Screens of the Dispatch app ticked for them (admins have every one). */
+  dispatch: string[];
   /** Their Domestic Marketing account, if any. */
   mkt: MktUser | null;
   /** Their Container Tracker account, if any. */

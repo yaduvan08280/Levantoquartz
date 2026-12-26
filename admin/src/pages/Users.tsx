@@ -10,6 +10,8 @@ interface Draft {
   /* marketing */
   mkt: boolean; hadMkt: boolean; mktActive: boolean; mktLinked: boolean; mktRole: string; mktMobile: string; mktAreas: string; join: boolean;
   /* container tracker */
+  /* the Dispatch app: which of its screens */
+  dispatch: string[];
   trk: boolean; hadTrk: boolean; trkLinked: boolean; trkRole: string; trkMobile: string; trkSteps: string[]; joinTrk: boolean;
   /* a same-named account in another app: 'same' joins it, 'other' gives it a username of its own */
   mktWho: '' | 'same' | 'other'; mktNewName: string; trkWho: '' | 'same' | 'other'; trkNewName: string;
@@ -34,6 +36,7 @@ const TRK_HELP: Record<string, string> = {
 
 interface Mkt { ready: boolean; roles: Record<string, string> }
 interface Trk { ready: boolean; roles: Record<string, string>; steps: [string, string][] }
+interface Screen { key: string; title: string; hint: string }
 
 export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
@@ -41,6 +44,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [roles, setRoles] = useState<string[]>([]);
   const [mkt, setMkt] = useState<Mkt>({ ready: false, roles: {} });
   const [trk, setTrk] = useState<Trk>({ ready: false, roles: {}, steps: [] });
+  const [screens, setScreens] = useState<Screen[]>([]);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
   const [show, setShow] = useState<'active' | 'all'>('active');
@@ -60,6 +64,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
         seen.current = sig;
         setUsers(r.users); setForms(r.forms); setRoles(r.roles);
         setMkt(r.marketing || { ready: false, roles: {} }); setTrk(r.tracker || { ready: false, roles: {}, steps: [] });
+        setScreens((r.dispatch && r.dispatch.screens) || []);
       }
       if (!quiet) setError('');
       return r.users;
@@ -105,6 +110,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     mktRole: u.mkt?.role || 'exec', mktMobile: u.mkt?.mobile || '', mktAreas: u.mkt?.areas || '', join: false,
     trk: inTrk(u), hadTrk: !!u.trk, trkLinked: !!u.trk && u.trk.linked,
     trkRole: u.trk?.role || 'user', trkMobile: u.trk?.mobile || '', trkSteps: u.trk?.steps || [], joinTrk: false,
+    dispatch: u.dispatch || [],
     mktWho: '', mktNewName: u.username + '.mkt', trkWho: '', trkNewName: u.username + '.ct'
   });
   const add = () => setDraft({
@@ -113,6 +119,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     super: false, superFixed: false, telegramLinked: false, unlinkTelegram: false,
     mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false,
     trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false,
+    dispatch: [],
     mktWho: '', mktNewName: '', trkWho: '', trkNewName: ''
   });
 
@@ -149,6 +156,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
                     {!u.active && <span className="pill gone">inactive</span>}
                     {!u.hasPassword && <span className="pill warn">no password</span>}
                     <div className="sub">{u.all ? 'All forms' : u.forms.length ? u.forms.map((k) => title[k] || k).join(', ') : 'No forms'}</div>
+                    {u.role !== 'admin' && (u.dispatch || []).length > 0 && <div className="sub">Dispatch app: {u.dispatch.map((k) => (screens.find((x) => x.key === k) || { title: k }).title).join(', ')}</div>}
                   </>}
                 </td>
                 <td className="wrap">
@@ -175,14 +183,14 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
           </tbody>
         </table>
       </section>
-      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk}
+      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk} screens={screens}
         onClose={() => setDraft(null)} onSaved={(l) => { seen.current = ''; setUsers(l); setDraft(null); }} />}
     </>
   );
 }
 
-function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }: {
-  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk;
+function Editor({ draft, me, isSuper, forms, roles, mkt, trk, screens, onClose, onSaved }: {
+  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk; screens: Screen[];
   onClose: () => void; onSaved: (users: User[]) => void;
 }) {
   const [d, setD] = useState<Draft>(draft);
@@ -228,7 +236,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
         : trk.ready && (d.trk || d.hadTrk)
         ? (d.trk ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps } : { access: false })
         : undefined;
-      const prodPart = { role: d.role, all: d.all, forms: d.forms };
+      const prodPart = { role: d.role, all: d.all, forms: d.forms, dispatch: d.dispatch };
       let r;
       if (d.isNew) {
         r = await api('/users', { method: 'POST', json: {
@@ -317,6 +325,21 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, onClose, onSaved }
               )}
             </>}
           </fieldset>
+
+          {d.prod && (
+            <fieldset className={d.role === 'admin' || d.dispatch.length ? '' : 'offset'}>
+              <legend>Dispatch — scanning slabs</legend>
+              {d.role === 'admin'
+                ? <p className="muted" style={{ margin: 0 }}>Admins can open every screen of the Dispatch app.</p>
+                : screens.map((x) => (
+                  <label key={x.key} className="check">
+                    <input type="checkbox" checked={d.dispatch.includes(x.key)}
+                      onChange={() => set({ dispatch: d.dispatch.includes(x.key) ? d.dispatch.filter((k) => k !== x.key) : d.dispatch.concat(x.key) })} />
+                    <span><b>{x.title}</b><i className="hint">{x.hint}</i></span>
+                  </label>
+                ))}
+            </fieldset>
+          )}
 
           <fieldset className={d.mkt ? '' : 'offset'}>
             <legend>Marketing — field sales</legend>

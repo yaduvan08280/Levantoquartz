@@ -1,0 +1,162 @@
+/* The Dispatch app, end to end through the real server: Q.C. → repolish →
+   scan → Q.C. again → dispatch, everything a load must refuse, who may do
+   what, and a stock verification from start to finish.
+
+   Dev tool. It SEEDS its own slabs, so it only runs on an empty database (or
+   one it seeded before):
+
+     DATABASE_URL=postgres://levanto:x@127.0.0.1:5432/disp npx tsx test/dispatch.ts
+     ... npx tsx test/dispatch.ts seed      only fill it, to look at the screens
+*/
+process.env.SCHEDULER = 'off';
+process.env.LOG = 'off';
+import assert from 'node:assert/strict';
+await import('../src/config.js');
+const { pool, migrate } = await import('../src/db.js');
+const { boot, rt, wb, commit, masters } = await import('../src/app.js');
+const { buildServer } = await import('../src/server.js');
+await migrate(); await boot();
+if ((wb.tab('Batching Form')?.rows.length || 0) > 1 && wb.kvGet('test', 'seeded') !== 'dispatch') {
+  console.error('This database holds data of its own. This test only runs on an empty one.');
+  process.exit(1);
+}
+
+const DESIGNS = ['LQ-101', 'LQ-214', 'LQ-303', 'LQ-404'], SIZES = ['LQS - 3200*1600*20', 'LQS - 3600*2080*30'];
+const slab = (n: number) => 'A26L' + String(10 + Math.floor(n / 40)) + String(n % 40 + 1).padStart(3, '0');
+const day = (n: number, h = 10) => { const d = new Date(); d.setDate(d.getDate() - n); d.setHours(h, 0, 0, 0); return d; };
+const STAMP = 'dd/MM/yyyy HH:mm:ss';
+await commit(() => {
+  for (const n of ['Batching Form', 'Q.C. Final Form', 'Dispatch Form', 'unique codes', 'Repolish Scans', 'Stock Verifications', 'Stock Verification Scans', 'Stock Verification Missing', 'App Submission Log']) {
+    const t = wb.rawTab(n); if (t) wb.deleteTab(t);
+  }
+  const b = wb.createTab('Batching Form'), u = wb.createTab('unique codes'), q = wb.createTab('Q.C. Final Form'), d = wb.createTab('Dispatch Form');
+  const head = ['Timestamp', 'Email address', 'Slab Numbers', 'Design Code', 'Size']; while (head.length < 25) head.push('x' + head.length);
+  b.appendRow([...head, 'Slab Number (A)', 'Slab Number (B)']);
+  u.appendRow(['', '', 'Slab numbers']);
+  q.appendRow(['Slab Number', 'Timestamp', 'Email address', 'Quality', 'Material Final Grade', 'Defects', 'Remark']);
+  d.appendRow(['Timestamp', 'Email address', 'Container No.', 'Slab Number', 'Dispatched Grade', 'Grade Changed', 'Q.C. Grade']);
+  /* 160 slabs: the last 10 not through Q.C.; the first 20 gone out; two Samples. */
+  for (let n = 0; n < 160; n++) {
+    const r: any[] = [day(20 - Math.floor(n / 10)), 'op', '', DESIGNS[n % 4], SIZES[n % 3 ? 0 : 1]]; while (r.length < 25) r.push('');
+    b.appendRow([...r, slab(n), '']);
+    if (n < 150) q.appendRow([slab(n), day(16 - Math.floor(n / 10), 12), 'qc1', 'Perfect', n === 30 || n === 31 ? 'Sample' : n % 7 ? 'A' : 'B']);
+    if (n < 20) d.appendRow([day(2), 'lucky', 'OLDU0000001', slab(n), 'A']);
+  }
+  for (const t of [b, q, d]) for (let r = 2; r <= t.rows.length; r++) t.set(r, t === q ? 2 : 1, t.get(r, t === q ? 2 : 1), STAMP);
+  wb.kvSet('test', 'seeded', 'dispatch');
+  wb.kvDelete('dispatchaccess', 'ravi');
+});
+rt.cache.clearData();
+rt.call('setFormsPassword', ['admin', 'test1234']);
+await commit(() => undefined);
+if (process.argv[2] === 'seed') { console.log('seeded; sign in as admin / test1234'); await pool.end(); process.exit(0); }
+
+const app = await buildServer();
+const http = async (method: string, url: string, body?: unknown, token = tok) => {
+  const r = await app.inject({ method: method as any, url, headers: { authorization: 'Bearer ' + token }, ...(body === undefined ? {} : { payload: body as any }) });
+  return { status: r.statusCode, ...(JSON.parse(r.body || '{}')) } as any;
+};
+const forms = async (fn: string, ...args: unknown[]) => (await http('POST', '/api/run/' + fn, args)).result;
+const signIn = async (u: string, p: string) => (await app.inject({ method: 'POST', url: '/api/login', payload: { username: u, password: p } })).json() as any;
+let tok = '';
+const admin = await signIn('admin', 'test1234');
+tok = admin.store.sw_tok;
+let n = 0; const ok = (what: string) => console.log('ok ' + String(++n).padStart(2) + '  ' + what);
+const ready = async () => (await http('GET', '/api/dispatch/ready')).ready as number;
+const qcList = async (): Promise<string[]> => (await forms('api_refreshLists', tok, 'qc')).slab;
+const formsDispatch = async (): Promise<string[]> => (await forms('api_dispatchSlabs', tok)).slabs;
+const qc = (s: string, grade: string) => forms('api_submit', tok, 'qc', { slab: s, quality: 'Perfect', grade }, 'T' + Math.random());
+const check = (s: string) => http('POST', '/api/dispatch/check', { slab: s });
+
+/* ---- repolish ---- */
+assert.equal(await ready(), 130); ok('130 slabs ready: graded, not gone');
+const S = slab(150);
+assert.ok((await qcList()).includes(S));
+assert.ok(JSON.stringify(await forms('api_getForm', tok, 'qc')).includes('Repolish Required')); ok('the Q.C. form offers Repolish Required');
+for (let round = 1; round <= 2; round++) {
+  assert.equal((await qc(S, 'Repolish Required')).ok, true);
+  assert.equal((await qcList()).includes(S), false);
+  assert.equal((await formsDispatch()).includes(S), false);
+  assert.match((await check(S)).error, /Repolish Required/);
+  const again = await qc(S, 'A'); assert.equal(again.ok, false); assert.match(again.error, /Repolish tab/);
+  const l = await http('GET', '/api/dispatch/repolish'); assert.deepEqual([l.waiting.length, l.ready.length, l.waiting[0].slab, l.waiting[0].times], [1, 0, S, round]);
+  ok('round ' + round + ': waits for repolish, off both lists, Q.C. refused until scanned');
+  assert.equal((await http('POST', '/api/dispatch/repolish', { slab: ' ' + S.toLowerCase() })).ok, true);
+  assert.match((await http('POST', '/api/dispatch/repolish', { slab: S })).error, /already been scanned/);
+  assert.ok((await qcList()).includes(S)); assert.equal((await formsDispatch()).includes(S), false);
+  ok('round ' + round + ': scanned, back on the Q.C. form, still not for dispatch');
+}
+assert.equal((await qc(S, 'A')).ok, true);
+assert.equal((await qcList()).includes(S), false); assert.ok((await formsDispatch()).includes(S)); assert.equal((await check(S)).grade, 'A');
+assert.equal((await qc(S, 'B')).ok, false); ok('graded A: ready for dispatch, and a further Q.C. entry is refused');
+assert.match((await http('POST', '/api/dispatch/repolish', { slab: slab(50) })).error, /was not sent for repolish/);
+assert.match((await http('POST', '/api/dispatch/repolish', { slab: 'NOSUCH123' })).error, /not in the records/);
+rt.refresh();
+assert.throws(() => masters.remove('QC_GRADE', 'Repolish Required', 'x'), /cannot be removed/); ok('Masters cannot remove it');
+
+/* ---- dispatch ---- */
+assert.match((await check(slab(3))).error, /already been dispatched in OLDU0000001/);
+assert.match((await check(slab(155))).error, /not been through Q\.C\./);
+assert.match((await check('ZZZ999999')).error, /not in the records/);
+assert.equal((await check(slab(30))).grade, ''); ok('refused: gone, not graded, unknown; a Sample must be given a grade');
+const send = (slabs: any[], container = 'TEST1234567', id = '') => http('POST', '/api/dispatch/submit', { id, container, slabs });
+const rows = () => wb.tab('Dispatch Form')!.rows.length;
+const before = rows();
+assert.match((await send([{ slab: slab(40), grade: 'A' }, { slab: slab(40), grade: 'A' }])).error, /twice/);
+assert.match((await send([{ slab: slab(40), grade: 'Z' }])).error, /Choose a grade/);
+assert.match((await send([{ slab: slab(40), grade: 'A' }], ' ')).error, /container/);
+assert.match((await send([{ slab: slab(40), grade: 'A' }, { slab: slab(3), grade: 'A' }])).error, /already been dispatched/);
+assert.equal(rows(), before); ok('a load with anything wrong saves nothing');
+const load = [{ slab: slab(40), grade: 'A' }, { slab: S, grade: 'A' }, { slab: slab(42), grade: 'B' }];
+const first = await send(load, 'TEST1234567', 'x1'), twice = await send(load, 'TEST1234567', 'x1');
+assert.deepEqual([first.ok, twice.ok, first.count, rows()], [true, true, 3, before + 3]);
+const last = wb.tab('Dispatch Form')!.rows.at(-1)!; assert.deepEqual([last[2], last[3], last[4], last[5]].map(String), ['TEST1234567', slab(42), 'B', slab(42) && (42 % 7 ? 'changed' : '')]);
+assert.equal((await formsDispatch()).includes(S), false); assert.equal(await ready(), 128); ok('a load is saved once, on the Dispatch Form tab, by the form\'s own writer');
+const h = await http('GET', '/api/dispatch/history'); assert.deepEqual([h.loads[0].container, h.loads[0].slabs.length, h.loads[1].slabs.length], ['TEST1234567', 3, 20]); ok('history by container');
+/* A slab sent to repolish after the forms app opened its list must not go out from there either. */
+assert.equal((await qc(slab(151), 'Repolish Required')).ok, true);
+const viaForms = await forms('api_submit', tok, 'dispatch', { container: 'F1', slabs: [{ slab: slab(151), grade: 'A' }] }, 'T9');
+assert.equal(viaForms.ok, false); assert.equal(rows(), before + 3); ok('the forms app cannot dispatch it either: ' + viaForms.error);
+
+/* ---- access ---- */
+const mk = await http('POST', '/api/admin/users', { username: 'ravi', password: 'secret12', display: 'Ravi', role: 'operator', forms: ['qc'], dispatch: ['stock', 'nonsense'] });
+if (mk.status === 409) await http('PATCH', '/api/admin/users/ravi', { dispatch: ['stock'], password: 'secret12' }); else assert.equal(mk.ok, true, mk.error);
+let ravi = await signIn('ravi', 'secret12'); assert.ok(ravi.apps.includes('disp'));
+const as = (m: string, u: string, b?: unknown) => http(m, u, b, ravi.store.sw_tok);
+assert.deepEqual((await as('GET', '/api/dispatch/me')).screens, ['stock']);
+assert.equal((await as('GET', '/api/dispatch/stock')).status, 200);
+for (const [m, u] of [['GET', 'ready'], ['GET', 'history'], ['POST', 'check'], ['POST', 'submit'], ['GET', 'repolish'], ['POST', 'repolish'], ['GET', 'labels'], ['POST', 'labels']]) assert.equal((await as(m, '/api/dispatch/' + u, m === 'POST' ? {} : undefined)).status, 403, u);
+assert.equal((await http('GET', '/api/dispatch/me', undefined, 'nope')).status, 401);
+await http('PATCH', '/api/admin/users/ravi', { dispatch: [] });
+assert.equal((await as('GET', '/api/dispatch/stock')).status, 403);
+await http('PATCH', '/api/admin/users/ravi', { dispatch: ['stock'] });
+assert.deepEqual((await http('GET', '/api/admin/users')).users.find((x: any) => x.username === 'ravi').dispatch, ['stock']); ok('each person only the screens ticked for them, at once');
+
+/* ---- stock verification ---- */
+const st = await http('GET', '/api/dispatch/stock');
+assert.equal(st.stock.total, 129); assert.equal(st.stock.repolish, 1); assert.equal(st.stock.groups.reduce((a: number, g: any) => a + g.total, 0), 129);
+const id = (await http('POST', '/api/dispatch/stock/start', {})).check.id;
+assert.match((await as('POST', '/api/dispatch/stock/start', {})).error, /already running/);
+const scan = async (s: string, who = http) => (await who('POST', '/api/dispatch/stock/' + id + '/scan', { slab: s })).scan;
+assert.equal((await scan(slab(60))).kind, 'found'); assert.equal((await scan(slab(60), as as any)).kind, 'again');
+assert.equal((await scan(slab(151))).note, 'Marked Repolish Required.');
+assert.match((await scan(slab(3))).note, /dispatched in OLDU/); assert.equal((await scan(slab(156))).kind, 'extra'); assert.equal((await scan('XX9999999')).kind, 'extra');
+let v = await http('GET', '/api/dispatch/stock/' + id);
+assert.deepEqual([v.total, v.found, v.extras.length, v.recent.length], [129, 2, 3, 5]); ok('scans counted; repeats not counted; extras set apart');
+await send([{ slab: slab(60), grade: 'A' }, { slab: slab(61), grade: 'A' }], 'MIDWAY'); await qc(slab(156), 'A'); await scan(slab(62));
+v = await http('GET', '/api/dispatch/stock/' + id);
+assert.deepEqual([v.total, v.found, v.extras.length], [129, 4, 2]); ok('a slab loaded meanwhile is not missing; one graded meanwhile is not extra');
+const g = v.groups.find((x: any) => x.found); const nums = await http('GET', '/api/dispatch/stock/' + id + '/slabs?show=missing&design=' + encodeURIComponent(g.design) + '&size=' + encodeURIComponent(g.size));
+assert.equal(nums.slabs.length, g.total - g.found);
+const fin = (await http('POST', '/api/dispatch/stock/' + id + '/finish', {})).check;
+assert.deepEqual([fin.expected, fin.found, fin.missing, fin.extra], [129, 4, 125, 2]);
+assert.match((await http('POST', '/api/dispatch/stock/' + id + '/scan', { slab: slab(70) })).error, /finished/);
+v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found], [129, 4]);
+const recent = await http('GET', '/api/dispatch/stock?from=' + day(3).toISOString().slice(0, 10)); assert.ok(recent.stock.total > 0 && recent.stock.total < 60); ok('finished: totals and missing kept; a "from" day narrows the stock');
+
+/* ---- everything survives a restart ---- */
+await wb.load(); rt.cache.clearData();
+v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found, v.extras.length], [129, 4, 2]);
+assert.equal((await http('GET', '/api/dispatch/repolish')).waiting.length, 1); ok('the same after reading it all back from the database');
+console.log('ALL OK');
+await app.close(); await pool.end(); process.exit(0);

@@ -127,7 +127,7 @@ function polished(dayIn: unknown) {
     for (const s of l) if (s.qc!.abc) g[s.qc!.abc]++; else g.other++;
     return { slabs: l.length, ...g };
   };
-  return { qc_day: day, note: 'Slabs that had Q.C. Final on this day, whatever day they were produced. "other" = A#, B#, C#, Sample, E.',
+  return { qc_day: day, note: 'Slabs that had Q.C. Final on this day, whatever day they were produced. "other" = A#, B#, C#, Sample, E, Repolish Required.',
     Day: by('Day'), Night: by('Night'), by_design_and_size: groupCount(list, (s) => s.designName + ' | ' + s.size).map((x) => ({ design_and_size: x.k, slabs: x.n })) };
 }
 function pending() {
@@ -393,7 +393,7 @@ const betaTool = (t: Tool): Tool => t;
 const DAY_PROP = { day: { type: 'string', description: 'YYYY-MM-DD, "today" or "yesterday". Default today.' } } as const;
 export const FILTER_PROPS = {
   qc: { type: 'string', enum: ['pending', 'done', 'any'], description: 'pending = no Q.C. Final entry yet; done = has one. Default any (done when a grade or qc_day is given).' },
-  grade: { type: 'string', enum: ['A', 'B', 'C', 'A#', 'B#', 'C#', 'Sample', 'E', 'other'], description: 'Final grade; "other" = anything but A, B, C.' },
+  grade: { type: 'string', enum: ['A', 'B', 'C', 'A#', 'B#', 'C#', 'Sample', 'E', 'Repolish Required', 'other'], description: 'Final grade; "other" = anything but A, B, C.' },
   from_day: { type: 'string', description: 'First production day: YYYY-MM-DD, "today", "yesterday", "today-7", this_week_start, last_week_start, last_week_end, this_month_start, last_month_start, last_month_end, this_year_start.' },
   to_day: { type: 'string', description: 'Last production day. Same as from_day for a single day.' },
   shift: { type: 'string', enum: ['Day', 'Night'], description: 'Production shift.' },
