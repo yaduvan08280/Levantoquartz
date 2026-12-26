@@ -136,12 +136,13 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     dash:  { url: '/dashboard', label: 'Dashboard', hint: 'Production overview and reports', chip: 'DB', ic: '▦' },
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Field sales: visits, customers, orders', chip: 'MK', ic: '◈' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', chip: 'CT', ic: '▤' },
+    store: { url: '/store', label: 'Store', hint: 'Indents, stock, purchase and gate', chip: 'ST', ic: '▣' },
     admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', chip: 'AD', ic: '⚙' }
   };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
   function creds() {
     var d = get('slabworksKey');
-    return { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '' };
+    return { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '', st: get('st_tok') || '' };
   }
   function clear() {
     var old = document.querySelectorAll('[data-lev-switch]');
@@ -188,10 +189,10 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     }
   }
   function check() {
-    var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk;
+    var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk + '|' + c.st;
     if (sig === last) return;
     last = sig;
-    if (!c.token && !c.key && !c.mkt && !c.trk) { clear(); return; }
+    if (!c.token && !c.key && !c.mkt && !c.trk && !c.st) { clear(); return; }
     var x = new XMLHttpRequest();
     x.open('POST', '/api/apps', true);
     x.setRequestHeader('Content-Type', 'application/json');
