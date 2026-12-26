@@ -271,8 +271,16 @@ field is tapped, and date fields are given a stable size in Safari.
 
 The export-container app (booking to gate-in) is the fifth app, at `/tracker`.
 Its page and logic are the Apps Script project in `server/legacy-tracker`,
-unchanged, running against its own workbook (`tracker`) in the database, the
-same way Domestic Marketing does.
+running against its own workbook (`tracker`) in the database, the same way
+Domestic Marketing does. The **Data** tab was added here.
+
+- **Data tab**: one row per container, one column per detail, read-only.
+  Booking and container number stay fixed on the left; the tick boxes choose
+  which steps' details are shown (it opens on the person's own steps;
+  none ticked means all). A cell says **Pending** by the same rules as the
+  task list: required, empty, and that step's turn has come (red once past the
+  deadline). A dash is optional or not required yet. Headers sort and filter
+  like Live Production, and clicking a row opens the container to fill it.
 
 - **Data**: Import & backup → choose **Container Tracker** → import the Excel
   download of the "Container Tracker" spreadsheet. Until that is done the
