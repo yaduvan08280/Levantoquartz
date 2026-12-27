@@ -1,7 +1,7 @@
 /* Barcode labels again: for stock made before labels, and for ones that were
    torn or washed off. New ones print by themselves after a Q.C. entry, on the
    computer chosen here as the label printer. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, designOf, plural, when } from '../api';
 import { Badge, Btn, Card, Empty, Field, Loading, Page, Row, Split, toast, useAct, useLoad } from '../ui';
 
@@ -24,8 +24,8 @@ export function Labels() {
       toast(r.printer.on ? (r.printer.per > 1 ? 'Sent. It prints when the sheet has ' + r.printer.per + ' slabs' : 'Sent to the label printer') : r.printer.set ? 'Waiting: the label printer’s computer is off' : 'Waiting: no label printer has been set up yet'); reload();
     });
   };
-  const look = () => act.run(async () => {
-    const r = await api.post<{ found: Slab[]; unknown: string[] }>('/labels', { text });
+  const look = (all = text) => act.run(async () => {
+    const r = await api.post<{ found: Slab[]; unknown: string[] }>('/labels', { text: all });
     setFound(r.found); setUnknown(r.unknown);
   });
   return (
@@ -33,14 +33,14 @@ export function Labels() {
       <Split side={<>
         {st.data ? <PrinterCard printer={st.data.printer} waiting={st.data.waiting} reload={reload} /> : null}
         <Card title="Print labels">
-          <Field label="Slab numbers" hint="One or more, with a space or a new line between them."><textarea className="inp" rows={3} value={text} spellCheck={false} autoCapitalize="characters" onChange={(e) => { setText(e.target.value.toUpperCase()); setFound([]); setUnknown([]); }} /></Field>
+          <Field label="Slab numbers" hint="One or more, with a space or a new line between them."><SlabPicker value={text} onChange={(v) => { setText(v); setFound([]); setUnknown([]); }} onPick={(v) => { setText(v); void look(v); }} /></Field>
           <Field label="Labels for each slab"><input className="inp" inputMode="numeric" value={copies} maxLength={2} onChange={(e) => setCopies(e.target.value.replace(/\D/g, ''))} /></Field>
           {unknown.length ? <div className="alert bad">Not in the records: {unknown.join(', ')}</div> : null}
           {found.length ? <>
             <div className="preview" dangerouslySetInnerHTML={{ __html: SlabLabels.svg(found[0].slab) }} />
             <div className="small mute">{found.length === 1 ? designOf(found[0].design, found[0].designName) + ' · ' + found[0].size : plural(found.length, 'slab') + '. The first is shown.'}</div>
             <Btn kind="primary" block onClick={() => print(found.map((x) => x.slab))}>Print {plural(found.length * (Number(copies) || 3), 'label')}</Btn>
-          </> : <Btn kind="primary" block busy={act.busy} disabled={!text.trim()} onClick={look}>Find</Btn>}
+          </> : <Btn kind="primary" block busy={act.busy} disabled={!text.trim()} onClick={() => void look()}>Find</Btn>}
         </Card>
       </>}>
         <Card title="Latest from Q.C." sub="Newest first">
@@ -79,5 +79,58 @@ function PrinterCard({ printer, waiting, reload }: { printer: Printer; waiting: 
       {waiting.length ? <Btn kind="ghost" block disabled={act.busy} onClick={() => { if (confirm('Remove ' + plural(waiting.length, 'slab') + ' from the waiting labels? They can be printed again from this screen.')) void act.run(async () => { await api.post('/labels/clear'); reload(); }, 'Removed'); }}>Clear waiting labels</Btn> : null}
       {printer.set ? <Btn kind="ghost" block disabled={act.busy} onClick={() => { if (confirm('Stop printing on that computer? New labels wait until a computer is chosen again.')) void act.run(async () => { await api.post('/labels/station/off'); reload(); }, 'Turned off'); }}>Turn off</Btn> : null}
     </Card>
+  );
+}
+
+/** Slab numbers, with the ones in the records that match what is being typed. Choosing one completes the number at the cursor. */
+function SlabPicker(p: { value: string; onChange: (v: string) => void; onPick: (v: string) => void }) {
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [word, setWord] = useState(''), [at, setAt] = useState(0);
+  const [hits, setHits] = useState<{ q: string; total: number; slabs: Slab[] } | null>(null);
+  /* The number the cursor is in: where it begins and ends in the text. */
+  const part = (v: string, pos: number) => {
+    let a = pos, b = pos;
+    while (a > 0 && !/[\s,;]/.test(v[a - 1])) a--;
+    while (b < v.length && !/[\s,;]/.test(v[b])) b++;
+    return { a, b, word: v.slice(a, b) };
+  };
+  useEffect(() => {
+    if (word.length < 2) { setHits(null); return; }
+    let live = true;
+    const t = setTimeout(() => {
+      api.get<{ total: number; slabs: Slab[] }>('/labels/like?q=' + encodeURIComponent(word)).then((r) => { if (live) { setHits({ q: word, total: r.total, slabs: r.slabs }); setAt(0); } }, () => { if (live) setHits(null); });
+    }, 120);
+    return () => { live = false; clearTimeout(t); };
+  }, [word]);
+  const show = hits && word.length >= 2 ? hits : null;
+  const pick = (slab: string) => {
+    const { a, b } = part(p.value, box.current ? box.current.selectionStart : p.value.length);
+    const next = p.value.slice(0, a) + slab + (p.value.slice(b) || ' ');
+    setWord(''); p.onPick(next);
+    requestAnimationFrame(() => { box.current?.focus(); box.current?.setSelectionRange(a + slab.length + 1, a + slab.length + 1); });
+  };
+  const mark = (slab: string, q: string) => { const i = slab.toUpperCase().indexOf(q); return i < 0 ? slab : <>{slab.slice(0, i)}<mark>{slab.slice(i, i + q.length)}</mark>{slab.slice(i + q.length)}</>; };
+  return (
+    <>
+      <textarea ref={box} className="inp" rows={3} value={p.value} spellCheck={false} autoComplete="off" autoCapitalize="characters" placeholder="Type any part of a number"
+        onChange={(e) => { const v = e.target.value.toUpperCase(); p.onChange(v); setWord(part(v, e.target.selectionStart).word); }}
+        onKeyDown={(e) => {
+          if (!show || !show.slabs.length) return;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setAt((at + (e.key === 'ArrowDown' ? 1 : show.slabs.length - 1)) % show.slabs.length); }
+          else if ((e.key === 'Enter' || e.key === 'Tab') && show.q === word) { e.preventDefault(); pick(show.slabs[at].slab); }
+          else if (e.key === 'Escape') setWord('');
+        }} />
+      {show ? (
+        <div className="picks" role="listbox">
+          {show.slabs.map((x, i) => (
+            <button key={x.slab} type="button" role="option" aria-selected={i === at} className={i === at ? 'on' : ''} onMouseDown={(e) => e.preventDefault()} onClick={(e) => { e.preventDefault(); pick(x.slab); }}>
+              <b>{mark(x.slab, show.q)}</b><span>{[designOf(x.design, x.designName), x.size, x.grade && 'Grade: ' + x.grade].filter(Boolean).join(' · ')}</span>
+            </button>
+          ))}
+          {!show.slabs.length ? <div className="picks-n">No slab number has “{show.q}” in it.</div>
+            : show.total > show.slabs.length ? <div className="picks-n">{plural(show.total - show.slabs.length, 'more match', 'more match')}. Type more of the number.</div> : null}
+        </div>
+      ) : null}
+    </>
   );
 }

@@ -249,6 +249,19 @@ export async function dispatchRoutes(app: FastifyInstance): Promise<void> {
     /** This computer becomes the label printer; the one before it stops. */
     s.post('/api/dispatch/labels/station', async (req) => { const me = await whoIs(req, 'labels'); return { ok: true, key: await queue.setUp(me.username) }; });
     s.post('/api/dispatch/labels/station/off', async (req) => { await whoIs(req, 'labels'); await queue.turnOff(); return { ok: true }; });
+    /** Slab numbers holding what has been typed so far: those that begin with it, then those that end with it, then the rest; newest first. */
+    s.get('/api/dispatch/labels/like', async (req) => {
+      await whoIs(req, 'labels');
+      const q = slabKey(String((req.query as any).q || '').slice(0, 40)), hits: { it: Item; rank: number; n: number }[] = [];
+      let n = 0;
+      if (q) for (const [k, it] of items()) {
+        n++;
+        const at = k.indexOf(q);
+        if (at !== -1) hits.push({ it, n, rank: at === 0 ? 0 : k.endsWith(q) ? 1 : 2 });
+      }
+      hits.sort((a, b) => a.rank - b.rank || b.n - a.n);
+      return { ok: true, total: hits.length, slabs: hits.slice(0, 8).map((h) => view(h.it)) };
+    });
     /** Look numbers up before their labels are made: a label with a mistyped number is worse than none. */
     s.post('/api/dispatch/labels', async (req) => {
       await whoIs(req, 'labels');

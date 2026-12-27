@@ -155,6 +155,9 @@ const key2 = (await http('POST', L + '/station', {})).key; assert.match((await h
 assert.equal((await http('POST', L + '/print', { slabs: [slab(60), 'NOPE1'] })).ok, false); assert.equal((await http('POST', L + '/print', { slabs: [slab(60)], copies: 2 })).ok, true);
 await wb.load(); rt.cache.clearData();
 const j3 = await pull(key2, 'w3', [], true); assert.deepEqual(j3.jobs.map((x: any) => [x.slab, x.copies]), [[slab(60), 2]]); ok('a reprint waits its turn, and survives a restart');
+const like = async (q: string) => { const r = await http('GET', L + '/like?q=' + q); return [r.total, ...r.slabs.map((x: any) => x.slab)]; };
+assert.deepEqual(await like('a26l13001'), [1, 'A26L13001']); assert.equal((await like('A26L'))[0], 160); assert.equal((await like('A26L')).length, 9); assert.deepEqual(await like('LLLLL'), [0]); assert.deepEqual(await like(''), [0]);
+assert.equal((await as('GET', L + '/like?q=A26')).status, 403); ok('slab numbers are offered from any part of them');
 /* On A4 it keeps one slab and hears only of the next. */
 const kept = pull(key2, 'w3', [], false, 1, 3); await new Promise((r) => setTimeout(r, 200)); assert.equal((await labels()).printer.per, 3);
 const r4 = (await http('POST', '/api/run/api_submit', [tok, 'qc', { slab: slab(151), quality: 'Perfect', grade: 'A' }, 'N2'])).result; assert.equal(r4.ok, false);

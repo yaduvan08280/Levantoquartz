@@ -189,3 +189,13 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
   .hide-phone{display:none}
   .bnav{grid-template-columns:none!important;grid-auto-flow:column;grid-auto-columns:1fr}
 }
+
+/* Slab numbers offered while one is typed */
+.picks{display:flex;flex-direction:column;border:1px solid #E7E2D5;border-radius:14px;background:#fff;overflow:hidden;margin-top:6px}
+.picks button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;min-height:44px;padding:8px 12px;border:0;border-top:1px solid #F0EBDF;background:none;text-align:left;cursor:pointer;font:inherit}
+.picks button:first-child{border-top:0}
+.picks button.on,.picks button:hover{background:var(--amber-wash)}
+.picks b{font:600 13.5px 'JetBrains Mono',monospace;color:#1B1A17}
+.picks mark{background:#F2C14E;color:inherit;border-radius:3px}
+.picks span{font-size:12px;color:#77736A}
+.picks-n{padding:9px 12px;font-size:12px;color:#77736A;border-top:1px solid #F0EBDF}
