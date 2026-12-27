@@ -99,6 +99,9 @@ function useOtherApps(): string[] {
 function Frame(p: { route: string[]; children: ReactNode }) {
   const s = useSession(), can = useCan(), others = useOtherApps();
   const [menu, setMenu] = useState(false);
+  /* The links to the other apps fold away, to leave room for this menu. Kept for next time, and the same in every app. */
+  const [appsHidden, setAppsHidden] = useState(() => { try { return localStorage.getItem('lev.apps.hidden') === '1'; } catch { return false; } });
+  const foldApps = () => { const next = !appsHidden; setAppsHidden(next); try { localStorage.setItem('lev.apps.hidden', next ? '1' : '0'); } catch { /* private window */ } };
   const here = '#/' + (p.route[0] || '');
   const mine = NAV.filter((i) => !i.caps || can(...i.caps));
   /* The number beside a menu entry: what is waiting there for this person to do. */
@@ -131,7 +134,12 @@ function Frame(p: { route: string[]; children: ReactNode }) {
             <div className="avatar">{(s.me.name || '?').charAt(0)}</div>
             <div style={{ minWidth: 0 }}><b>{s.me.name}</b>{role}{s.telegram.linked ? ' · ✈︎' : ''}</div>
           </div>
-          {others.map((a) => <button key={a} className="applink" onClick={() => { location.href = APPS[a][0]; }}><span>{APPS[a][2]}</span> {APPS[a][1]}</button>)}
+          {others.length ? (
+            <button type="button" className="applink fold" aria-expanded={!appsHidden} onClick={foldApps}>
+              <span>{appsHidden ? '▴' : '▾'}</span> {appsHidden ? 'Show other apps' : 'Hide other apps'}
+            </button>
+          ) : null}
+          {!appsHidden ? others.map((a) => <button key={a} className="applink" onClick={() => { location.href = APPS[a][0]; }}><span>{APPS[a][2]}</span> {APPS[a][1]}</button>) : null}
           <div className="src-pill" onClick={() => s.refresh()} title="Refresh now"><span className="src-dot live" /><span>Live</span></div>
         </div>
       </aside>

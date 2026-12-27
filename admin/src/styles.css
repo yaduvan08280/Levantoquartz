@@ -209,3 +209,9 @@ select.pick { font: inherit; padding: 8px 10px; border: 1px solid #d6d1c4; borde
 .inrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; }
 .inrow input:not([type]) { flex: 1 1 200px; max-width: 320px; width: auto; padding: 6px 9px; }
 .inrow .check { align-items: center; } .inrow .check input { margin-top: 0; }
+
+/* the links to the other apps fold away under the name */
+.who { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.who > div { min-width: 0; }
+.fold { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 8px; border: 1px solid rgba(255,255,255,.16); background: none; color: inherit; opacity: .7; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.fold:hover { opacity: 1; background: rgba(255,255,255,.08); }

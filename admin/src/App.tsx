@@ -31,6 +31,7 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [checking, setChecking] = useState(!!getToken());
   const [page, setPage] = useState<Page>(pageFromHash());
+  const [appsHidden, setAppsHidden] = useState(() => { try { return localStorage.getItem('lev.apps.hidden') === '1'; } catch { return false; } });
 
   useEffect(() => {
     whenSignedOut(() => setMe(null));
@@ -52,6 +53,8 @@ export function App() {
   const shown: Page = pages.some((p) => p.id === page) ? page : 'overview';
 
   const go = (p: Page) => { location.hash = '#/' + p; };
+  /* The links to the other apps fold away under the name, to leave room for this menu. Kept for next time, and the same in every app. */
+  const foldApps = () => { const next = !appsHidden; setAppsHidden(next); try { localStorage.setItem('lev.apps.hidden', next ? '1' : '0'); } catch { /* private window */ } };
 
   const signOut = async () => {
     try { await api('/logout', { method: 'POST' }); } catch { /* already gone */ }
@@ -71,13 +74,22 @@ export function App() {
           ))}
         </nav>
         <div className="foot">
-          <div className="who"><b>{me.display}</b><span>{me.username}</span></div>
-          <a className="nav lev-applink" href="/"><span className="chip">FM</span>Forms app</a>
-          <a className="nav lev-applink" href="/dashboard"><span className="chip">DB</span>Dashboard</a>
-          <a className="nav lev-applink" href="/marketing"><span className="chip">MK</span>Marketing</a>
-          <a className="nav lev-applink" href="/tracker"><span className="chip">CT</span>Containers</a>
-          <a className="nav lev-applink" href="/store"><span className="chip">ST</span>Store</a>
-          <a className="nav lev-applink" href="/dispatch"><span className="chip">DP</span>Dispatch</a>
+          <div className="who">
+            <div><b>{me.display}</b><span>{me.username}</span></div>
+            <button type="button" className="fold" aria-expanded={!appsHidden} title={appsHidden ? 'Show the other apps' : 'Hide the other apps'} aria-label={appsHidden ? 'Show the other apps' : 'Hide the other apps'} onClick={foldApps}>
+              {appsHidden ? <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M6 15l6-6 6 6" /></svg> : <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>}
+            </button>
+          </div>
+          {!appsHidden ? (
+            <>
+              <a className="nav lev-applink" href="/"><span className="chip">FM</span>Forms app</a>
+              <a className="nav lev-applink" href="/dashboard"><span className="chip">DB</span>Dashboard</a>
+              <a className="nav lev-applink" href="/marketing"><span className="chip">MK</span>Marketing</a>
+              <a className="nav lev-applink" href="/tracker"><span className="chip">CT</span>Containers</a>
+              <a className="nav lev-applink" href="/store"><span className="chip">ST</span>Store</a>
+              <a className="nav lev-applink" href="/dispatch"><span className="chip">DP</span>Dispatch</a>
+            </>
+          ) : null}
           <button className="nav out" onClick={signOut}><span className="chip">&#8592;</span>Sign out</button>
         </div>
       </aside>

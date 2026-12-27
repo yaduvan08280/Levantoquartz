@@ -157,21 +157,43 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     if (url) { n.type = 'button'; n.addEventListener('click', go(url), true); }
     return n;
   }
+  /* The links fold away behind one line, to leave room for the app's own menu. The choice is kept, and is the same in every app. */
+  var shown = [];
+  function hidden() { try { return localStorage.getItem('lev.apps.hidden') === '1'; } catch (e) { return false; } }
+  function fold(cls, html, css) {
+    var off = hidden();
+    var n = document.createElement('button');
+    n.type = 'button'; n.className = cls; n.setAttribute('data-lev-switch', '1'); n.setAttribute('aria-expanded', off ? 'false' : 'true');
+    n.innerHTML = html(off ? '▴' : '▾', off ? 'Show other apps' : 'Hide other apps');
+    if (css) n.style.cssText = css;
+    n.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      try { localStorage.setItem('lev.apps.hidden', off ? '0' : '1'); } catch (x) {}
+      render(shown);
+    }, true);
+    return n;
+  }
   function render(apps) {
     clear();
+    shown = apps;
     var list = apps.filter(function (a) { return a !== here && APPS[a]; });
     if (!list.length) return;
+    var off = hidden();
     if (here === 'forms') {
       var foot = document.querySelector('.sidebar .foot'), before = document.getElementById('notifyBtnD');
       var sheet = document.querySelector('#menuSheet .sheet-body'), out = document.getElementById('mLogout');
+      if (foot) foot.insertBefore(fold('navitem', function (ic, label) { return '<span class="chip">' + ic + '</span>' + label; }), before);
       list.forEach(function (a) {
         var x = APPS[a];
-        if (foot) foot.insertBefore(make('button', 'navitem', '<span class="chip">' + x.chip + '</span>' + x.label, x.url), before);
+        if (foot && !off) foot.insertBefore(make('button', 'navitem', '<span class="chip">' + x.chip + '</span>' + x.label, x.url), before);
         if (sheet) sheet.insertBefore(make('button', 'menurow', '<b>' + x.label + '</b><i>' + x.hint + '</i>', x.url), out);
       });
     } else if (here === 'mkt' || here === 'trk') {
       var mfoot = document.querySelector('.side-foot'), pill = mfoot && mfoot.querySelector('.src-pill');
       if (!mfoot) return;
+      mfoot.insertBefore(fold('', function (ic, label) { return '<span style="width:18px;text-align:center;opacity:.8">' + ic + '</span> ' + label; },
+        'display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;color:#85816F;font:inherit;font-size:11.5px;padding:8px 4px 4px;margin-top:4px;cursor:pointer;text-align:left'), pill);
+      if (off) return;
       list.forEach(function (a) {
         var x = APPS[a];
         var b = make('button', '', '<span style="width:18px;text-align:center;opacity:.8">' + x.ic + '</span> ' + x.label, x.url);
@@ -184,6 +206,8 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
       var dfoot = document.querySelector('.side-foot'), user = document.getElementById('sideUser');
       if (!dfoot) return;
       var after = user && user.parentNode === dfoot ? user.nextSibling : dfoot.firstChild;
+      dfoot.insertBefore(fold('nav-item', function (ic, label) { return '<span class="ic">' + ic + '</span> ' + label; }), after);
+      if (off) return;
       list.forEach(function (a) {
         var x = APPS[a];
         dfoot.insertBefore(make('button', 'nav-item', '<span class="ic">' + x.ic + '</span> ' + x.label, x.url), after);

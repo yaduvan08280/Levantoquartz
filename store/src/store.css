@@ -377,3 +377,6 @@ table.grid{font-size:12.5px}
 .sumbox b{color:var(--ink);font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13px}
 .sumbox .tot{border-top:1px solid var(--line);padding-top:8px;color:var(--ink);font-weight:700}
 .sumbox .tot b{font-size:16px}
+/* the links to the other apps fold away, to leave room for the menu */
+.side-foot .applink.fold{color:#85816F;font-size:11.5px;padding:8px 4px 4px;margin-top:4px}
+.side-foot .applink.fold:hover{color:#fff}
