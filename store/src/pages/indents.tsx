@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import { api, when, num, type Uploaded } from '../api';
 import {
-  Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, ItemPicker, ItemSearch, FilePick, Files, Tabs, KV, Split,
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, ItemSearch, FilePick, Files, Tabs, KV, Split,
   useLoad, useAct, useSession, useCan, go, query, toast, statusTone, statusWord, type ItemLite
 } from '../ui';
 import { Scanner, useScanner, useScanSwitch, ScanSwitch } from '../scan';
@@ -478,19 +478,25 @@ function WishSheet(p: { line: any; onClose: () => void; onDone: () => void }) {
 
 function EditLine(p: { line: any; onClose: () => void; onDone: () => void }) {
   const l = p.line;
-  const [item, setItem] = useState<ItemLite | null>(null);
+  /* The item is changed by typing in its box; until another is chosen from the list, the line keeps the item it has. */
+  const [item, setItem] = useState<ItemLite | undefined>(undefined);
+  const [text, setText] = useState('');
   const [qty, setQty] = useState(num(l.qty));
   const [remark, setRemark] = useState(l.remark || '');
-  const [picking, setPicking] = useState(!l.item_id);
   const act = useAct();
+  const half = !item && !!text.trim();
   const save = () => act.run(() => api.post('/indent-lines/' + l.id, { item_id: item ? item.id : undefined, qty, remark }), 'Saved. The original request stays on record.').then((ok) => { if (ok) p.onDone(); });
-  if (picking) return <ItemPicker title="Which item is it?" onClose={() => (l.item_id ? setPicking(false) : p.onClose())} onPick={(it) => { setItem(it); setPicking(false); }} />;
   return (
-    <Sheet title="Change what is given" onClose={p.onClose} foot={<Btn big block kind="primary" busy={act.busy} onClick={save}>Save</Btn>}>
+    <Sheet title="Change what is given" onClose={p.onClose} foot={<Btn big block kind="primary" busy={act.busy} disabled={half || (!l.item_id && !item)} onClick={save}>Save</Btn>}>
       <div className="alert small">Asked: {l.asked_name || '“' + l.asked_desc + '”'} × {num(l.asked_qty)}. This stays on record beside your change.</div>
-      <div className="line">
-        <div className="line-h"><div className="line-n">{item ? item.name : l.name || 'Item not chosen'}</div>{l.issued === 0 ? <button className="link" onClick={() => setPicking(true)}>Change item</button> : null}</div>
-      </div>
+      {l.issued === 0 ? (
+        <div className="fld">
+          <span>{l.item_id ? 'Item (now ' + l.name + '). Type to give another instead.' : 'Which item is it?'}</span>
+          <ItemSearch item={item} text={text} onText={(t) => { setItem(undefined); setText(t); }} onPick={(it) => { setItem(it); setText(''); }} autoFocus={!l.item_id}
+            placeholder={l.item_id ? 'Leave empty to keep ' + l.name : 'Item name or number'} />
+          {half ? <small className="hint">Choose the item from the list under the box, or clear the box.</small> : null}
+        </div>
+      ) : <div className="line"><div className="line-n">{l.name}</div><div className="mute small">Some was already given, so the item cannot be changed.</div></div>}
       <Field label="Quantity to give" hint={l.issued ? 'Already given: ' + num(l.issued) : undefined}><Qty value={qty} onChange={setQty} unit={item ? item.unit : l.unit} decimals={item ? item.decimals : l.decimals !== false} /></Field>
       <Field label="Remark"><input className="inp" value={remark} onChange={(e) => setRemark(e.target.value)} placeholder="Why it was changed" /></Field>
     </Sheet>

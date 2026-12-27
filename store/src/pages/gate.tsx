@@ -1,10 +1,10 @@
 /* The gate and receiving: the guard writes down what comes in, the store
    receives it against the gate pass number without seeing what the guard
    wrote, invoices that are still to come, and the guard's scrap sales. */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, when, day, num, money, isoDay, type Uploaded } from '../api';
 import {
-  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, Qty, ItemPicker, FilePick, Tabs,
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, Qty, ItemSearch, Lookup, FilePick, Tabs,
   useLoad, useAct, useSession, useCan, go, toast, type ItemLite
 } from '../ui';
 import { Grid, useWide, type Col } from '../grid';
@@ -16,8 +16,13 @@ const dash = <span className="mute">-</span>;
 function None(p: { children: string }) { return useWide() ? <>{p.children}</> : <Empty>{p.children}</Empty>; }
 
 interface Dealer { id: number; name: string; location?: string }
-interface GateLine { key: number; item?: ItemLite; material: string; qty: string }
+/* One material row of a gate entry: empty, being typed in, an item from the list, or (unknown) a material typed in words. */
+interface GateLine { key: number; item?: ItemLite; text: string; unknown: boolean; material: string; qty: string }
 let nextKey = 1;
+const blankLine = (): GateLine => ({ key: nextKey++, text: '', unknown: false, material: '', qty: '' });
+const emptyLine = (l: GateLine) => !l.item && !l.unknown && !l.text.trim();
+const ROWS = 3;
+const padded = (ls: GateLine[]) => (ls.length >= ROWS ? ls : ls.concat(Array.from({ length: ROWS - ls.length }, blankLine)));
 
 /* --------------------------------------------------------------- guard -- */
 export function Gate() {
@@ -81,35 +86,39 @@ function GateForm(p: { onSaved: (e: { code: string; kind: string }) => void }) {
   const vendors = useLoad<{ vendors: Dealer[] }>('/vendors');
   const [kind, setKind] = useState<'store' | 'other'>('store');
   const [note, setNote] = useState('');
+  /* The dealer is typed into one box: chosen from the list that drops down, or, if not in it, kept as typed. */
   const [vendor, setVendor] = useState<Dealer | null>(null);
-  const [typed, setTyped] = useState(false);
   const [dealer, setDealer] = useState('');
   const [invoice, setInvoice] = useState('');
   const [noInvoice, setNoInvoice] = useState(false);
   const [vehicle, setVehicle] = useState('');
-  const [lines, setLines] = useState<GateLine[]>([]);
-  const [choosing, setChoosing] = useState(false);
-  const [picking, setPicking] = useState(false);
+  const [lines, setLines] = useState<GateLine[]>(() => padded([]));
   const act = useAct();
-  const wide = useWide();
   const set = (key: number, patch: Partial<GateLine>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  const box = useRef<HTMLDivElement>(null);
+  const toQty = (key: number) => setTimeout(() => { const el = box.current?.querySelector<HTMLInputElement>('[data-row="' + key + '"] .qty input'); if (el) el.focus(); }, 40);
 
+  const filled = lines.filter((l) => l.item || l.unknown);
+  const rowNo = (l: GateLine) => lines.indexOf(l) + 1;
+  const half = lines.find((l) => !l.item && !l.unknown && l.text.trim());
   const missing = kind === 'other' && !note.trim() ? 'Say what came in.'
-    : !(vendor || (typed && dealer.trim())) ? 'Choose the dealer.'
-    : !lines.length ? 'Add the material that came in.'
-    : lines.some((l) => !l.item && !l.material.trim()) ? 'Type what the material is.'
-    : lines.some((l) => !(Number(l.qty) > 0)) ? 'Type the quantity of each material.' : '';
+    : !(vendor || dealer.trim()) ? 'Type the dealer\'s name.'
+    : half ? 'Material row ' + rowNo(half) + ': choose it from the list under the box, or keep what you typed.'
+    : !filled.length ? 'Fill in the material that came in.'
+    : filled.some((l) => l.unknown && !l.material.trim()) ? 'Type what the material is.'
+    : filled.some((l) => !(Number(l.qty) > 0)) ? 'Type the quantity of each material.' : '';
 
   const save = () => act.run(async () => {
     const r = await api.post<{ entry: { id: number; code: string } }>('/gate', {
       kind, note: kind === 'other' ? note.trim() : '',
       vendor_id: vendor ? vendor.id : undefined, dealer: vendor ? undefined : dealer.trim(),
       invoice_no: noInvoice ? '' : invoice.trim(), no_invoice: noInvoice, vehicle_no: vehicle.trim(),
-      lines: lines.map((l) => (l.item ? { item_id: l.item.id, qty: l.qty } : { material: l.material.trim(), qty: l.qty }))
+      lines: filled.map((l) => (l.item ? { item_id: l.item.id, qty: l.qty } : { material: l.material.trim(), qty: l.qty }))
     });
     p.onSaved({ code: r.entry.code, kind });
   });
 
+  const chosen = lines.filter((l) => l.item).map((l) => l.item!.id);
   return (
     <>
       <Card title="What is it for?">
@@ -121,51 +130,46 @@ function GateForm(p: { onSaved: (e: { code: string; kind: string }) => void }) {
       </Card>
 
       <Card title="Dealer">
-        {vendor ? (
-          <div className="line">
-            <div className="line-h">
-              <div><div className="line-n">{vendor.name}</div>{vendor.location ? <div className="mute small">{vendor.location}</div> : null}</div>
-              <button className="link" onClick={() => setChoosing(true)}>Change</button>
-            </div>
-          </div>
-        ) : typed ? (
-          <>
-            <Field label="Dealer's name"><input className="inp" value={dealer} onChange={(e) => setDealer(e.target.value)} autoFocus /></Field>
-            <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => { setTyped(false); setDealer(''); setChoosing(true); }}>Choose from the list instead</button>
-          </>
-        ) : (
-          <div className="btnrow">
-            <Btn big kind="dark" onClick={() => setChoosing(true)}>Choose the dealer</Btn>
-            <Btn big kind="ghost" onClick={() => setTyped(true)}>Dealer not in the list</Btn>
-          </div>
-        )}
+        <div className="fld">
+          <span>Dealer's name <i>*</i></span>
+          <Lookup options={vendors.data?.vendors || []} name={(v) => v.name} sub={(v) => v.location} picked={vendor} text={dealer}
+            onText={(t) => { setVendor(null); setDealer(t); }} onPick={(v) => { setVendor(v); setDealer(''); }}
+            placeholder="Type the name or place" none="Not in the list. It will be saved as you typed it." />
+          <small className="hint">{vendor ? (vendor.location ? vendor.location + ' · from the dealer list' : 'From the dealer list')
+            : dealer.trim() ? 'Not chosen from the list: saved as typed.' : 'Start typing; dealers already in the list show under the box.'}</small>
+        </div>
+        {vendors.error ? <div className="alert bad small">{vendors.error}</div> : null}
       </Card>
 
-      <Card title="Material">
-        {wide ? (lines.length ? (
-          <Grid rows={lines} rowKey={(l) => l.key}
-            cols={[
-              { head: 'Material', w: 220, cell: (l) => (l.item
-                ? <b>{l.item.name}</b>
-                : <input className="inp" aria-label="What is it?" placeholder="What is it?" value={l.material} onChange={(e) => set(l.key, { material: e.target.value })} />) },
-              { head: 'Item no.', cell: (l) => (l.item ? <span className="code">{l.item.item_no}</span> : <span className="mute">Material not in the list</span>), nowrap: true },
-              { head: 'Called', cell: (l) => (l.item && l.item.slang) || dash },
-              { head: 'Quantity', num: true, cell: (l) => <Qty value={l.qty} onChange={(v) => set(l.key, { qty: v })} unit={l.item?.unit} decimals={l.item ? l.item.decimals : true} /> },
-              { head: '', num: true, cell: (l) => <button className="link" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>Remove</button> }
-            ]} />
-        ) : null) : lines.map((l) => (
-          <div className="line" key={l.key}>
-            <div className="line-h">
-              <div>{l.item ? <><div className="line-n">{l.item.name}</div><div className="mute small">{l.item.item_no}{l.item.slang ? ' · ' + l.item.slang : ''}</div></> : <div className="line-n">Material not in the list</div>}</div>
-              <button className="link" onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))}>Remove</button>
+      <Card title="Material" sub="Type in a row and choose from the list">
+        <div className="irows" ref={box}>
+          <div className="irow irow-head"><span /><span>Material</span><span>Quantity</span><span /></div>
+          {lines.map((l, n) => (
+            <div className={'irow' + (l.item || l.unknown ? ' has' : '')} key={l.key} data-row={l.key}>
+              <span className="irow-n">{n + 1}</span>
+              <div className="irow-item">
+                {l.unknown ? (
+                  <>
+                    <input className="inp" aria-label="What is it?" placeholder="What is it?" value={l.material} onChange={(e) => set(l.key, { material: e.target.value })} />
+                    <small className="irow-sub">Material not in the list</small>
+                  </>
+                ) : (
+                  <>
+                    <ItemSearch item={l.item} text={l.text} exclude={chosen} placeholder="Material name or number" unknownLabel="Not in the list: keep what I typed"
+                      onText={(t) => set(l.key, { item: undefined, text: t })}
+                      onPick={(it) => { set(l.key, { item: it, text: '' }); toQty(l.key); }}
+                      onUnknown={(t) => { set(l.key, { unknown: true, material: t, text: '' }); toQty(l.key); }} />
+                    {l.item ? <small className="irow-sub">{l.item.item_no}{l.item.slang ? ' · ' + l.item.slang : ''}</small> : null}
+                  </>
+                )}
+              </div>
+              <Qty value={l.qty} onChange={(v) => set(l.key, { qty: v })} unit={l.item?.unit} decimals={l.item ? l.item.decimals : true} />
+              {emptyLine(l) && !l.qty && lines.length <= ROWS ? <span /> : <button type="button" className="irow-x" title="Clear this row" aria-label={'Clear row ' + (n + 1)} onClick={() => setLines((ls) => padded(ls.filter((x) => x.key !== l.key)))}>×</button>}
             </div>
-            {!l.item ? <Field label="What is it?"><input className="inp" value={l.material} onChange={(e) => set(l.key, { material: e.target.value })} /></Field> : null}
-            <Field label="Quantity"><Qty value={l.qty} onChange={(v) => set(l.key, { qty: v })} unit={l.item?.unit} decimals={l.item ? l.item.decimals : true} /></Field>
-          </div>
-        ))}
+          ))}
+        </div>
         <div className="btnrow">
-          <Btn big kind="dark" onClick={() => setPicking(true)}>Add material</Btn>
-          <Btn big kind="ghost" onClick={() => setLines((ls) => ls.concat({ key: nextKey++, material: '', qty: '' }))}>Material not in the list</Btn>
+          <Btn kind="ghost" onClick={() => setLines((ls) => ls.concat(blankLine()))}>+ Add a row</Btn>
         </div>
       </Card>
 
@@ -187,29 +191,7 @@ function GateForm(p: { onSaved: (e: { code: string; kind: string }) => void }) {
 
       <Btn big block kind="primary" busy={act.busy} disabled={!!missing} onClick={save}>Save gate entry</Btn>
       {missing ? <div className="mute small" style={{ textAlign: 'center' }}>{missing}</div> : null}
-
-      {choosing ? <DealerSheet st={vendors} onClose={() => setChoosing(false)}
-        onPick={(v) => { setVendor(v); setTyped(false); setDealer(''); setChoosing(false); }}
-        onTyped={() => { setVendor(null); setTyped(true); setChoosing(false); }} /> : null}
-      {picking ? <ItemPicker title="Which material?" exclude={lines.filter((l) => l.item).map((l) => l.item!.id)} onClose={() => setPicking(false)}
-        onPick={(it) => { setLines((ls) => ls.concat({ key: nextKey++, item: it, material: '', qty: '' })); setPicking(false); }} /> : null}
     </>
-  );
-}
-
-function DealerSheet(p: { st: { data: { vendors: Dealer[] } | null; loading: boolean; error: string; reload: () => void }; onPick: (v: Dealer) => void; onTyped: () => void; onClose: () => void }) {
-  const [q, setQ] = useState('');
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const list = (p.st.data?.vendors || []).filter((v) => words.every((w) => (v.name + ' ' + (v.location || '')).toLowerCase().includes(w)));
-  return (
-    <Sheet title="Who is the dealer?" onClose={p.onClose} foot={<Btn big block kind="ghost" onClick={p.onTyped}>Dealer not in the list</Btn>}>
-      <input className="inp search" placeholder="Search by name or place" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
-      <Loading state={p.st} />
-      <div className="list">
-        {list.slice(0, 80).map((v) => <Row key={v.id} onClick={() => p.onPick(v)} title={v.name} sub={v.location || undefined} />)}
-        {p.st.data && !list.length ? <Empty>No dealer matches “{q.trim()}”.</Empty> : null}
-      </div>
-    </Sheet>
   );
 }
 

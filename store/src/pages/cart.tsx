@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, when, num } from '../api';
 import {
-  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemPicker, KV,
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemSearch, KV,
   useLoad, useAct, useSession, useCan, go, toast, statusTone, statusWord
 } from '../ui';
-import { Scanner } from '../scan';
+import { Scanner, useScanner, useScanSwitch, ScanSwitch } from '../scan';
 import { Grid, useWide, type Col } from '../grid';
 
 const say = (e: any) => { if (e && e.message !== 'leaving') toast(String(e.message || e), true); };
@@ -17,7 +17,9 @@ export function Cart() {
   const st = useLoad<{ cart: any[] }>('/cart');
   const act = useAct();
   const [qtys, setQtys] = useState<Record<number, string>>({});
-  const [sheet, setSheet] = useState<'pick' | 'recommended' | 'scan' | null>(null);
+  const [sheet, setSheet] = useState<'recommended' | 'scan' | null>(null);
+  const [addText, setAddText] = useState('');
+  const [scanOn, setScanOn] = useScanSwitch(false);
   const [note, setNote] = useState('');
   const [scanBusy, setScanBusy] = useState(false);
   const [scanErr, setScanErr] = useState('');
@@ -82,6 +84,7 @@ export function Cart() {
     } catch (e: any) { if (e && e.message !== 'leaving') setScanErr(String(e.message || e)); }
     setScanBusy(false);
   };
+  useScanner(scanOn && sheet !== 'scan', onCode);
   const send = () => act.run(async () => {
     for (const l of lines) await save(l.item_id, qtys[l.item_id] || '');
     const r = await api.post<{ list: { id: number; code: string } }>('/cart/send', { note });
@@ -132,12 +135,16 @@ export function Cart() {
               )} />
         ) : null}
         {st.data && !lines.length ? <Empty>Nothing on the list yet. Add what needs buying.</Empty> : null}
-        <div className="btnrow">
-          <Btn big kind="dark" onClick={() => setSheet('pick')}>Add an item</Btn>
-          <Btn big kind="ghost" onClick={() => setSheet('recommended')}>Recommended</Btn>
-          <Btn big kind="ghost" onClick={() => { setScanErr(''); setSheet('scan'); }}>Scan shelves</Btn>
+        <div className="topline">
+          <ItemSearch text={addText} onText={setAddText} exclude={lines.map((l) => l.item_id)} placeholder="Add an item: type its name or number"
+            onPick={(it) => { setAddText(''); add(it.id); }} />
+          <Btn kind="ghost" onClick={() => setSheet('recommended')}>Recommended</Btn>
+          <ScanSwitch on={scanOn} onChange={setScanOn} />
+          <button type="button" className="btn btn-ghost only-phone" onClick={() => { setScanErr(''); setSheet('scan'); }}>Scan with camera</button>
         </div>
-        <div className="mute small">Every quantity is typed by hand. Scanning only adds the item.</div>
+        <div className="mute small">{scanOn
+          ? 'Scanner activated: scan a shelf label or an item label and it is added here. Every quantity is typed by hand.'
+          : 'Type in the box to add an item, or press Scan and scan shelf or item labels. Every quantity is typed by hand.'}</div>
       </Card>
 
       {lines.length ? (
@@ -151,7 +158,6 @@ export function Cart() {
       ) : null}
       <Btn block kind="ghost" onClick={() => go('#/lists')}>Lists I sent</Btn>
 
-      {sheet === 'pick' ? <ItemPicker title="Add to the purchase list" exclude={lines.map((l) => l.item_id)} onClose={() => setSheet(null)} onPick={(it) => add(it.id)} /> : null}
       {sheet === 'recommended' ? <Recommended onClose={() => setSheet(null)} onAdded={st.reload} /> : null}
       {sheet === 'scan' ? <Scanner title="Scan shelves" hint="Scan a shelf label or an item label" onClose={() => setSheet(null)} onCode={onCode} busy={scanBusy} error={scanErr} /> : null}
     </Page>

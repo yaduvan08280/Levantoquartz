@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, when, day, num, money, isoDay, type Uploaded } from '../api';
 import {
-  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemPicker, FilePick, Files, Tabs, KV,
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemSearch, FilePick, Files, Tabs, KV,
   useLoad, useAct, useSession, useCan, go, back, toast, statusTone, statusWord
 } from '../ui';
 import { Grid, useWide, type Col } from '../grid';
@@ -576,7 +576,7 @@ export function VendorEdit(p: { id: number }) {
   const act = useAct();
   const [f, setF] = useState<VendorForm>({ name: '', location: '', gst: null, gst_no: '', category_id: 0 });
   const [items, setItems] = useState<any[]>([]);
-  const [picking, setPicking] = useState(false);
+  const [addText, setAddText] = useState('');
   const [newCats, setNewCats] = useState<{ id: number; name: string }[]>([]);
   const [catName, setCatName] = useState<string | null>(null);
   const [retire, setRetire] = useState(false);
@@ -656,7 +656,8 @@ export function VendorEdit(p: { id: number }) {
                 <Row title={i.name} sub={<>{i.item_no} · {i.unit}</>}
                   right={<button className="link" onClick={() => setItems((x) => x.filter((y) => y.id !== i.id))}>Remove</button>} />
               )} />
-            <Btn big kind="dark" onClick={() => setPicking(true)}>Add items</Btn>
+            <ItemSearch text={addText} onText={setAddText} exclude={items.map((i) => i.id)} placeholder="Add an item this vendor supplies: name or number"
+              onPick={(it) => { setAddText(''); setItems((x) => (x.some((y) => y.id === it.id) ? x : x.concat({ id: it.id, item_no: it.item_no, name: it.name, unit: it.unit }))); toast(it.name + ' added'); }} />
             <div className="mute small">An item can be with many vendors.</div>
           </Card>
 
@@ -712,10 +713,6 @@ export function VendorEdit(p: { id: number }) {
         </Card>
       ) : null}
 
-      {picking ? (
-        <ItemPicker title="Items this vendor supplies" exclude={items.map((i) => i.id)} onClose={() => setPicking(false)}
-          onPick={(it) => { setItems((x) => (x.some((y) => y.id === it.id) ? x : x.concat({ id: it.id, item_no: it.item_no, name: it.name, unit: it.unit }))); toast(it.name + ' added'); }} />
-      ) : null}
       {retire && v ? (
         <ReasonSheet title={'Take ' + v.name + ' out of use'} label="Why is this vendor being taken out of use?" button="Take out of use" kind="bad"
           onClose={() => setRetire(false)} onSubmit={(cancel_reason) => api.post('/vendors', { id: v.id, active: false, cancel_reason }).then(() => { toast('Taken out of use'); st.reload(); })}>

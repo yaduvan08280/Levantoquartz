@@ -2,7 +2,8 @@
    and classes as Container Tracker and Marketing (tracker.css), so a card, a
    button, a list row, a pop-up and a form field are the ones people already
    know from the other apps. */
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKey } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent as ReactKey } from 'react';
+import { createPortal } from 'react-dom';
 import { api, fileUrl, upload, num, type Uploaded } from './api';
 
 /* -------------------------------------------------------- who am I -- */
@@ -134,20 +135,48 @@ export const Row = (p: { title: ReactNode; sub?: ReactNode; right?: ReactNode; o
 export const KV = (p: { k: string; children: ReactNode }) => <div className="attr kv"><div className="k">{p.k}</div><div className="v">{p.children}</div></div>;
 
 /* ---------------------------------------------------------- pop-ups -- */
+/* Nothing in this app opens over the page. What a button asks for (a reason, a
+   quantity, a few fields) opens as a panel on the page itself, right under the
+   button or the line that was pressed, and the rest of the page stays in use. */
+let lastPress: HTMLElement | null = null;
+if (typeof document !== 'undefined') {
+  const note = (e: Event) => { const t = e.target as HTMLElement | null; if (t && t.closest) lastPress = (t.closest('button,a,[role="button"]') as HTMLElement) || t; };
+  document.addEventListener('pointerdown', note, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') note(e); }, true);
+}
 export function Sheet(p: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean }) {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const a = lastPress && lastPress.isConnected && lastPress.closest('.main, .view') ? lastPress : null;
+    const line = a ? (a.closest('table.lgrid tbody tr') as HTMLElement | null) : null;
+    let el: HTMLElement, mine: HTMLElement;
+    if (line) {
+      /* pressed inside a grid: the panel opens as a row of its own under that line */
+      mine = document.createElement('tr'); mine.className = 'inrow';
+      el = document.createElement('td'); (el as HTMLTableCellElement).colSpan = 99;
+      mine.appendChild(el); line.after(mine);
+    } else {
+      el = mine = document.createElement('div'); el.className = 'inhost';
+      const near = a && !a.closest('.topbar') ? ((a.closest('.btnrow, .topline') || a.closest('.line') || a.closest('.prow') || a.closest('.fld') || a) as HTMLElement) : null;
+      const view = document.querySelector('.view');
+      if (near && near.parentElement) near.after(el); else if (view) view.prepend(el); else document.body.appendChild(el);
+    }
+    setHost(el);
+    return () => mine.remove();
+  }, []);
   useEffect(() => { const f = (e: KeyboardEvent) => { if (e.key === 'Escape') p.onClose(); }; window.addEventListener('keydown', f); return () => window.removeEventListener('keydown', f); });
-  return (
-    <div className="modal-scrim on" onMouseDown={(e) => { if (e.target === e.currentTarget) p.onClose(); }}>
-      <div className={'modal' + (p.wide ? ' wide' : '')} role="dialog" aria-label={p.title}>
-        <h2>{p.title}</h2>
-        <div className="modal-body">{p.children}</div>
-        <div className="modal-foot">
-          <button type="button" className="btn btn-ghost" onClick={p.onClose}>{p.foot ? 'Cancel' : 'Close'}</button>
-          {p.foot}
-        </div>
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (host && box.current) box.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [host]);
+  if (!host) return null;
+  return createPortal(
+    <div className={'inpanel' + (p.wide ? ' wide' : '')} role="group" aria-label={p.title} ref={box}>
+      <h2>{p.title}</h2>
+      <div className="modal-body">{p.children}</div>
+      <div className="modal-foot">
+        <button type="button" className="btn btn-ghost" onClick={p.onClose}>{p.foot ? 'Cancel' : 'Close'}</button>
+        {p.foot}
       </div>
-    </div>
-  );
+    </div>, host);
 }
 
 /** Asks for a reason that cannot be left out (cancelling, cutting short, closing). */
@@ -177,38 +206,14 @@ export function Qty(p: { value: string; onChange: (v: string) => void; unit?: st
 
 /* ----------------------------------------------------- item picker -- */
 export interface ItemLite { id: number; item_no: string; name: string; slang: string; unit: string; decimals: boolean; on_hand?: number; reserved?: number; available?: number; shelf?: string }
-/** Search the item master by number, name or the name people actually use. */
-export function ItemPicker(p: { onPick: (it: ItemLite) => void; onClose: () => void; title?: string; exclude?: number[] }) {
-  const [q, setQ] = useState('');
-  const [debounced, setDebounced] = useState('');
-  useEffect(() => { const id = setTimeout(() => setDebounced(q.trim()), 220); return () => clearTimeout(id); }, [q]);
-  const st = useLoad<{ items: ItemLite[] }>('/items?limit=40&q=' + encodeURIComponent(debounced), []);
-  const items = (st.data?.items || []).filter((i) => !(p.exclude || []).includes(i.id));
-  return (
-    <Sheet title={p.title || 'Find an item'} onClose={p.onClose}>
-      <div className="search pick-search">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.500-3.500" /></svg>
-        <input className="search-in" placeholder="Number, name or what you call it" value={q} onChange={(e) => setQ(e.target.value)} autoFocus autoComplete="off" spellCheck={false} />
-      </div>
-      <Loading state={st} />
-      <div className="plist">
-        {items.map((i) => (
-          <Row key={i.id} onClick={() => p.onPick(i)} title={i.name} sub={<>{i.item_no}{i.slang ? ' · ' + i.slang : ''}</>}
-            right={i.available !== undefined ? <span className="stockfig">{num(i.available)} <small>{i.unit}</small></span> : undefined} />
-        ))}
-        {st.data && !items.length ? <Empty><b>Nothing matches</b>{debounced ? '“' + debounced + '” is not an item number, name or nickname.' : 'No items yet.'}</Empty> : null}
-      </div>
-    </Sheet>
-  );
-}
-
 /**
- * The same search, without a pop-up: a box on the page, with the matches
- * dropping down under it as the person types. Arrow keys and Enter choose.
+ * Search the item master by number, name or the name people actually use: a
+ * box on the page, with the matches dropping down under it as the person
+ * types. Arrow keys and Enter choose.
  */
 export function ItemSearch(p: {
   item?: ItemLite; text: string; onText: (t: string) => void; onPick: (it: ItemLite) => void;
-  onUnknown?: (text: string) => void; exclude?: number[]; placeholder?: string;
+  onUnknown?: (text: string) => void; unknownLabel?: string; exclude?: number[]; placeholder?: string; autoFocus?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [hits, setHits] = useState<ItemLite[] | null>(null);
@@ -238,7 +243,7 @@ export function ItemSearch(p: {
     <div className="isearch">
       <input className={'inp' + (p.item ? ' set' : '')} value={p.item ? p.item.name : p.text} placeholder={p.placeholder || 'Item name or number'}
         onChange={(e) => { p.onText(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key}
-        autoComplete="off" spellCheck={false} role="combobox" aria-expanded={show} />
+        autoComplete="off" spellCheck={false} role="combobox" aria-expanded={show} autoFocus={p.autoFocus} />
       {show ? (
         <div className="isearch-list" role="listbox" onMouseDown={(e) => e.preventDefault()}>
           {list.map((i, n) => (
@@ -250,9 +255,50 @@ export function ItemSearch(p: {
           {!list.length ? (
             <div className="isearch-none">
               <span>{hits && hits.length ? 'That item is already on this list.' : 'No item is called “' + q + '”.'}</span>
-              {p.onUnknown && !(hits && hits.length) ? <button type="button" className="link" onClick={() => { setOpen(false); p.onUnknown!(q); }}>Ask for it by description</button> : null}
+              {p.onUnknown && !(hits && hits.length) ? <button type="button" className="link" onClick={() => { setOpen(false); p.onUnknown!(q); }}>{p.unknownLabel || 'Ask for it by description'}</button> : null}
             </div>
           ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The same kind of box for a short list already on the page (dealers, vendors):
+ * type to narrow it down, choose from what drops down under the box.
+ */
+export function Lookup<T>(p: {
+  options: T[]; name: (o: T) => string; sub?: (o: T) => string | undefined; picked?: T | null;
+  text: string; onText: (t: string) => void; onPick: (o: T) => void; placeholder?: string; none?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(0);
+  const q = p.picked ? '' : p.text.trim();
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = p.options.filter((o) => words.every((w) => (p.name(o) + ' ' + ((p.sub && p.sub(o)) || '')).toLowerCase().includes(w))).slice(0, 8);
+  const show = open && !p.picked && (list.length > 0 || !!q);
+  const pick = (o: T) => { setOpen(false); p.onPick(o); };
+  const key = (e: ReactKey) => {
+    if (!show) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setAt((a) => Math.min(a + 1, list.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt((a) => Math.max(a - 1, 0)); }
+    else if (e.key === 'Enter') { if (list[at]) { e.preventDefault(); pick(list[at]); } }
+    else if (e.key === 'Escape') setOpen(false);
+  };
+  return (
+    <div className="isearch">
+      <input className={'inp' + (p.picked ? ' set' : '')} value={p.picked ? p.name(p.picked) : p.text} placeholder={p.placeholder}
+        onChange={(e) => { p.onText(e.target.value); setOpen(true); setAt(0); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key}
+        autoComplete="off" spellCheck={false} role="combobox" aria-expanded={show} />
+      {show ? (
+        <div className="isearch-list" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+          {list.map((o, n) => (
+            <button type="button" key={n} role="option" aria-selected={n === at} className={'isearch-opt' + (n === at ? ' on' : '')} onMouseEnter={() => setAt(n)} onClick={() => pick(o)}>
+              <span><b>{p.name(o)}</b>{p.sub && p.sub(o) ? <small>{p.sub(o)}</small> : null}</span>
+            </button>
+          ))}
+          {!list.length ? <div className="isearch-none"><span>{p.none || 'Nothing in the list matches “' + q + '”.'}</span></div> : null}
         </div>
       ) : null}
     </div>

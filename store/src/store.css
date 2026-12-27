@@ -202,7 +202,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .view.form:not(:has(.split))>.btn.blk{justify-self:end}
 /* fields inside a card pair up; long ones take the row */
 .card-body>.fld{flex:1 1 calc(50% - 5px)}
-.card-body>.fld:has(textarea),.card-body>.fld:has(.secttiles),.card-body>.fld:has(.files),.split-side .card-body>.fld,.modal .fld{flex-basis:100%}
+.card-body>.fld:has(textarea),.card-body>.fld:has(.secttiles),.card-body>.fld:has(.files),.split-side .card-body>.fld,.modal .fld,.inpanel .fld{flex-basis:100%}
 .fld>span i{color:var(--bad);font-style:normal}
 @media(max-width:1100px){.split{grid-template-columns:minmax(0,1.4fr) minmax(280px,1fr)}}
 @media(max-width:860px){
@@ -333,3 +333,22 @@ table.grid{font-size:12.5px}
 .lgrid td small .link{font-size:11px}
 .lgrid td .alert{max-width:340px}
 .lgrid th,.lgrid td{padding-left:8px;padding-right:8px}
+
+/* ---------- no pop-ups: what a button asks for opens on the page, under the button ---------- */
+.inhost{flex:1 1 100%;width:100%;min-width:0}
+.inpanel{background:var(--surface2);border:1.5px solid var(--amber-deep);border-radius:14px;box-shadow:0 0 0 4px var(--amber-wash);padding:16px 18px;margin:6px 0;max-width:640px;text-align:left;white-space:normal;font-size:13px;color:var(--ink)}
+.inpanel.wide{max-width:none}
+.inpanel h2{font-size:14.5px;font-weight:800;letter-spacing:-.01em}
+.inpanel .modal-foot{margin-top:14px}
+.split-side .inpanel{padding:14px;max-width:none}
+.lgrid tr.inrow td,.lgrid tr.inrow:hover td{background:var(--surface);padding:10px 14px;white-space:normal;text-align:left}
+.lgrid tr.inrow .inpanel{margin-left:auto}
+.topline{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.topline>.isearch{flex:1 1 280px;max-width:420px}
+/* a panel that opened inside a grid keeps the look of every other panel */
+.lgrid .inpanel .qty{justify-content:flex-start}
+.lgrid .inpanel .qty .inp{width:auto;max-width:170px;text-align:left;padding:10px 12px;font-size:15px}
+.lgrid .inpanel .inp{padding:10px 12px}
+.lgrid .inpanel small{display:revert;font-size:11.5px}
+.lgrid .inpanel .fld>small.hint{display:block}
+.lgrid .inpanel .alert{max-width:none}
