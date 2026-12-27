@@ -9,7 +9,7 @@ import { api, fileUrl, upload, num, type Uploaded } from './api';
 /* -------------------------------------------------------- who am I -- */
 export type Cap = 'indent' | 'maintenance' | 'store' | 'store_manager' | 'purchase' | 'guard' | 'approver' | 'control';
 export interface Me { id: number; name: string; username: string; caps: Cap[] }
-export interface Session { me: Me; unread: number; to_confirm: number; cart: number; telegram: { bot: string; linked: boolean }; refresh: () => void }
+export interface Session { me: Me; unread: number; to_confirm: number; cart: number; badges: Record<string, number>; telegram: { bot: string; linked: boolean }; refresh: () => void }
 export const SessionCtx = createContext<Session>(null as any);
 export const useSession = () => useContext(SessionCtx);
 export const useCan = () => { const s = useSession(); return (...caps: Cap[]) => caps.some((c) => s.me.caps.includes(c)); };
@@ -209,6 +209,35 @@ export function Qty(p: { value: string; onChange: (v: string) => void; unit?: st
 /* ----------------------------------------------------- item picker -- */
 export interface ItemLite { id: number; item_no: string; name: string; slang: string; unit: string; decimals: boolean; on_hand?: number; reserved?: number; available?: number; shelf?: string }
 /**
+ * The list that drops down under a search box. It is drawn over the whole page,
+ * placed from where the box is, so a grid or card that clips or scrolls its
+ * own content cannot cut it off or be pushed about by it. With little room
+ * below the box it opens upwards.
+ */
+function Drop(p: { anchor: { current: HTMLDivElement | null }; children: ReactNode }) {
+  const [pos, setPos] = useState<{ left: number; width: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
+  useLayoutEffect(() => {
+    const place = () => {
+      const el = p.anchor.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const below = innerHeight - r.bottom - 12, above = r.top - 12;
+      const up = below < 200 && above > below;
+      setPos(up ? { left: r.left, width: r.width, bottom: innerHeight - r.top + 4, maxHeight: Math.min(300, above) }
+        : { left: r.left, width: r.width, top: r.bottom + 4, maxHeight: Math.min(300, Math.max(120, below)) });
+    };
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => { window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); };
+  }, []);                                                                 // eslint-disable-line react-hooks/exhaustive-deps
+  if (!pos) return null;
+  return createPortal(
+    <div className="isearch-list" role="listbox" style={{ position: 'fixed', right: 'auto', top: 'auto', ...pos }} onMouseDown={(e) => e.preventDefault()}>{p.children}</div>,
+    document.body);
+}
+
+/**
  * Search the item master by number, name or the name people actually use: a
  * box on the page, with the matches dropping down under it as the person
  * types. Arrow keys and Enter choose.
@@ -217,6 +246,7 @@ export function ItemSearch(p: {
   item?: ItemLite; text: string; onText: (t: string) => void; onPick: (it: ItemLite) => void;
   onUnknown?: (text: string) => void; unknownLabel?: string; exclude?: number[]; placeholder?: string; autoFocus?: boolean;
 }) {
+  const wrap = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [hits, setHits] = useState<ItemLite[] | null>(null);
   const [at, setAt] = useState(0);
@@ -242,12 +272,12 @@ export function ItemSearch(p: {
     else if (e.key === 'Escape') setOpen(false);
   };
   return (
-    <div className="isearch">
+    <div className="isearch" ref={wrap}>
       <input className={'inp' + (p.item ? ' set' : '')} value={p.item ? p.item.name : p.text} placeholder={p.placeholder || 'Item name or number'}
         onChange={(e) => { p.onText(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key}
         autoComplete="off" spellCheck={false} role="combobox" aria-expanded={show} autoFocus={p.autoFocus} />
       {show ? (
-        <div className="isearch-list" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+        <Drop anchor={wrap}>
           {list.map((i, n) => (
             <button type="button" key={i.id} role="option" aria-selected={n === at} className={'isearch-opt' + (n === at ? ' on' : '')} onMouseEnter={() => setAt(n)} onClick={() => pick(i)}>
               <span><b>{i.name}</b><small>{i.item_no}{i.slang ? ' · ' + i.slang : ''}</small></span>
@@ -260,7 +290,7 @@ export function ItemSearch(p: {
               {p.onUnknown && !(hits && hits.length) ? <button type="button" className="link" onClick={() => { setOpen(false); p.onUnknown!(q); }}>{p.unknownLabel || 'Ask for it by description'}</button> : null}
             </div>
           ) : null}
-        </div>
+        </Drop>
       ) : null}
     </div>
   );
@@ -274,6 +304,7 @@ export function Lookup<T>(p: {
   options: T[]; name: (o: T) => string; sub?: (o: T) => string | undefined; picked?: T | null;
   text: string; onText: (t: string) => void; onPick: (o: T) => void; placeholder?: string; none?: string;
 }) {
+  const wrap = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
   const q = p.picked ? '' : p.text.trim();
@@ -289,19 +320,19 @@ export function Lookup<T>(p: {
     else if (e.key === 'Escape') setOpen(false);
   };
   return (
-    <div className="isearch">
+    <div className="isearch" ref={wrap}>
       <input className={'inp' + (p.picked ? ' set' : '')} value={p.picked ? p.name(p.picked) : p.text} placeholder={p.placeholder}
         onChange={(e) => { p.onText(e.target.value); setOpen(true); setAt(0); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key}
         autoComplete="off" spellCheck={false} role="combobox" aria-expanded={show} />
       {show ? (
-        <div className="isearch-list" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+        <Drop anchor={wrap}>
           {list.map((o, n) => (
             <button type="button" key={n} role="option" aria-selected={n === at} className={'isearch-opt' + (n === at ? ' on' : '')} onMouseEnter={() => setAt(n)} onClick={() => pick(o)}>
               <span><b>{p.name(o)}</b>{p.sub && p.sub(o) ? <small>{p.sub(o)}</small> : null}</span>
             </button>
           ))}
           {!list.length ? <div className="isearch-none"><span>{p.none || 'Nothing in the list matches “' + q + '”.'}</span></div> : null}
-        </div>
+        </Drop>
       ) : null}
     </div>
   );

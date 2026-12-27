@@ -229,7 +229,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .irow-x:hover{border-color:var(--bad);color:var(--bad)}
 .isearch{position:relative}
 .isearch .inp.set{font-weight:700;background:var(--surface)}
-.isearch-list{position:absolute;z-index:30;left:0;right:0;top:calc(100% + 4px);background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 34px rgba(35,34,32,.16);padding:5px;max-height:300px;overflow-y:auto}
+.isearch-list{position:absolute;z-index:80;left:0;right:0;top:calc(100% + 4px);background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 34px rgba(35,34,32,.16);padding:5px;max-height:300px;overflow-y:auto}
 .isearch-opt{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;padding:8px 10px;border-radius:9px}
 .isearch-opt.on{background:var(--amber-wash)}
 .isearch-opt b{display:block;font-size:13px}
