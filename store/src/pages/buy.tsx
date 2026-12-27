@@ -248,7 +248,13 @@ export function OrderView(p: { id: number }) {
           <Badge tone={statusTone(o.status)}>{statusWord(o.status)}</Badge>
           {o.needs_approval ? <Badge tone="warn">Needs quotation</Badge> : <Badge>No quotation needed</Badge>}
         </div>
-        <KV k="Vendor">{o.vendor ? place(o) : 'No vendor yet'}</KV>
+        <KV k="Vendor">
+          <span className="kvrow">
+            <span>{o.vendor ? place(o) : 'No vendor yet'}</span>
+            {/* A vendor who is not in the list yet is added from here; saving it comes back to this order. */}
+            {buyer && !locked && !['cancelled', 'closed'].includes(o.status) ? <Btn small kind="dark" onClick={() => go('#/vendors/new')}>Add vendor</Btn> : null}
+          </span>
+        </KV>
         <KV k="Made by">{o.created_by}, {when(o.created_at)}</KV>
         {o.total > 0 ? <KV k="Total">{money(o.total)}</KV> : null}
         {locked && o.decided_by ? <KV k="Approved by">{o.decided_by}, {when(o.decided_at)}</KV> : null}

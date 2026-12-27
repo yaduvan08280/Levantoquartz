@@ -356,3 +356,6 @@ table.grid{font-size:12.5px}
 .sumline{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:11px;padding:10px 12px;font-size:12.5px;color:var(--ink-soft)}
 .sumline b{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:15px;color:var(--ink)}
 .sumline b small{font-family:Inter,sans-serif;font-weight:500;font-size:11.5px;color:var(--ink-soft)}
+/* a detail box with a button at its right */
+.kvrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.kvrow .btn{flex:0 0 auto}
