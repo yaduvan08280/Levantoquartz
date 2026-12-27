@@ -37,9 +37,9 @@ export function Items() {
     { head: 'Shelf', val: (i) => i.shelf, cell: (i) => i.shelf || <span className="mute">-</span>, nowrap: true },
     { head: 'Minimum', num: true, hide: !stock, val: (i) => Number(i.min_qty) || 0, cell: (i) => num(i.min_qty) },
     { head: 'Maximum', num: true, hide: !stock, val: (i) => Number(i.max_qty) || 0, cell: (i) => num(i.max_qty) },
-    { head: 'In stock', num: true, hide: !stock, val: (i) => Number(i.on_hand) || 0, cell: (i) => num(i.on_hand) },
-    { head: 'Held', num: true, hide: !stock, val: (i) => Number(i.reserved) || 0, cell: (i) => (i.reserved > 0 ? num(i.reserved) : <span className="mute">-</span>) },
+    { head: 'In stock', num: true, hide: !stock, val: (i) => Number(i.on_hand) || 0, cell: (i) => <>{num(i.on_hand)}{i.reserved > 0 ? <small>{num(i.reserved)} held</small> : null}</> },
     { head: 'Available', num: true, hide: !stock, val: (i) => Number(i.available) || 0, cell: (i) => <span className="fig">{num(i.available)}</span> },
+    { head: 'Leaves scrap', hide: !stock, val: (i) => i.scrap_name, cell: (i) => i.scrap_name || <span className="mute">-</span> },
     { head: 'Status', hide: !stock, val: state, cell: (i) => <Badge tone={i.active === false ? undefined : isLow(i) ? 'warn' : 'ok'}>{state(i)}</Badge>, nowrap: true }
   ];
   return (

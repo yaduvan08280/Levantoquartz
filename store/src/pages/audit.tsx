@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api, when, day, num, money } from '../api';
 import {
-  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, Qty, Tabs, KV,
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, Qty, Tabs, KV, ItemSearch,
   useLoad, useAct, useCan, go, toast
 } from '../ui';
 import { Grid, useWide } from '../grid';
@@ -430,6 +430,31 @@ export function SpotView(p: { id: number }) {
 }
 
 /* --------------------------------------------------------------- scrap -- */
+/** The stock items that leave a scrap item. Whoever may set this links another by typing its name, and unlinks with the cross. */
+function ComesFrom(p: { x: any; onDone: () => void }) {
+  const can = useCan();
+  const [text, setText] = useState('');
+  const act = useAct();
+  const items: any[] = p.x.items || [];
+  const edits = can('control') && p.x.active;
+  const link = (itemId: number, name: string, on: boolean) => act.run(async () => {
+    await api.post('/items/' + itemId, { scrap_item_id: on ? p.x.id : null });
+    setText(''); p.onDone();
+  }, on ? name + ' now leaves ' + p.x.name : name + ' no longer leaves ' + p.x.name);
+  return (
+    <div className="comes">
+      {items.map((i) => (
+        <span className="chip" key={i.id}>
+          <b>{i.name}</b> <span className="mute">{i.item_no}</span>
+          {edits ? <button type="button" aria-label={'Unlink ' + i.name} title="Unlink" onClick={() => link(i.id, i.name, false)}>×</button> : null}
+        </span>
+      ))}
+      {!items.length ? <span className="mute">No stock item is linked yet{edits ? '.' : '. It is linked by an administrator.'}</span> : null}
+      {edits ? <ItemSearch text={text} onText={setText} exclude={items.map((i) => i.id)} placeholder="Link a stock item: name or number" onPick={(it) => link(it.id, it.name, true)} /> : null}
+    </div>
+  );
+}
+
 export function Scrap() {
   const can = useCan();
   const st = useLoad<{ scrap: any[] }>('/scrap');
@@ -442,15 +467,13 @@ export function Scrap() {
   const wide = useWide();
   return (
     <Page title="Scrap" back="#/">
-      <div className="alert">Expected = opening + issued − returned − sold.</div>
+      <div className="alert">Scrap is worked out from the store's stock. Each scrap item is linked to the stock items that leave it; every time one of those is given out on an indent, that much scrap is expected in the yard. Expected = opening + issued − returned − sold.</div>
       <Loading state={st} />
       {wide ? (st.data ? (
         <Grid rows={list} rowKey={(x) => x.id} noun="scrap items" tone={(x) => (!x.active ? 'dim' : undefined)} empty="No scrap item yet. Add one, such as “Empty can”."
           cols={[
             { head: 'Scrap item', val: (x) => x.name, cell: (x) => <b>{x.name}</b>, w: 170 },
-            { head: 'Comes from', w: 220, cell: (x) => ((x.items || []).length
-              ? x.items.map((i: any) => i.name).join(', ')
-              : <span className="mute">No item is linked yet — link one on the item's page.</span>) },
+            { head: 'Comes from (stock items)', w: 260, cell: (x) => <ComesFrom x={x} onDone={st.reload} /> },
             { head: 'Status', val: (x) => (x.active ? '' : 'Not in use'), cell: (x) => (!x.active ? <Badge>Not in use</Badge> : dash), nowrap: true },
             { head: 'Expected in the yard', num: true, val: (x) => Number(x.expected) || 0, cell: (x) => <><span className="fig">{num(x.expected)}</span> <span className="mute">{x.unit}</span></> },
             { head: '', num: true, hide: !manager, cell: (x) => (
@@ -470,11 +493,7 @@ export function Scrap() {
             <span className="mute small">Expected in the yard</span>
             <div className="fig" style={{ fontSize: 30, lineHeight: 1.15 }}>{num(x.expected)} <small className="mute" style={{ fontSize: 15 }}>{x.unit}</small></div>
           </div>
-          <div className="small">
-            {(x.items || []).length
-              ? <>Comes from: {x.items.map((i: any) => i.name).join(', ')}</>
-              : <span className="mute">No item is linked yet — link one on the item's page.</span>}
-          </div>
+          <div className="small"><span className="mute">Comes from</span><ComesFrom x={x} onDone={st.reload} /></div>
           {manager ? (
             <div className="btnrow">
               <Btn big kind="dark" onClick={() => setCount(x)}>Count the yard</Btn>

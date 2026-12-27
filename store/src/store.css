@@ -359,3 +359,9 @@ table.grid{font-size:12.5px}
 /* a detail box with a button at its right */
 .kvrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .kvrow .btn{flex:0 0 auto}
+/* the stock items a scrap item comes from */
+.comes{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.comes .isearch{flex:1 1 220px;max-width:320px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:4px 10px;font-size:12px;white-space:nowrap}
+.chip button{color:var(--ink-faint);font-size:15px;line-height:1}
+.chip button:hover{color:var(--bad)}
