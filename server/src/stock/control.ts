@@ -209,6 +209,50 @@ export async function archive(c: Db): Promise<Record<string, unknown[]>> {
 
 export interface Kpi { label: string; value: number; sub: string; href: string; bad?: boolean }
 
+/**
+ * How much is waiting on this person behind each entry of the menu, by the
+ * entry's address (#/queue is "queue"). Only work that is theirs to do is
+ * counted, and only for the roles they hold, so a number in the menu always
+ * means "something here needs you". Nothing a role may not see is counted.
+ */
+export async function badges(c: Db, who: Who): Promise<Record<string, number>> {
+  const n = async (sql: string, params: unknown[] = []) => Number((await one<{ n: number }>(c, sql, params))!.n) || 0;
+  const out: Record<string, number> = {};
+  const set = (key: string, v: number) => { if (v > 0) out[key] = (out[key] || 0) + v; };
+  set('notifications', await n('SELECT count(*)::int AS n FROM st_notifications WHERE person_id = $1 AND read_at IS NULL', [who.id]));
+  /* issued to me and not yet confirmed */
+  set('mine', await n(`SELECT count(*)::int AS n FROM st_issues x JOIN st_indents i ON i.id = x.indent_id WHERE i.raised_by = $1 AND x.confirmed_at IS NULL`, [who.id]));
+  if (may(who, 'maintenance')) {
+    set('breakdowns', await n(`SELECT count(*)::int AS n FROM st_breakdowns WHERE status IN ('open','attending')`));
+    /* maintenance whose time has come and is not marked done */
+    set('maintenance', await n(`SELECT count(*)::int AS n FROM st_maintenance WHERE status = 'planned' AND planned_for <= now()`));
+  }
+  if (may(who, 'store')) {
+    set('queue', await n(`SELECT count(*)::int AS n FROM st_indents WHERE status = 'open'`));
+    set('cart', await n('SELECT count(*)::int AS n FROM st_cart_lines WHERE person_id = $1', [who.id]));
+    /* deliveries standing at the gate, not yet taken into stock */
+    set('receive', await n(`SELECT count(*)::int AS n FROM st_gate_entries WHERE kind = 'store' AND receipt_id IS NULL`));
+    set('invoices', await n('SELECT count(*)::int AS n FROM st_receipts WHERE invoice_file_id IS NULL'));
+  }
+  if (may(who, 'guard')) {
+    /* my recent entries that still have no invoice number written on them */
+    set('gate', await n(`SELECT count(*)::int AS n FROM st_gate_entries g JOIN st_gate_figures f ON f.gate_id = g.id
+                          WHERE g.guard_id = $1 AND f.invoice_no = '' AND g.at >= now() - interval '7 days'`, [who.id]));
+  }
+  if (may(who, 'purchase')) {
+    set('buy', await n(`SELECT count(*)::int AS n FROM st_purchase_list_lines WHERE status = 'pending'`));
+    /* orders to finish and send, to put right after being sent back, or approved and not yet dispatched */
+    set('orders', await n(`SELECT count(*)::int AS n FROM st_orders WHERE status IN ('draft','sent_back','approved')`));
+  }
+  if (may(who, 'approver')) set('orders', await n(`SELECT count(*)::int AS n FROM st_orders WHERE status = 'awaiting' AND needs_approval`));
+  if (may(who, 'store_manager')) {
+    set('audit', await n(`SELECT count(*)::int AS n FROM st_audits WHERE status = 'open'`));
+    set('spot', await n(`SELECT count(*)::int AS n FROM st_spot_checks WHERE status = 'open'`));
+  }
+  if (who.control) set('flags', await n('SELECT count(*)::int AS n FROM st_flags WHERE closed_at IS NULL'));
+  return out;
+}
+
 /** The four figures a person sees first: what is waiting for someone in their role. */
 export async function home(c: Db, who: Who): Promise<{ kpis: Kpi[] }> {
   const n = async (sql: string, params: unknown[] = []) => Number((await one<{ n: number }>(c, sql, params))!.n) || 0;

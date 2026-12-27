@@ -43,8 +43,12 @@ async function call(method: 'GET' | 'POST', path: string, body?: unknown, rid?: 
   }
   const j = await res.json().catch(() => null);
   if (!j || !j.ok) throw new ApiError(res.status, (j && j.error) || 'The server gave an unreadable answer (' + res.status + ').');
+  if (method === 'POST' && path !== '/logout') afterSave();
   return j;
 }
+/* Something was saved: the numbers in the menu may have changed, so whoever shows them is told. */
+let afterSave: () => void = () => undefined;
+export function onSave(f: () => void): void { afterSave = f; }
 
 /** A number of its own for every save: if the phone sends it twice, the server carries it out once. */
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));

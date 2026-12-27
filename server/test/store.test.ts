@@ -914,6 +914,25 @@ test('nothing a staff member can read names the top level', async () => {
   assert.equal(hit && hit[0], null);
 });
 
+test('the menu shows how much is waiting behind each entry, for the roles a person holds', async () => {
+  const of = async (user: string) => (await ok(user, 'GET', '/me')).badges as Record<string, number>;
+  /* A spot check is open: the store manager's menu says so; the store person is not told. */
+  const mgr = await of('mgr1'), store = await of('store1'), guard = await of('guard1'), top = await of('admin');
+  assert.equal(mgr.spot, 1);
+  assert.equal(mgr.spot, (await ok('mgr1', 'GET', '/spot')).checks.filter((k: any) => k.status === 'open').length);
+  assert.equal(store.spot, undefined);
+  /* Each number is the count of the list behind it. */
+  assert.equal(store.queue || 0, (await ok('store1', 'GET', '/indents?status=open')).indents.length);
+  assert.equal(store.invoices || 0, (await ok('store1', 'GET', '/invoices')).receipts.length);
+  assert.equal(store.cart || 0, (await ok('store1', 'GET', '/cart')).cart.length);
+  assert.equal(mgr.audit || 0, (await ok('mgr1', 'GET', '/audits')).audits.filter((a: any) => a.status === 'open').length);
+  assert.equal(top.flags || 0, (await ok('admin', 'GET', '/control/flags?open=1')).flags.length);
+  /* Nothing is counted for a role a person does not hold, and a zero is left out. */
+  for (const k of ['queue', 'cart', 'receive', 'invoices', 'buy', 'orders', 'audit', 'spot', 'flags']) assert.equal(guard[k], undefined, 'guard: ' + k);
+  for (const k of ['flags', 'audit', 'buy', 'gate']) assert.equal(store[k], undefined, 'store person: ' + k);
+  assert.ok(Object.values(mgr).every((v) => v > 0));
+});
+
 test('the background tick runs clean, and the schema can be undone and put back', async () => {
   const warned: any[] = [];
   await jobs.storeTick({ warn: (o: any) => warned.push(o) });

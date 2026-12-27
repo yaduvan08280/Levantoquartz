@@ -7,7 +7,7 @@ import { StrictMode, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './tracker.css';
 import './store.css';
-import { api, signOut, when } from './api';
+import { api, signOut, when , onSave } from './api';
 import {
   SessionCtx, PlaceCtx, ToastHost, useRoute, useSession, useCan, useLoad, useAct, go, Page, Card, Btn, Row, Empty, Loading, toast,
   type Session, type Cap, type Place
@@ -47,14 +47,14 @@ const ICON = {
 };
 
 /* ---------------------------------------------------------------- menu -- */
-interface Item { href: string; label: string; short: string; icon: ReactNode; caps: Cap[] | null; group: 'work' | 'insight'; badge?: 'unread' | 'confirm' | 'cart' }
+interface Item { href: string; label: string; short: string; icon: ReactNode; caps: Cap[] | null; group: 'work' | 'insight' }
 const NAV: Item[] = [
   { href: '#/', label: 'Dashboard', short: 'Home', icon: ICON.dash, caps: null, group: 'work' },
-  { href: '#/mine', label: 'My indents', short: 'Indents', icon: ICON.list, caps: ['indent', 'maintenance'], group: 'work', badge: 'confirm' },
+  { href: '#/mine', label: 'My indents', short: 'Indents', icon: ICON.list, caps: ['indent', 'maintenance'], group: 'work' },
   { href: '#/breakdowns', label: 'Breakdowns', short: 'Breakdowns', icon: ICON.alarm, caps: ['indent', 'maintenance', 'store', 'store_manager'], group: 'work' },
   { href: '#/maintenance', label: 'Maintenance', short: 'Maintenance', icon: ICON.wrench, caps: ['maintenance'], group: 'work' },
   { href: '#/queue', label: 'Indents to issue', short: 'Issue', icon: ICON.issue, caps: ['store'], group: 'work' },
-  { href: '#/cart', label: 'Purchase list', short: 'Buy list', icon: ICON.cart, caps: ['store'], group: 'work', badge: 'cart' },
+  { href: '#/cart', label: 'Purchase list', short: 'Buy list', icon: ICON.cart, caps: ['store'], group: 'work' },
   { href: '#/receive', label: 'Receive delivery', short: 'Receive', icon: ICON.truck, caps: ['store'], group: 'work' },
   { href: '#/invoices', label: 'Invoices due', short: 'Invoices', icon: ICON.doc, caps: ['store'], group: 'work' },
   { href: '#/gate', label: 'Gate entry', short: 'Gate', icon: ICON.gate, caps: ['guard'], group: 'work' },
@@ -66,7 +66,7 @@ const NAV: Item[] = [
   { href: '#/audit', label: 'Monthly audit', short: 'Audit', icon: ICON.count, caps: ['store_manager'], group: 'work' },
   { href: '#/spot', label: 'Spot checks', short: 'Spot check', icon: ICON.check, caps: ['store_manager'], group: 'work' },
   { href: '#/scrap', label: 'Scrap', short: 'Scrap', icon: ICON.scrap, caps: ['store_manager'], group: 'work' },
-  { href: '#/notifications', label: 'Alerts', short: 'Alerts', icon: ICON.bell, caps: null, group: 'work', badge: 'unread' },
+  { href: '#/notifications', label: 'Alerts', short: 'Alerts', icon: ICON.bell, caps: null, group: 'work' },
   { href: '#/control', label: 'Overview', short: 'Overview', icon: ICON.chart, caps: ['control'], group: 'insight' },
   { href: '#/flags', label: 'Flags', short: 'Flags', icon: ICON.flag, caps: ['control'], group: 'insight' },
   { href: '#/gate-register', label: 'Gate register', short: 'Gate', icon: ICON.gate, caps: ['control'], group: 'insight' },
@@ -103,7 +103,8 @@ function Frame(p: { route: string[]; children: ReactNode }) {
   const [menu, setMenu] = useState(false);
   const here = '#/' + (p.route[0] || '');
   const mine = NAV.filter((i) => !i.caps || can(...i.caps));
-  const badge = (i: Item) => (i.badge === 'unread' ? s.unread : i.badge === 'confirm' ? s.to_confirm : i.badge === 'cart' ? s.cart : 0);
+  /* The number beside a menu entry: what is waiting there for this person to do. */
+  const badge = (i: Item) => (s.badges && s.badges[i.href.slice(2)]) || 0;
   const item = (i: Item) => (
     <button key={i.href} className={'nav-item' + (here === i.href ? ' on' : '')} onClick={() => { setMenu(false); go(i.href); }}>
       {i.icon}{i.label}{badge(i) ? <span className="nb">{badge(i)}</span> : null}
@@ -111,6 +112,8 @@ function Frame(p: { route: string[]; children: ReactNode }) {
   );
   useEffect(() => { setMenu(false); }, [here]);
   const tabs = (TABS.find(([cap]) => can(cap)) || ['indent', []])[1].map((h) => mine.find((i) => i.href === h)).filter(Boolean).slice(0, 3) as Item[];
+  /* On a phone, what waits behind the entries that are not on the bottom bar shows on More. */
+  const hidden = mine.filter((i) => i !== mine[0] && !tabs.includes(i)).reduce((sum, i) => sum + badge(i), 0);
   const role = (ROLE_WORD.find(([cap]) => can(cap)) || ['indent', ''])[1];
   const canRaise = can('indent');
   return (
@@ -140,7 +143,7 @@ function Frame(p: { route: string[]; children: ReactNode }) {
         {[mine[0], ...tabs].map((i) => (
           <button key={i.href} className={here === i.href ? 'on' : ''} onClick={() => go(i.href)}>{i.icon}{i.short}{badge(i) ? <span className="nb">{badge(i)}</span> : null}</button>
         ))}
-        <button className={menu ? 'on' : ''} onClick={() => setMenu(!menu)}>{ICON.more}More{!tabs.some((t) => t.badge === 'unread') && s.unread ? <span className="nb">{s.unread}</span> : null}</button>
+        <button className={menu ? 'on' : ''} onClick={() => setMenu(!menu)}>{ICON.more}More{hidden ? <span className="nb">{hidden}</span> : null}</button>
       </nav>
       {canRaise && (here === '#/' || here === '#/mine') ? <button className="fab noprint" aria-label="New indent" onClick={() => go('#/new')}>+</button> : null}
     </div>
@@ -319,9 +322,12 @@ function App() {
     load();
     /* What needs this person is checked every half minute, and whenever they come back to the app. */
     const id = setInterval(load, 30000);
+    /* ...and straight after anything is saved here, so a number in the menu goes as soon as its work is done. */
+    let soon = 0;
+    onSave(() => { clearTimeout(soon); soon = window.setTimeout(load, 350); });
     const seen = () => { if (document.visibilityState === 'visible') load(); };
     document.addEventListener('visibilitychange', seen);
-    return () => { live = false; clearInterval(id); document.removeEventListener('visibilitychange', seen); };
+    return () => { live = false; clearInterval(id); clearTimeout(soon); onSave(() => undefined); document.removeEventListener('visibilitychange', seen); };
   }, [tick]);
   if (!session) {
     return (
