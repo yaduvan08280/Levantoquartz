@@ -23,6 +23,7 @@ h1{font-size:26px;font-weight:800;letter-spacing:-.02em;margin:0}p{margin:4px 0 
 .btn.main{background:#F2C14E;border-color:#F2C14E}
 ul{list-style:none;margin:0;padding:0}li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #EDE8DC}li:first-child{border:0}
 li b{font-family:'JetBrains Mono',monospace}code{display:block;background:#fff;border:1px solid #E7E2D5;border-radius:12px;padding:12px;margin:8px 0;font:600 12px/1.6 'JetBrains Mono',monospace;overflow-wrap:anywhere;user-select:all}
+.opt{display:flex;gap:10px;align-items:flex-start;padding:8px 0;cursor:pointer}.opt input{margin-top:4px;accent-color:#232220}
 summary{font-weight:700;cursor:pointer}ol{margin:10px 0 0;padding-left:20px}[hidden]{display:none!important}
 </style>
 </head>
@@ -34,6 +35,9 @@ summary{font-weight:700;cursor:pointer}ol{margin:10px 0 0;padding-left:20px}[hid
   <p id="act" style="margin-top:14px" hidden><a class="btn main" id="fix" href="/dispatch#/labels"></a></p>
   <div class="card"><h2>Sent to the printer</h2><ul id="list"></ul><div class="mute" id="none">Nothing yet since this page was opened.</div>
     <p style="margin-top:12px"><button class="btn" id="test" type="button">Print a test label</button></p></div>
+  <div class="card"><h2>Paper in this printer</h2>
+    <label class="opt"><input type="radio" name="paper" value="roll"> <span><b>Label slips, 75 × 15 mm</b><br><span class="mute">The label printer: one label on each slip.</span></span></label>
+    <label class="opt"><input type="radio" name="paper" value="sheet"> <span><b>Normal A4 paper</b><br><span class="mute">Any printer, for testing: a slab's labels together on one sheet, each still 75 × 15 mm. Print at scale 100%.</span></span></label></div>
   <details class="card"><summary>Print without a window asking each time</summary>
     <ol class="mute">
       <li style="display:list-item;border:0;padding:4px 0">In Windows, make the label printer the default printer, with paper 75 × 15 mm.</li>
@@ -64,6 +68,7 @@ summary{font-weight:700;cursor:pointer}ol{margin:10px 0 0;padding-left:20px}[hid
     li.appendChild(a); li.appendChild(r); $('list').insertBefore(li, $('list').firstChild); $('none').hidden = true;
     while ($('list').children.length > 30) $('list').removeChild($('list').lastChild);
   }
+  document.querySelectorAll('[name=paper]').forEach(function (r) { r.checked = r.value === SlabLabels.paper(); r.onchange = function () { SlabLabels.paper(r.value); }; });
   /* One print at a time: a second would take the page of the first away. */
   var line = Promise.resolve();
   function print(slabs, copies) { var p = line.then(function () { return SlabLabels.print(slabs, copies); }); line = p.catch(function () {}); return p; }

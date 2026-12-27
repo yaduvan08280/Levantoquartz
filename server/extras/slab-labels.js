@@ -63,13 +63,37 @@
       '<text x="' + (W / 2) + '" y="113" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="40" font-weight="700" letter-spacing="' + (slab.length > 16 ? 0 : 4) + '">' + esc(slab) + '</text></svg>';
   }
 
-  /** The page sent to the printer: every label on a page of its own, `copies` of each. */
-  function page(slabs, copies) {
-    var one = [], n = Math.max(1, Math.min(20, Number(copies) || COPIES));
-    slabs.forEach(function (s) { var p = '<div class="l">' + svg(s) + '</div>'; for (var i = 0; i < n; i++) one.push(p); });
+  /**
+   * What paper this computer prints on: 'roll', the label printer's own slips,
+   * or 'sheet', a normal printer with A4 paper. On a test copy of the app
+   * (localhost) it is A4 until someone chooses otherwise.
+   */
+  function paper(set) {
+    try {
+      if (set) localStorage.setItem('lev_paper', set);
+      var v = localStorage.getItem('lev_paper');
+      if (v === 'roll' || v === 'sheet') return v;
+    } catch (e) { /* not kept on this computer */ }
+    return /^(localhost|127\.|\[?::1)/.test(location.hostname) ? 'sheet' : 'roll';
+  }
+
+  /**
+   * The page sent to the printer. On slips every label is a page of its own.
+   * On A4 the labels keep their size and share the sheet: a slab's labels one
+   * under another, with a line around each to cut along.
+   */
+  function page(slabs, copies, on) {
+    var n = Math.max(1, Math.min(20, Number(copies) || COPIES)), sheet = on === 'sheet';
+    var body = slabs.map(function (s) {
+      var one = '<div class="l">' + svg(s) + '</div>', all = new Array(n + 1).join(one);
+      return sheet ? '<div class="g">' + all + '</div>' : all;
+    }).join('');
+    var size = 'width:' + MM_W + 'mm;height:' + MM_H + 'mm;';
+    var css = sheet
+      ? '@page{size:A4;margin:10mm}.g{display:inline-block;vertical-align:top;margin:1mm 8mm 6mm 1mm;break-inside:avoid}.l{' + size + 'outline:.2mm dashed #999;margin-bottom:3mm}'
+      : '@page{size:' + MM_W + 'mm ' + MM_H + 'mm;margin:0}.l{' + size + 'overflow:hidden;break-after:page;break-inside:avoid}.l:last-child{break-after:auto}';
     return '<!doctype html><html><head><meta charset="utf-8"><title>Labels ' + esc(slabs.map(clean).slice(0, 3).join(' ')) + '</title>' +
-      '<meta name="viewport" content="width=device-width,initial-scale=1"><style>@page{size:' + MM_W + 'mm ' + MM_H + 'mm;margin:0}html,body{margin:0;padding:0;background:#fff}' +
-      '.l{width:' + MM_W + 'mm;height:' + MM_H + 'mm;overflow:hidden;break-after:page;break-inside:avoid}.l:last-child{break-after:auto}.l svg{display:block}</style></head><body>' + one.join('') + '</body></html>';
+      '<style>html,body{margin:0;padding:0;background:#fff}.l svg{display:block}' + css + '</style></head><body>' + body + '</body></html>';
   }
 
   /** A phone cannot reach the label printer: its labels go through the queue. */
@@ -80,7 +104,7 @@
   /** Opens the print window. Resolves once the labels have been handed over; what the person does there cannot be known. */
   function print(slabs, copies) {
     return new Promise(function (ok, bad) {
-      var html = page(slabs, copies);                     // throws here, before anything opens, if a number cannot be printed
+      var html = page(slabs, copies, paper());                     // throws here, before anything opens, if a number cannot be printed
       var old = document.getElementById('slabPrint');
       if (old) old.parentNode.removeChild(old);
       var f = document.createElement('iframe');
@@ -93,5 +117,5 @@
     });
   }
 
-  return { bars: bars, svg: svg, page: page, print: print, isPhone: isPhone, COPIES: COPIES };
+  return { bars: bars, svg: svg, page: page, print: print, paper: paper, isPhone: isPhone, COPIES: COPIES };
 });
