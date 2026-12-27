@@ -10,6 +10,7 @@ panel for users and data.
 | `/dashboard` | The production dashboard (Overview, Live, Quality, Costing, Reports…). The same page as before; admins and supervisors sign in. |
 | `/marketing` | Domestic Marketing: field sales (visits, customers, orders). The same app as before, with its own user accounts. |
 | `/store` | Store: indents and stock, purchase, maintenance and breakdowns, the gate register, scrap. Each person sees the screens of their store roles. |
+| `/dispatch` | Dispatch: loading by scanner, stock verification, repolish, barcode labels. Each person sees the screens ticked for them. |
 | `/admin/` | Admin panel: users, masters (the forms' dropdown lists), raw data, change log, import and backup. Admin accounts only; Masters, like raw data, is for super admins. |
 | `/sheets/` | Mono Sheets on the live data (also shown inside the admin panel under Raw data). Super admins only. |
 
@@ -38,6 +39,7 @@ server/
                  data store, in both directions.
 admin/           Admin panel (React + TypeScript + Vite). Its "Raw data" page is Mono Sheets.
 store/           The Store app's screens (React + TypeScript + Vite), built into server/public/store.
+dispatch/        The Dispatch app's screens, built the same way into server/public/dispatch.
 ```
 
 **Why the original logic is run rather than rewritten.** The requirement was
@@ -171,6 +173,11 @@ are answered by `server/src/mono/bridge.ts` from the same store the forms use:
   web apps, mail, secrets, the Google and GitHub sign-ins — answer "not available here", and
   script files are not kept between visits.
 
+- The page loads Mono Sheets' files from an address that names the running server's start,
+  `/sheets-<commit>-<start>/…`, so a cache on the way (the Cloudflare edge, or the browser)
+  can never hand out the previous version's files after an update. `/sheets/.source-commit`
+  shows which copy the server holds.
+
 To take a newer Mono Sheets: `tools/update-monosheets.sh /path/to/monosheets`, then rebuild.
 `server/monosheets/.source-commit` names the monosheets commit the copy was taken from.
 
@@ -221,6 +228,7 @@ python3 tools/verify_import.py "/path/to/New Base.xlsx"   # every imported cell 
 npx tsx test/parity-computed.ts   # computed columns vs. the sheet's own formula results (run right after an import)
 npx tsx test/smoke.ts             # every read call, every form, with timings
 npx tsx test/lifecycle.ts         # one slab through all stages (writes test rows — dev database only)
+npx tsx test/dispatch.ts          # the Dispatch app and the repolish round (fills its own data — empty database only)
 ```
 
 ## Safeguards
@@ -275,8 +283,16 @@ field is tapped, and date fields are given a stable size in Safari.
 
 The export-container app (booking to gate-in) is the fifth app, at `/tracker`.
 Its page and logic are the Apps Script project in `server/legacy-tracker`,
-unchanged, running against its own workbook (`tracker`) in the database, the
-same way Domestic Marketing does.
+running against its own workbook (`tracker`) in the database, the same way
+Domestic Marketing does. The **Data** tab was added here.
+
+- **Data tab**: one row per container, one column per detail, read-only.
+  Booking and container number stay fixed on the left; the tick boxes choose
+  which steps' details are shown (it opens on the person's own steps;
+  none ticked means all). A cell says **Pending** by the same rules as the
+  task list: required, empty, and that step's turn has come (red once past the
+  deadline). A dash is optional or not required yet. Headers sort and filter
+  like Live Production, and clicking a row opens the container to fill it.
 
 - **Data**: Import & backup → choose **Container Tracker** → import the Excel
   download of the "Container Tracker" spreadsheet. Until that is done the
@@ -307,6 +323,55 @@ same way Domestic Marketing does.
   is put back on the queue and sent at the next run (three runs, then given
   up), and the server's log says so; a refusal by Telegram is final. A paused
   bot sends nothing. `server/test/tracker-queue.test.ts` covers it.
+
+## Dispatch app
+
+`/dispatch` (source in `dispatch/`, built into `server/public/dispatch/`; calls in
+`server/src/routes/dispatch.ts`). It uses the forms app's sign-in. Which of its screens a
+person has is ticked on the admin panel's **Users** page; admins have all of them.
+
+- **Dispatch**: the Dispatch form filled by a handheld scanner. A scan fills the empty
+  row and the next one opens; the grade starts on what Q.C. recorded and can be changed.
+  Refused: a slab already on the list, already dispatched, marked for repolish, not
+  through Q.C., or not in the records. It is saved by the Dispatch form's own writer, so
+  the rows and the "Grade Changed" record are the same. An unfinished list is kept on
+  the device.
+- **Stock verification**: the stock by design and size, and how much of it has been
+  scanned. One runs at a time, with any number of scanners. "Count only slabs graded on
+  or after" leaves out old slabs that left before dispatch was recorded in the app.
+  Kept on the tabs *Stock Verifications*, *Stock Verification Scans* and
+  *Stock Verification Missing*. It never changes a slab's own records.
+- **Repolish**: `Repolish Required` is an answer of the Q.C. form's grade list. The slab
+  leaves the dispatch lists (here and in the forms app) and waits on this screen;
+  scanning it (tab *Repolish Scans*) puts it back on the Q.C. form. Every inspection
+  stays as its own Q.C. row and the latest one counts, on the dashboard too. The rules
+  are in `server/legacy/FormsRepolish.gs`.
+- **Labels**: a saved Q.C. entry prints three labels, 75 × 15 mm, Code 128 with the slab
+  number under it (`server/extras/slab-labels.js`). This screen prints them again, for
+  stock made before there were labels, and chooses the label printer's computer.
+
+Q.C. is filled on phones, so labels go through a queue
+(`server/src/dispatch/labelqueue.ts`) to the one computer the label printer is connected
+to. On that computer, once: open **Dispatch → Labels** and choose **Use this computer**.
+Its page, `/label-station`, then stays open and prints whatever comes. It has a key of its
+own, so it goes on after the sign-in has ended. While it is closed, labels wait. A label
+counts as printed once it was handed to the browser's print window; the page and the
+Labels screen can print it again.
+
+The page also asks which paper is in the printer: label slips, or normal A4 (for
+testing without a label printer). On A4 it waits for three slabs and prints their nine
+labels on one sheet, at the same 75 × 15 mm; **Print now** prints one or two without waiting. On
+`localhost` it starts on A4. The choice is kept on that computer.
+
+To print without that window asking each time, make the label printer the default printer
+(paper 75 × 15 mm) and open the page from a shortcut, with a profile of its own because
+Chrome ignores the option when it is already running:
+
+```
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --user-data-dir="%LOCALAPPDATA%\LevantoLabels" --kiosk-printing --app=https://YOUR-ADDRESS/label-station
+```
+
+A scanner must be in keyboard mode (the usual setting) and read Code 128.
 
 ## Installing it as an app
 

@@ -113,6 +113,11 @@ function fStageList_(name) {
                   def.from ? [def.from[0], def.from[1], 2] : FORMS_REGISTRY]
                  .concat(def.done ? [[def.done[0], def.done[1], 2]] : []));
   var qc = fKeySet_(fColValues_(FORMS_QC_COL[0], FORMS_QC_COL[1], FORMS_QC_COL[2]));
+  if (name === 'qc') {
+    /* Back from repolish and scanned: this form may be filled for it again. */
+    var rep = fRepolishMap_();
+    Object.keys(rep).forEach(function (s) { if (rep[s].ready) delete qc[s]; });
+  }
   var src = def.from ? fColValues_(def.from[0], def.from[1], 2)
                      : fColValues_(FORMS_REGISTRY[0], FORMS_REGISTRY[1], FORMS_REGISTRY[2]);
   var done = def.done ? fKeySet_(fColValues_(def.done[0], def.done[1], 2)) : {};
@@ -275,6 +280,9 @@ function fDispatchSlabs_() {
     if (grade[slab] === undefined) order.push(slab);
     grade[slab] = g;
   }
+  /* Marked Repolish Required at its latest inspection: not to be loaded. */
+  var rep = fRepolishMap_();
+  order = order.filter(function (s) { return !rep[s]; });
 
   var out = { slabs: order, grades: order.map(function (s) { return grade[s]; }) };
   try {

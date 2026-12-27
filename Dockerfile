@@ -5,13 +5,17 @@ COPY admin/package*.json admin/
 RUN cd admin && npm ci
 COPY store/package*.json store/
 RUN cd store && npm ci
+COPY dispatch/package*.json dispatch/
+RUN cd dispatch && npm ci
 COPY server/package*.json server/
 RUN cd server && npm ci
 COPY admin admin
 COPY store store
+COPY dispatch dispatch
 COPY server server
 RUN cd admin && npm run build
 RUN cd store && npm run build
+RUN cd dispatch && npm run build
 RUN cd server && npm run build && npm prune --omit=dev
 
 FROM node:22-bookworm-slim

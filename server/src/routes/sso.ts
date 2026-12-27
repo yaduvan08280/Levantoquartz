@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { config } from '../config.js';
-import { rt, run, runApp, commit } from '../app.js';
+import { rt, wb, run, runApp, commit } from '../app.js';
+import { screensOf } from '../dispatch/access.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { prepare, settle, passwordOk } from '../passwords.js';
 import { SIDES } from '../people.js';
@@ -137,6 +138,7 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Field sales: visits, customers, orders', chip: 'MK', ic: '◈' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', chip: 'CT', ic: '▤' },
     store: { url: '/store', label: 'Store', hint: 'Indents, stock, purchase and gate', chip: 'ST', ic: '▣' },
+    disp:  { url: '/dispatch', label: 'Dispatch', hint: 'Scan slabs out, verify stock, repolish', chip: 'DP', ic: '⇥' },
     admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', chip: 'AD', ic: '⚙' }
   };
   function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
@@ -218,6 +220,18 @@ type Creds = { token?: string; key?: string; mkt?: string; trk?: string; st?: st
    unused that long, or a sign-out, ends it. */
 const SESSION_DAYS = Math.max(1, Number(process.env.SESSION_DAYS) || 30);
 
+/** A forms sign-in for someone already known to be who they say: the forms' own login refuses a person with no forms. */
+function openSession(u: any): Promise<string> {
+  return commit(() => {
+    const t = rt.call('fToken_', []) as string;
+    const hours = Number(rt.global('FORMS_CFG').SESSION_HOURS) || 12;
+    rt.call('fSaveSession_', [t, {
+      username: u.username, display: u.display, role: u.role, forms: rt.call('fAssigned_', [u.assigned]), exp: Date.now() + hours * 3600 * 1000
+    }]);
+    return t;
+  });
+}
+
 async function identify(b: Creds): Promise<string> {
   if (b.token) {
     try {
@@ -265,7 +279,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
   /* ---- the site as an installable app (Android, Windows, iPhone) ---- */
   const extra = (name: string) => fs.readFileSync(path.join(config.root, 'extras', name));
   app.get('/manifest.webmanifest', async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('application/manifest+json; charset=utf-8').send(JSON.stringify({
-    name: 'Levanto', short_name: 'Levanto', description: 'Levanto Quartz — production forms, dashboard, marketing, container tracking and store',
+    name: 'Levanto', short_name: 'Levanto', description: 'Levanto Quartz — production forms, dashboard, marketing, container tracking, store and dispatch',
     id: '/start', start_url: '/start', scope: '/', display: 'standalone', orientation: 'any',
     background_color: '#121110', theme_color: '#121110', lang: 'en',
     icons: [
@@ -275,7 +289,8 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
     ],
     shortcuts: [
       { name: 'Forms', url: '/' }, { name: 'Dashboard', url: '/dashboard' },
-      { name: 'Marketing', url: '/marketing' }, { name: 'Containers', url: '/tracker' }, { name: 'Store', url: '/store' }
+      { name: 'Marketing', url: '/marketing' }, { name: 'Containers', url: '/tracker' }, { name: 'Store', url: '/store' },
+      { name: 'Dispatch', url: '/dispatch' }
     ]
   })));
   app.get('/icons/:name', async (req, reply) => {
@@ -316,6 +331,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       if (m && m.active && m.linked) apps.push(side.key);
     }
     try { if (await storeAccess(u.username)) apps.push('store'); } catch { /* the store module is not there yet */ }
+    if (screensOf(wb, u.username, u.role).length) apps.push('disp');
     if (u.role === 'admin') apps.push('admin');
     return { ok: true, role: u.role, apps };
   });
@@ -351,9 +367,13 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       let token = '';
       const res: any = await run('api_login', [username, pass]);
       if (res && res.ok) token = String(res.token);
+      /* The Dispatch app uses the forms' own sign-in, also for someone with no forms. */
+      const screens = screensOf(wb, u.username, u.role).length > 0;
+      if (!token && screens) token = await openSession(u);
       await settle(username, password, pass);
       if (token) await identify({ token });           // good for SESSION_DAYS from the start
       if (token && (rt.call('fAssigned_', [u.assigned]) as string[]).length) { store.sw_tok = token; apps.push('forms'); }
+      if (token && screens) { store.sw_tok = token; apps.push('disp'); }
       const dash = dashValue(u.username);
       if (dash) { store.slabworksKey = dash; apps.push('dash'); }
       for (const side of SIDES) {
@@ -386,7 +406,7 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
       return reply.status(401).send({ ok: false, error: known ? 'Your account has no app assigned yet. Ask your administrator.' : 'Wrong username or password.' });
     }
     attempt.succeeded();
-    const order = ['forms', 'dash', 'mkt', 'trk', 'store', 'admin'];
+    const order = ['forms', 'dash', 'mkt', 'trk', 'store', 'disp', 'admin'];
     return { ok: true, name, apps: order.filter((a) => apps.indexOf(a) !== -1), store };
   });
 
@@ -423,15 +443,8 @@ export async function ssoRoutes(app: FastifyInstance): Promise<void> {
 
     /* Came in on a dashboard key: open a forms session for the same person. */
     const forms: string[] = rt.call('fAssigned_', [u.assigned]) as string[];
-    if (!forms.length) return { ok: false };
-    const fresh = await commit(() => {
-      const t = rt.call('fToken_', []) as string;
-      const hours = Number(rt.global('FORMS_CFG').SESSION_HOURS) || 12;
-      rt.call('fSaveSession_', [t, {
-        username: u.username, display: u.display, role: u.role, forms, exp: Date.now() + hours * 3600 * 1000
-      }]);
-      return t;
-    });
+    if (!forms.length && !screensOf(wb, u.username, u.role).length) return { ok: false };
+    const fresh = await openSession(u);
     return { ok: true, value: fresh };
   });
 }

@@ -61,6 +61,7 @@ function thumb(url) {
 const ICON = {
   dash: '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
   list: '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="12" rx="1.5"/><path d="M6 7v12M10 7v12M14 7v12M18 7v12M7 4h10"/></svg>',
+  data: '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9.5h18M3 14.5h18M9 9.5V20"/></svg>',
   appr: '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>',
   fu: '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>',
   nt: '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 11 18-8-6 18-3-7z"/><path d="m12 14 9-11"/></svg>',
@@ -123,7 +124,7 @@ function loadArchive() {
   return S.archP = api('getArchive', S.token).then(list => {
     list.forEach(c => { if (!S.C.has(c.id)) S.C.set(c.id, prep(c)); });
     S.archived = true;
-    if (['list', 'an'].indexOf(S.view) >= 0) renderView();
+    if (['list', 'data', 'an'].indexOf(S.view) >= 0) renderView();
   }).catch(e => { S.archived = false; toast(e.message, 'err'); });
 }
 function applyContainers(list) { (list || []).forEach(c => S.C.set(c.id, prep(c))); persist(); }
@@ -235,7 +236,7 @@ function tgNudgeBar() {
 function logout(expired) {
   S.token = null; S.me = null; S.C = new Map();
   LS.del('ct_token'); LS.del('ct_snap');
-  closeModal(true); closeDrawer(true); showLogin();
+  closeModal(true); closeDrawer(true); dtPopClose(); showLogin();
   $('#drawer').innerHTML = ''; $('#view').innerHTML = ''; S.fu = null; S.adm = null; // next user must not inherit this user's screens
   if (expired) { const e = $('#loginErr'); e.textContent = 'Session expired — please sign in again.'; e.hidden = false; }
 }
@@ -244,6 +245,7 @@ function logout(expired) {
 const VIEWS = {
   dash: { t: 'Dashboard', nav: 'Dashboard', ic: 'dash', ok: () => true },
   list: { t: 'Containers', nav: 'Containers', ic: 'list', ok: () => true },
+  data: { t: 'Data', nav: 'Data', ic: 'data', ok: () => true },
   appr: { t: 'Change approvals', nav: 'Approvals', ic: 'appr', ok: () => true },
   rem: { t: 'My reminders', nav: 'Reminders', ic: 'rem', ok: () => true },
   fu: { get t() { return isAdmin() ? 'Follow-ups' : 'My follow-ups'; }, get nav() { return isAdmin() ? 'Follow-ups' : 'My follow-ups'; }, ic: 'fu', ok: isPC }, // admin sees every coordinator's
@@ -270,18 +272,18 @@ function renderNav() {
   const myOver = pendingItems(false).filter(i => i.over).length;
   const badge = { dash: myOver, appr: pendAp };
   let h = '<div class="nav-label">Workspace</div>';
-  ['dash', 'list', 'fu', 'nt', 'appr', 'rem'].filter(k => VIEWS[k].ok()).forEach(k => h += navItem(k, badge[k]));
+  ['dash', 'list', 'data', 'fu', 'nt', 'appr', 'rem'].filter(k => VIEWS[k].ok()).forEach(k => h += navItem(k, badge[k]));
   if (isPC()) { h += '<div class="nav-label">Insights</div>' + navItem('an'); }
   if (isAdmin()) h += navItem('admin');
   $('#nav').innerHTML = h;
   $('#meBox').innerHTML = '<div class="avatar">' + esc((S.me.name || '?').charAt(0)) + '</div><div style="min-width:0"><b>' + esc(S.me.name) + '</b>' + esc(DEF.roles[S.me.role] || '') + (S.me.tg ? ' · ✈︎' : '') + '</div>';
   $('#newBtn').hidden = !can('S1');
   // phone: bottom tab bar + floating "+" (hidden on desktop by CSS)
-  const short = { dash: 'Home', list: 'Containers', appr: 'Approvals', rem: 'Reminders', fu: 'Follow-ups', nt: 'Notify' };
+  const short = { dash: 'Home', list: 'Containers', data: 'Data', appr: 'Approvals', rem: 'Reminders', fu: 'Follow-ups', nt: 'Notify' };
   const more = isPC() ? '<button class="' + (S.view === 'an' || S.view === 'admin' ? 'on' : '') + '" data-act="menu">' + ICON.admin.replace('M19 8v6M16 11h6', 'M18 6h4M18 10h4M18 14h4') + 'More</button>'
     : '<button data-act="profile">' + ICON.admin.replace('<path d="M19 8v6M16 11h6"/>', '') + 'Me</button>';
   // PC: approvals move to "More" (admin decides them); admin: reminders move to "More"
-  $('#bnav').innerHTML = (isAdmin() ? ['dash', 'list', 'appr', 'nt'] : VIEWS.fu.ok() ? ['dash', 'list', 'fu', 'nt'] : ['dash', 'list', 'appr', 'rem']).map(k => '<button class="' + (S.view === k ? 'on' : '') + '" data-act="go" data-v="' + k + '">' +
+  $('#bnav').innerHTML = (isAdmin() ? ['dash', 'list', 'data', 'appr', 'nt'] : VIEWS.fu.ok() ? ['dash', 'list', 'data', 'fu', 'nt'] : ['dash', 'list', 'data', 'appr', 'rem']).map(k => '<button class="' + (S.view === k ? 'on' : '') + '" data-act="go" data-v="' + k + '">' +
     ICON[VIEWS[k].ic] + short[k] + (badge[k] ? '<span class="nb">' + badge[k] + '</span>' : '') + '</button>').join('') + more;
   $('#fab').hidden = !can('S1') || ['dash', 'list'].indexOf(S.view) < 0; // never cover a form's save button
   $('#mMe').textContent = (S.me.name || '?').charAt(0);
@@ -293,14 +295,16 @@ function navItem(k, n) {
 function renderView() {
   S.charts.forEach(c => { try { c.destroy(); } catch (e) {} }); S.charts = [];
   const v = S.view;
+  if (v !== 'data') dtPopClose();
   $('#pageTitle').textContent = VIEWS[v].t;
   const hr = new Date().getHours();
   $('#pageSub').textContent = v === 'dash' ? (hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening') + ', ' + S.me.name + ' — here is what needs you.' :
-    v === 'list' ? 'Every container pipeline, live.' : v === 'appr' ? 'Edits to already-filled details wait here for admin approval.' :
+    v === 'list' ? 'Every container pipeline, live.' : v === 'data' ? 'What is filled and what is pending, in one list. Click a row to fill it.' : v === 'appr' ? 'Edits to already-filled details wait here for admin approval.' :
     v === 'rem' ? 'Self reminders delivered to your Telegram.' : v === 'fu' ? (isAdmin() ? 'Every coordinator’s follow-ups — who is logging, how much, and what was said.' : 'Every follow-up you logged, newest first.') : v === 'nt' ? 'Send Telegram messages now, later, or on repeat.' : v === 'an' ? 'Throughput, delays and who/what is slowing things down.' : 'Users, steps, deadlines and alerts.';
   const el = $('#view');
   if (v === 'dash') el.innerHTML = vDash();
   else if (v === 'list') el.innerHTML = vList();
+  else if (v === 'data') drawData(el);
   else if (v === 'appr') el.innerHTML = vAppr();
   else if (v === 'rem') el.innerHTML = vRem();
   else if (v === 'fu') el.innerHTML = vFu();
@@ -310,7 +314,7 @@ function renderView() {
 }
 function refresh(fromSync) {
   renderNav();
-  if (!fromSync || ['dash', 'list', 'appr'].indexOf(S.view) >= 0) renderView();
+  if (!fromSync || ['dash', 'list', 'data', 'appr'].indexOf(S.view) >= 0) renderView();
   if (S.open && !(fromSync && (S.dirty || S.edit))) renderDrawer();
 }
 
@@ -485,6 +489,211 @@ function tile(c, note) {
     '<div class="ct-foot"><span class="st">' + esc(note || stepTxt) + '</span>' + (c.status === 'ACTIVE' ? (s.cur ? dueChip(s.due) : x0 ? dueChip(Math.min.apply(null, s.extra.map(x => x.due))) : '') : '') + '</div>' +
     docTicks(c) +
     (isPC() && c.status === 'ACTIVE' ? '<span class="fu-b" role="button" data-act="fu" data-id="' + c.id + '">📞 Log follow-up</span>' : '') + '</button>';
+}
+
+/* ================================================================ data list
+   One row per container, one column per detail of the ticked steps. Read-only: a click opens the container's drawer.
+   "Pending" follows the same rules as the tasks (ctState): required, still empty, and that step's turn has come. */
+const DT_PEND = '\u0001'; // filter value of a pending cell; typed text can never equal it
+const DT_ST = [['Overdue', 'bad'], ['Pending', 'warn'], ['Complete', 'ok'], ['Not required yet', 'mute'], ['Closed', 'mute'], ['Cancelled', 'mute']];
+const DT_TAB = { DOCS: 'docs', TRACK: 'track', CHARGES: 'chg' };
+const DT_NAME = { DOCS: 'Inv, SB & BL', TRACK: 'Tracking', CHARGES: 'Charges' };
+const dtMine = () => isAdmin() ? [] : DEF.stepKeys.filter(k => can(k));
+/** This user's choices. Ticked steps are remembered on the device; none ticked = every step. Starts on the user's own steps. */
+function dtS() {
+  if (!S.dt || S.dt.uid !== S.me.id) {
+    const sv = LS.get('ct_dt');
+    S.dt = { uid: S.me.id, steps: sv && sv.uid === S.me.id ? DEF.stepKeys.filter(k => sv.steps.indexOf(k) >= 0) : dtMine(), tab: 'ACTIVE', cols: {}, sort: { id: 'status', dir: 1 }, limit: 200 };
+  }
+  return S.dt;
+}
+const dtKeys = () => { const D = dtS(); return D.steps.length ? D.steps : DEF.stepKeys; };
+function dtCols(keys) {
+  const out = [{ id: 'booking', l: 'Booking No.', f: 'bookingNo', cls: 'cr-fix cr-c1 mono' }, { id: 'cont', l: 'Container No.', f: 'containerNo', cls: 'cr-fix cr-c2 mono' }, { id: 'status', l: 'Status' }];
+  keys.forEach(k => {
+    const step = DEF.flow.find(x => x.key === k), from = out.length;
+    const add = (id, l, o) => out.push(Object.assign({ id: k + ':' + id, k: k, l: l }, o));
+    if (step) {
+      if (step.mark) add('at', 'Done on', { f: 's' + step.n + '_at', t: 'datetime', req: 1 }); // nothing to fill but the tick itself
+      step.fields.filter(f => f !== 'bookingNo' && f !== 'containerNo').forEach(f => add(f, DEF.fields[f].l, { f: f, t: DEF.fields[f].t, req: DEF.fields[f].req }));
+    } else if (k === 'CHARGES') {
+      add('total', 'Total charges', { sum: DEF.moneyKeys, req: 1 });
+      DEF.chargeGroups.forEach(g => add(g.key, g.name, { sum: g.items.map(it => it[0]) }));
+      add('extra', 'Extra expenses', { sum: EX_KEYS });
+    } else {
+      const fs = DEF.sections.find(x => x.key === k).fields.slice();
+      if (k === 'DOCS') fs.splice(fs.indexOf('invPhoto'), 0, 'invoiceNo'); // step 3's field, shown with the documents too
+      fs.forEach(f => add(f, DEF.fields[f].l, { f: f, t: DEF.fields[f].t, req: k === 'TRACK' ? DEF.fields[f].must : DEF.fields[f].req }));
+    }
+    out[from].first = 1; out[from].span = out.length - from;
+  });
+  return out;
+}
+/** Is step k waiting on this container? 0 = no, 1 = yes, 2 = yes and past its deadline. */
+function dtWait(s, k) {
+  if (k === 'S' + s.cur) return s.over ? 2 : 1;
+  const x = s.extra.find(e => e.k === k);
+  return x ? (x.over ? 2 : 1) : 0;
+}
+function dtDone(c, k) {
+  const step = DEF.flow.find(x => x.key === k);
+  if (step) return ctStepDone(c, step);
+  if (k === 'DOCS') return !!(c.sbNo && c.sbPhoto && c.blNo && c.blPhoto);
+  if (k === 'CHARGES') return !!c.chg_none_at || DEF.moneyKeys.some(m => !isEmpty(c[m]));
+  return DEF.sections[0].fields.every(f => !DEF.fields[f].must || !isEmpty(c[f]));
+}
+/** One cell: v = filter value, o = sort value, t = text shown, p = 0 | 1 pending | 2 overdue. */
+function dtCell(c, col, wait) {
+  if (col.sum) {
+    const t = sumCur(c, col.sum), txt = someCur(t) || (col.sum.some(k => !isEmpty(c[k])) ? '0' : '');
+    if (txt) return { v: txt, o: t.USD * 1e9 + t.INR, t: txt, p: 0 }; // USD first, then INR
+    if (col.req && c.chg_none_at) return { v: 'No extra charges', o: -1, t: 'No extra charges', p: 0 };
+  } else {
+    const v = c[col.f];
+    if (!isEmpty(v)) {
+      if (col.t === 'date' || col.t === 'datetime') return { v: fmtD(v), o: +v, t: col.t === 'date' ? fmtD(v) : fmtDT(v), p: 0 };
+      if (col.t === 'file') return { v: 'Uploaded', o: 'uploaded', t: '✓ Uploaded', p: 0 };
+      const t = String(v).trim();
+      return { v: t, o: col.t === 'int' ? +v : t.toLowerCase(), t: t, p: 0 };
+    }
+  }
+  return wait && col.req ? { v: DT_PEND, o: '', t: 'Pending', p: wait } : { v: '', o: '', t: '', p: 0 };
+}
+function dtCompute() {
+  const D = dtS(), keys = dtKeys(), cols = dtCols(keys), by = {}, now = Date.now(), base = [];
+  cols.forEach(x => by[x.id] = x);
+  Object.keys(D.cols).forEach(id => { if (!by[id]) delete D.cols[id]; }); // a filter on a column no longer shown must not hide rows
+  if (!by[D.sort.id]) D.sort = { id: 'status', dir: 1 };
+  S.C.forEach(c => {
+    const stt = c.status || 'ACTIVE';
+    if ((D.tab !== 'ALL' && stt !== D.tab) || !matchQ(c)) return;
+    const s = ctState(c, S.rules, now), wait = {}, cells = {};
+    let worst = 0, left = 0;
+    keys.forEach(k => { wait[k] = dtWait(s, k); worst = Math.max(worst, wait[k]); });
+    cols.forEach(x => { if (x.k) left += (cells[x.id] = dtCell(c, x, wait[x.k])).p ? 1 : 0; });
+    cells.booking = dtCell(c, by.booking, 0);
+    cells.cont = dtCell(c, { f: 'containerNo', req: 1 }, wait.S3);
+    if (cells.cont.p) left++;
+    const r = worst === 2 ? 0 : worst ? 1 : keys.every(k => dtDone(c, k)) ? 2 : stt === 'CLOSED' ? 4 : stt === 'CANCELLED' ? 5 : 3;
+    cells.status = { v: DT_ST[r][0], o: r, t: DT_ST[r][0] + (left ? ' · ' + left + ' left' : r === 2 ? ' ✓' : ''), p: 0 };
+    base.push({ c: c, cells: cells, wait: wait });
+  });
+  const act = Object.keys(D.cols), pass = (x, skip) => act.every(id => id === skip || D.cols[id].indexOf(x.cells[id].v) >= 0);
+  const newest = (a, b) => (b.c.createdAt || 0) - (a.c.createdAt || 0) || String(a.c.bookingId).localeCompare(String(b.c.bookingId)) || a.c.seq - b.c.seq;
+  const cmp = (a, b) => typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { numeric: true });
+  const rank = x => x.v === DT_PEND ? 1 : x.v === '' ? 2 : 0; // unfilled cells stay at the bottom whichever way it is sorted
+  const rows = base.filter(x => pass(x)).sort((a, b) => {
+    const x = a.cells[D.sort.id], y = b.cells[D.sort.id];
+    return rank(x) - rank(y) || cmp(x.o, y.o) * D.sort.dir || newest(a, b);
+  });
+  /** A column's values with their counts, among the rows the other filters leave. */
+  const optsFor = id => {
+    const m = new Map();
+    base.forEach(x => { if (!pass(x, id)) return; const q = x.cells[id], e = m.get(q.v); if (e) e.n++; else m.set(q.v, { v: q.v, o: q.o, n: 1 }); });
+    const top = v => v === DT_PEND ? 0 : v === '' ? 1 : 2;
+    return Array.from(m.values()).sort((a, b) => top(a.v) - top(b.v) || cmp(a.o, b.o));
+  };
+  return { rows: rows, base: base, cols: cols, by: by, optsFor: optsFor };
+}
+function vData() {
+  const D = dtS(), R = dtCompute(), n = { ACTIVE: 0, CLOSED: 0, CANCELLED: 0, ALL: 0 }, mine = dtMine(), nf = Object.keys(D.cols).length;
+  S.C.forEach(c => { n[c.status || 'ACTIVE']++; n.ALL++; });
+  if (D.tab !== 'ACTIVE') loadArchive();
+  const tick = (k, l, on) => '<label><input type="checkbox" data-dts="' + k + '"' + (on ? ' checked' : '') + '>' + esc(l) + '</label>';
+  const seg = '<div class="seg">' + [['ACTIVE', 'Active'], ['CLOSED', 'Closed'], ['CANCELLED', 'Cancelled'], ['ALL', 'All']].map(t =>
+    '<button class="' + (D.tab === t[0] ? 'on' : '') + '" data-act="dtTab" data-v="' + t[0] + '">' + t[1] + '<span class="n">' + n[t[0]] + '</span></button>').join('') + '</div>';
+  let h = '<div class="dt-steps"><span class="eyebrow">Show steps</span><div class="stepchips" id="dtSteps">' + tick('ALL', 'All steps', !D.steps.length) +
+    DEF.stepKeys.map(k => { const s = DEF.flow.find(x => x.key === k); return tick(k, s ? s.no + '. ' + s.short : DT_NAME[k], D.steps.indexOf(k) >= 0); }).join('') +
+    (mine.length && mine.join() !== D.steps.join() ? '<button class="btn btn-ghost btn-sm" data-act="dtMine">My steps only</button>' : '') + '</div></div>';
+  // counts double as the colour key; a tap filters the Status column
+  const cnt = {}; R.optsFor('status').forEach(o => cnt[o.v] = o.n);
+  const on = D.cols.status;
+  h += '<div class="ctrl-bar dt-sum">' + seg + DT_ST.filter((x, i) => i < 4 || cnt[x[0]]).map(x => '<button class="due ' + x[1] + (on && on.indexOf(x[0]) >= 0 ? ' sel' : '') + '" data-act="dtSt" data-v="' + x[0] + '" aria-pressed="' + !!(on && on.indexOf(x[0]) >= 0) + '"><b>' + (cnt[x[0]] || 0) + '</b> ' + x[0] + '</button>').join('') +
+    '<span class="tl-time count" style="margin-left:auto">' + R.rows.length + ' of ' + R.base.length + ' containers' + (S.archived === 'loading' ? ' · loading older files…' : '') + '</span>' +
+    (nf ? '<button class="btn btn-ghost btn-sm" data-act="dtClear">✕ Clear ' + nf + ' filter' + (nf > 1 ? 's' : '') + '</button>' : '') + '</div>';
+  const th = (x, span) => {
+    const f = !!D.cols[x.id], so = D.sort.id === x.id;
+    return '<th class="cr-th' + (f ? ' cr-on' : '') + (x.first ? ' cr-first' : '') + (x.cls ? ' ' + x.cls.replace(' mono', '') : '') + '"' + (span ? ' rowspan="2"' : '') + ' data-act="dtPop" data-c="' + x.id + '" title="Sort or filter ' + esc(x.l) + '">' + esc(x.l.replace(/\S+$/, '')) + '<span class="cr-l">' + esc(x.l.match(/\S+$/)[0]) + // the arrow never wraps away from the last word
+      (so ? '<span class="sarrow">' + (D.sort.dir > 0 ? '▲' : '▼') + '</span>' : '') + '<span class="cr-fi">' + (f ? '<svg width="10" height="10" viewBox="0 0 24 24"><path d="M3 4h18l-7 8.5V19l-4 2v-8.5z" fill="currentColor"/></svg>' : '▾') + '</span></span></th>';
+  };
+  const band = x => { const s = DEF.flow.find(y => y.key === x.k); return '<th class="cr-band cr-first" colspan="' + x.span + '"><span>' + (s ? s.no + '. ' + esc(s.name) : esc(DEF.sections.find(y => y.key === x.k).name)) + '</span></th>'; };
+  const asked = new Set(S.approvals.filter(a => a.status === 'PENDING').map(a => a.containerId + '|' + a.field));
+  const td = (x, r) => {
+    const q = r.cells[x.id], c = r.c;
+    let t = q.p ? '<span class="due ' + (q.p > 1 ? 'bad' : 'warn') + '">Pending</span>' : q.t ? esc(q.t) : '<span class="e">—</span>';
+    if (x.id === 'status') t = '<span class="due ' + DT_ST[q.o][1] + '">' + esc(q.t) + '</span>';
+    if (x.id === 'cont' && !c.containerNo) t = '<span class="e">#' + c.seq + '/' + (c.numContainers || '?') + '</span>' + (q.p ? ' ' + t : '');
+    const wait = x.f && (asked.has(c.id + '|' + x.f)) ? ' <span title="A change is waiting for approval">⏳</span>' : '';
+    return '<td class="' + (x.cls || '') + (x.first ? ' cr-first' : '') + (x.t === 'textarea' ? ' cr-long' : /^date/.test(x.t) || x.sum || x.t === 'file' || x.id === 'status' ? ' cr-nw' : '') + '"' + (x.k ? ' data-k="' + x.k + '"' : '') + '>' + t + wait + '</td>';
+  };
+  const shown = R.rows.slice(0, D.limit), fix = R.cols.filter(x => !x.k), rest = R.cols.filter(x => x.k);
+  h += '<div class="card cr-card"><div class="cr-scroll" id="dtScroll"><table class="tbl cr-tbl"><thead><tr><th rowspan="2" class="cr-sr">Sr. No.</th>' + fix.map(x => th(x, 1)).join('') + rest.filter(x => x.span).map(band).join('') + '</tr><tr class="cr-r2">' + rest.map(x => th(x)).join('') + '</tr></thead><tbody>' +
+    shown.map((r, i) => '<tr class="click" data-act="dtOpen" data-id="' + r.c.id + '"><td class="cr-sr">' + (i + 1) + '</td>' + R.cols.map(x => td(x, r)).join('') + '</tr>').join('') + '</tbody></table>' +
+    (shown.length ? '' : '<div class="empty cr-empty"><b>No containers match.</b>Try another tab, search or filter.</div>') + '</div>' +
+    (R.rows.length > shown.length ? '<div class="cr-more"><span class="tl-time">Showing ' + shown.length + ' of ' + R.rows.length + '</span><button class="btn btn-ghost btn-sm" data-act="dtMore">Show more</button></div>' : '') + '</div>';
+  return h;
+}
+/** Redraw without losing the reader's place: scroll positions and an open header pop-up survive a save or a live update. */
+function drawData(el) {
+  const at = ['dtScroll', 'dtSteps'].map(id => { const o = document.getElementById(id); return o && [id, o.scrollLeft, o.scrollTop]; }).filter(Boolean);
+  el.innerHTML = vData();
+  const first = $('#dtSteps input:checked'); // phone: the steps are one swipeable line, start at the ticked one
+  if (!at.length && first) $('#dtSteps').scrollLeft = first.parentNode.offsetLeft - $('#dtSteps').offsetLeft - 14;
+  at.forEach(x => { const o = document.getElementById(x[0]); if (o) { o.scrollLeft = x[1]; o.scrollTop = x[2]; } });
+  if (!DT_POP) return;
+  const th = $('th[data-c="' + DT_POP.id + '"]', el);
+  if (th) { DT_POP.th = th; th.classList.add('cr-open'); dtPopPlace(); } else dtPopClose();
+}
+function dtRedraw() { dtS().limit = 200; renderView(); }
+/* Header pop-up: sort, then tick the values to keep, like a sheet filter. Ticks are a draft until OK. */
+let DT_POP = null;
+function dtPopOpen(th) {
+  const id = th.dataset.c, again = DT_POP && DT_POP.id === id;
+  dtPopClose();
+  if (again) return;
+  const D = dtS(), R = dtCompute(), col = R.by[id], opts = R.optsFor(id), keep = D.cols[id], dates = /^date/.test(col.t || '');
+  const so = (dir, l) => '<button data-act="dtPopSort" data-v="' + dir + '" class="' + (D.sort.id === id && D.sort.dir === dir ? 'on' : '') + '">' + l + '</button>';
+  const el = document.createElement('div'); el.className = 'crp';
+  el.innerHTML = '<div class="crp-sort">' + (id === 'status' ? so(1, 'Overdue and pending first') + so(-1, 'Overdue and pending last') : dates ? so(1, 'Sort oldest → newest') + so(-1, 'Sort newest → oldest') : col.sum || col.t === 'int' ? so(1, 'Sort low → high') + so(-1, 'Sort high → low') : so(1, 'Sort A → Z') + so(-1, 'Sort Z → A')) + '</div>' +
+    '<div class="crp-body"><div class="crp-links"><button data-act="dtPopAll" data-v="1">Select all <span class="crp-n"></span></button> - <button data-act="dtPopAll">Clear</button><span class="crp-shown"></span></div>' +
+    '<div class="crp-find"><input type="text" autocomplete="off" aria-label="Find a value in ' + esc(col.l) + '"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>' +
+    '<div class="crp-list">' + (opts.map((o, i) => {
+      const l = o.v === DT_PEND ? 'Pending' : o.v || '(Blanks)';
+      return '<label class="crp-opt" data-t="' + esc(l.toLowerCase()) + '"><input type="checkbox" data-i="' + i + '"' + (!keep || keep.indexOf(o.v) >= 0 ? ' checked' : '') + '><span>' + (o.v === DT_PEND ? '<span class="due warn">Pending</span>' : o.v ? esc(l) : '<i>(Blanks)</i>') + '</span><b>' + o.n + '</b></label>';
+    }).join('') || '<div class="crp-none">No values in the rows the other filters leave.</div>') + '</div></div>' +
+    '<div class="crp-foot"><button class="btn btn-ghost btn-sm" data-act="dtPopX">Cancel</button><button class="btn btn-dark btn-sm" data-act="dtPopOk">OK</button></div>';
+  document.body.appendChild(el);
+  DT_POP = { id: id, opts: opts, el: el, th: th }; th.classList.add('cr-open');
+  dtPopPlace(); dtPopFind('');
+  if (window.innerWidth > 860) $('.crp-find input', el).focus();
+}
+function dtPopPlace() { // under its header, kept inside the window
+  if (!DT_POP) return;
+  const el = DT_POP.el, r = DT_POP.th.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+  let top = r.bottom + 4; if (top + h > window.innerHeight - 8) top = window.innerHeight - 8 - h;
+  el.style.left = Math.max(12, Math.min(r.left, window.innerWidth - w - 12)) + 'px'; el.style.top = Math.max(8, top) + 'px';
+}
+function dtPopClose() {
+  if (!DT_POP) return;
+  DT_POP.el.remove(); DT_POP.th.classList.remove('cr-open'); DT_POP = null;
+}
+function dtPopFind(q) { // Select all / Clear then act on what the search shows
+  q = q.trim().toLowerCase(); let n = 0;
+  $$('.crp-opt', DT_POP.el).forEach(l => { l.hidden = !!q && l.dataset.t.indexOf(q) < 0; if (!l.hidden) n++; });
+  $('.crp-n', DT_POP.el).textContent = n; $('.crp-shown', DT_POP.el).textContent = 'Displaying ' + n;
+  dtPopCheck();
+}
+function dtPopCheck() { $('[data-act=dtPopOk]', DT_POP.el).disabled = !$('.crp-opt input:checked', DT_POP.el); } // nothing ticked would only empty the table
+function dtPopOk() {
+  const id = DT_POP.id, opts = DT_POP.opts, keep = $$('.crp-opt input:checked', DT_POP.el).map(b => opts[+b.dataset.i].v);
+  if (!keep.length) return;
+  if (keep.length === opts.length) delete dtS().cols[id]; else dtS().cols[id] = keep;
+  dtPopClose(); dtRedraw();
+}
+function dtSetSteps(keys) {
+  const D = dtS(); D.steps = DEF.stepKeys.filter(k => keys.indexOf(k) >= 0);
+  LS.set('ct_dt', { uid: D.uid, steps: D.steps });
+  dtPopClose(); dtRedraw();
 }
 
 /* ================================================================ approvals view */
@@ -1329,6 +1538,21 @@ const ACT = {
   lf: el => { S.lf[el.dataset.k] = el.dataset.k === 'group' ? !!el.dataset.v : el.dataset.v; S.limit = 120; LS.set('ct_lf', S.lf); renderView(); },
   lfClear: () => { S.lf = { tab: S.lf.tab, from: '', to: '', step: '', group: S.lf.group, sort: S.lf.sort }; LS.set('ct_lf', S.lf); $('#q').value = ''; onSearch(); },
   fopen: () => { S.fopen = !S.fopen; renderView(); },
+  dtTab: el => { dtS().tab = el.dataset.v; dtRedraw(); },
+  dtMine: () => dtSetSteps(dtMine()),
+  dtSt: el => { const D = dtS(), v = el.dataset.v, on = D.cols.status || []; if (on.length === 1 && on[0] === v) delete D.cols.status; else D.cols.status = [v]; dtRedraw(); }, // tap again = all
+  dtClear: () => { dtS().cols = {}; dtRedraw(); },
+  dtMore: () => { dtS().limit += 200; renderView(); },
+  dtOpen: (el, e) => { // the drawer opens on the tab of the clicked detail, else of the first ticked step that is waiting
+    const td = e.target.closest('td'), c = S.C.get(el.dataset.id), keys = dtKeys(), s = c && st(c);
+    const k = (td && td.dataset.k) || (s && keys.find(x => dtWait(s, x))) || (keys.length === 1 ? keys[0] : '');
+    openDrawer(el.dataset.id, DT_TAB[k] || 'pipe');
+  },
+  dtPop: el => dtPopOpen(el),
+  dtPopX: () => dtPopClose(),
+  dtPopOk: () => dtPopOk(),
+  dtPopSort: el => { dtS().sort = { id: DT_POP.id, dir: +el.dataset.v }; dtPopClose(); dtRedraw(); },
+  dtPopAll: el => { $$('.crp-opt:not([hidden]) input', DT_POP.el).forEach(b => b.checked = !!el.dataset.v); dtPopCheck(); },
   moreList: () => { S.limit += 200; renderView(); },
   editStep: el => editStepModal(+el.dataset.n),
   editSec: el => { S.edit = el.dataset.k; renderDrawer(); },
@@ -1539,7 +1763,7 @@ function onSearch() {
   const v = $('#q').value;
   S.q = v.trim(); S.qTerms = S.q.toLowerCase().split(/\s+/).filter(Boolean);
   $('#qx').hidden = !S.q; S.limit = 120;
-  if (['dash', 'list', 'appr', 'fu'].indexOf(S.view) < 0) { S.view = 'list'; renderNav(); }
+  if (['dash', 'list', 'data', 'appr', 'fu'].indexOf(S.view) < 0) { S.view = 'list'; renderNav(); }
   cancelAnimationFrame(_qt); _qt = requestAnimationFrame(renderView);
 }
 
@@ -1547,6 +1771,7 @@ function bindEvents() {
   document.addEventListener('click', e => {
     const side = $('#side');
     if (side.classList.contains('on') && !e.target.closest('#side') && !e.target.closest('[data-act=menu]')) side.classList.remove('on');
+    if (DT_POP && !e.target.closest('.crp, .cr-th')) dtPopClose();
     const el = e.target.closest('[data-act]');
     if (!el || el.disabled) return;
     const fn = ACT[el.dataset.act];
@@ -1563,12 +1788,21 @@ function bindEvents() {
     if (t.matches('input[type=file][data-up]')) { uploadTo(S.open, t.dataset.up, t.files[0]); t.value = ''; return; }
     if (t.closest('[data-dt]')) { syncDt(t.closest('[data-dt]')); return; }
     if (t.type === 'date' && t.min && t.value && t.value < t.min) t.value = t.min; // typed a past day → today
+    if (t.dataset.dts) { // a step ticked on the Data list
+      const k = t.dataset.dts, now = dtS().steps;
+      dtSetSteps(k === 'ALL' ? [] : t.checked ? now.concat(k) : now.filter(x => x !== k));
+      const b = $('[data-dts="' + k + '"]'); if (b) b.focus({ preventScroll: true });
+      return;
+    }
+    if (DT_POP && t.closest('.crp-opt')) return dtPopCheck();
     if (t.dataset.lf) { S.lf[t.dataset.lf] = t.value; S.limit = 120; LS.set('ct_lf', S.lf); renderView(); return; }
     if (t.dataset.an) { S.an[t.dataset.an] = t.value; renderView(); }
     if (t.dataset.fuf) { S.fuf[t.dataset.fuf] = t.value; renderView(); }
     if (t.name === 'step' && t.form && t.form.dataset.form === 'fu') t.form.elements.person.innerHTML = personOpts(t.value); // people assigned to the chosen step
   });
-  document.addEventListener('input', e => { if (e.target.closest('#drawer form')) S.dirty = true; });
+  document.addEventListener('input', e => { if (e.target.closest('#drawer form')) S.dirty = true; else if (DT_POP && e.target.closest('.crp-find')) dtPopFind(e.target.value); });
+  window.addEventListener('resize', dtPopPlace);
+  window.addEventListener('scroll', e => { if (DT_POP && !DT_POP.el.contains(e.target)) dtPopPlace(); }, true); // the table scrolls inside its card
   document.addEventListener('error', e => {
     const t = e.target;
     if (t && t.tagName === 'IMG' && t.dataset.th) { const s = document.createElement('span'); s.className = 'fi'; s.textContent = '📄'; t.replaceWith(s); }
@@ -1576,6 +1810,8 @@ function bindEvents() {
   $('#q').addEventListener('input', onSearch);
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal') closeModal(); });
   document.addEventListener('keydown', e => {
+    if (DT_POP && e.key === 'Escape') return dtPopClose();
+    if (DT_POP && e.key === 'Enter' && e.target.closest('.crp-find')) { e.preventDefault(); return dtPopOk(); }
     if (e.key === 'Escape') { if ($('#modal').classList.contains('on')) closeModal(); else if (S.open) closeDrawer(); }
     if (e.key === '/' && document.activeElement === document.body) { e.preventDefault(); $('#q').focus(); }
   });

@@ -28,6 +28,7 @@ import { telegramPeople, disconnectPerson } from '../reports/connect.js';
 import { pauseStatus, setPaused, forgetPause } from '../reports/pause.js';
 import { reportsBotPublic, setReportsBot, clearReportsBot, formsToken, gradeBotStatus, setGradeBot, clearGradeBot, startAlertChecking, resetGradeBot, BOT_IDS, type BotId, appBotStatus, setAppBot, clearAppBot, type AppBot } from '../reports/bot.js';
 import { listTriggers } from '../gas/services.js';
+import { SCREENS, grantedScreens, setScreens, forgetScreens } from '../dispatch/access.js';
 import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
@@ -148,7 +149,7 @@ function listPeople() {
   const out: any[] = listUsers().map((u) => {
     const k = u.username.toLowerCase();
     seen.add(k);
-    const row: any = { ...u, prod: true };
+    const row: any = { ...u, prod: true, dispatch: grantedScreens(wb, u.username) };
     for (const l of lists) row[l.side.key] = l.byName.get(k) || null;
     return row;
   });
@@ -160,7 +161,7 @@ function listPeople() {
       const row: any = {
         row: 0, username: m.username, display: m.name || m.username, assigned: '', all: false, forms: [],
         active: others.some((x) => x.active), hasPassword: true, lastLogin: '', role: '', telegramLinked: false,
-        super: false, superFixed: false, guarded: isNamedSuper(m.username), prod: false
+        super: false, superFixed: false, guarded: isNamedSuper(m.username), prod: false, dispatch: []
       };
       for (const x of lists) row[x.side.key] = x.byName.get(k) || null;
       out.push(row);
@@ -399,7 +400,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       ok: true, users: await peopleFor(me), forms: formCatalog(), roles: rt.global('FORMS_ROLES'),
       store: me.super ? { roles: ROLES.map((id) => ({ id, label: ROLE_LABEL[id] })), clash: CLASH } : null,
       marketing: { ready: SIDES[0].ready(), roles: SIDES[0].roles() },
-      tracker: { ready: SIDES[1].ready(), roles: SIDES[1].roles(), steps: SIDES[1].steps() }
+      tracker: { ready: SIDES[1].ready(), roles: SIDES[1].roles(), steps: SIDES[1].steps() },
+      dispatch: { screens: SCREENS }
     };
   });
 
@@ -440,6 +442,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       t.set(r, 6, b.active === false ? 'NO' : 'YES');
       t.set(r, cols['Role'], role);
       if (b.super === true && me.super && role === 'admin') setSuper(t, r, true);
+      setScreens(wb, username, b.dispatch);
       revokeAll(username);                            // nothing issued to an earlier holder of this name survives
     });
     rt.cache.clearData();
@@ -483,6 +486,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           t.set(r, 5, strongHash(uname, password));
           t.set(r, 6, 'YES');
           t.set(r, cols['Role'], role);
+          setScreens(wb, uname, b.grantProd.dispatch);
           revokeAll(uname);
         });
         rt.cache.clearData();
@@ -555,6 +559,10 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       if (b.forms !== undefined || b.all !== undefined) {
         const a = assignedText(b.forms, b.all);
         if (a !== current.assigned) todo.push(() => { t.set(r, 3, a); changed.forms = a; });
+      }
+      if (b.dispatch !== undefined) {
+        const was = grantedScreens(wb, current.username).join(',');
+        todo.push(() => { const now = setScreens(wb, current.username, b.dispatch).join(','); if (now !== was) changed.dispatch = now || 'none'; });
       }
       if (newRole !== current.role) todo.push(() => { t.set(r, cols['Role'], newRole); changed.role = newRole; });
       if (newActive !== current.active) todo.push(() => { t.set(r, 6, newActive ? 'YES' : 'NO'); changed.active = newActive; });
@@ -647,6 +655,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       revokeAll(u.username);
       if (keep) { t.set(r, 6, 'NO'); return; }
       forgetPassword(u.username);
+      forgetScreens(wb, u.username);
       t.deleteRows(r, 1);
     });
     try { await endSessionsOf(target); } catch { /* the store module is not there yet */ }

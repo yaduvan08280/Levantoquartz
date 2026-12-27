@@ -2,6 +2,7 @@ node_modules/
 dist/
 server/data/
 server/public/admin/
+server/public/dispatch/
 *.log
 .env
 .env.*

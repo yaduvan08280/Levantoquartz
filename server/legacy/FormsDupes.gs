@@ -261,6 +261,11 @@ function fDupCols_(form, hi) {
 function fDupFind_(form, values) {
   var keys = FDUP_KEYS[form.key];
   if (!keys || !keys.length) return null;
+  /* A slab scanned back from repolish is inspected again, on purpose. */
+  if (form.key === 'qc') {
+    var rep = fRepolishMap_()[fSlabKey_(values.slab)];
+    if (rep && rep.ready) return null;
+  }
 
   var sh = fss_().getSheetByName(form.tab);
   if (!sh) return null;                        // the writer reports this better
@@ -348,6 +353,10 @@ function fDupWho_(sh, hi, row) {
 
 /** The sentence the operator reads. It has to say what to do next. */
 function fDupMessage_(form, hit) {
+  if (form.key === 'qc' && fRepolishMap_()[fSlabKey_(hit.key)]) {
+    return hit.key + ' is marked ' + FORMS_REPOLISH.word + '. Scan it on the Repolish tab of the ' +
+           'Dispatch app first; then this form can be filled for it again.';
+  }
   var what = (FDUP_KEYS[form.key] || []).length > 1 ? 'That entry (' + hit.key + ')' : hit.key;
   var when = hit.when ? ' at ' + hit.when : '';
   var who = hit.who ? ' by ' + hit.who : '';
