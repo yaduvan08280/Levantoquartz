@@ -63,20 +63,31 @@ export function useScanner(on: boolean, onCode: (code: string) => void): void {
   }, [on]);
 }
 
-/* A short sound for each scan: the person is looking at the slab, not at the screen. */
-let audio: AudioContext | null = null;
+/* A sound for each scan: the person is looking at the slab, not at the screen.
+   The scanner itself beeps for every code it reads and knows nothing of what
+   became of it, so the two are made impossible to mix up: a short high beep
+   when taken, two long, deep and louder buzzes when not. */
+let audio: AudioContext | null = null, buzzing: OscillatorNode[] = [];
 export function sound(kind: 'ok' | 'bad'): void {
   try {
     audio = audio || new AudioContext();
     if (audio.state === 'suspended') void audio.resume();
-    const tone = (hz: number, at: number, len: number) => {
-      const o = audio!.createOscillator(), g = audio!.createGain(), t = audio!.currentTime + at;
-      o.type = kind === 'ok' ? 'sine' : 'square'; o.frequency.value = hz;
-      g.gain.setValueAtTime(kind === 'ok' ? 0.25 : 0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
-      o.connect(g).connect(audio!.destination); o.start(t); o.stop(t + len);
+    const ctx = audio;
+    /* The latest scan is the one heard: a buzz still going from the one before ends. */
+    buzzing.forEach((o) => { try { o.stop(); } catch { /* over already */ } });
+    buzzing = [];
+    const tone = (type: OscillatorType, hz: number, loud: number, at: number, len: number) => {
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + at;
+      o.type = type; o.frequency.value = hz;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(loud, t + 0.01);
+      g.gain.setValueAtTime(loud, t + len * 0.8); g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + len);
+      buzzing.push(o);
     };
-    if (kind === 'ok') tone(1320, 0, 0.12); else { tone(220, 0, 0.18); tone(180, 0.2, 0.28); }
-    if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 60 : [120, 60, 120]);
+    if (kind === 'ok') tone('sine', 1500, 0.3, 0, 0.12);
+    /* 110 Hz is deep; its overtones are what the small speaker of a phone can still play. */
+    else for (const at of [0, 0.45]) { tone('sawtooth', 110, 0.55, at, 0.38); tone('square', 116, 0.3, at, 0.38); }
+    if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 60 : [380, 70, 380]);
   } catch { /* no sound on this device */ }
 }
 

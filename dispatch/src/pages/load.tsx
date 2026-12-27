@@ -30,7 +30,7 @@ export function Load() {
   const refuse = (title: string, text: string) => { sound('bad'); setSaid({ tone: 'bad', title, text }); };
 
   const scanning = useScanning(async (code) => {
-    if (act.busy) return;
+    if (act.busy) { refuse(code + ' was not added', 'The entry before it was still being saved. Scan it again.'); return; }
     setSaved(null);
     if (now.current.rows.some((r) => r.slab === code)) { refuse(code + ' is already on this list', 'Row ' + (now.current.rows.findIndex((r) => r.slab === code) + 1) + '. It has not been added again.'); return; }
     setChecking(code);
