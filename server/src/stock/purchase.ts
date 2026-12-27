@@ -22,7 +22,7 @@ export async function cart(c: Db, who: Who): Promise<any[]> {
 /* What is already asked for and not yet in: on sent lists, less what came in or was called off. */
 const ON_ORDER = `COALESCE((SELECT sum(l.qty - l.dropped)::float8 FROM st_purchase_list_lines l WHERE l.item_id = i.id AND l.status IN ('pending','ordered')), 0)`;
 
-export async function cartPut(c: Db, who: Who, b: { item_id?: unknown; qty?: unknown; source?: unknown }): Promise<void> {
+export async function cartPut(c: Db, who: Who, b: { item_id?: unknown; qty?: unknown; source?: unknown; add?: unknown }): Promise<void> {
   must(who, 'store');
   const it = await itemById(c, Number(b.item_id) || 0);
   need(it.active, it.name + ' is no longer in use.');
@@ -30,8 +30,11 @@ export async function cartPut(c: Db, who: Who, b: { item_id?: unknown; qty?: unk
   const source = ['heart', 'recommended', 'scan', 'manual'].includes(String(b.source)) ? String(b.source) : 'manual';
   /* A quantity sent blank on purpose clears it; adding an item that is already there leaves its quantity alone. */
   const clear = n === null && 'qty' in b && b.source === undefined;
+  /* `add`: the quantity is so many more, on top of what the list already holds for this item. */
+  const more = b.add === true && n !== null;
   await c.query(`INSERT INTO st_cart_lines(person_id, item_id, qty, source) VALUES ($1,$2,$3,$4)
-    ON CONFLICT (person_id, item_id) DO UPDATE SET qty = CASE WHEN $5 THEN NULL ELSE COALESCE(EXCLUDED.qty, st_cart_lines.qty) END`, [who.id, it.id, n, source, clear]);
+    ON CONFLICT (person_id, item_id) DO UPDATE SET qty = CASE WHEN $5 THEN NULL WHEN $6 THEN COALESCE(st_cart_lines.qty, 0) + EXCLUDED.qty
+                                                         ELSE COALESCE(EXCLUDED.qty, st_cart_lines.qty) END`, [who.id, it.id, n, source, clear, more]);
 }
 export async function cartRemove(c: Db, who: Who, itemId: number): Promise<void> {
   must(who, 'store');

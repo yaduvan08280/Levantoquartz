@@ -456,22 +456,41 @@ export function IndentView(p: { id: number }) {
   );
 }
 
-/** The heart: how many to buy is asked first, and only then does the item go on the purchase list. */
+/** The heart: how many to buy is asked first, starting from what the indent still has to give. An item already on
+    the purchase list says how many it holds, and what is typed is added to that, with the new total shown as it is typed. */
 function WishSheet(p: { line: any; onClose: () => void; onDone: () => void }) {
   const l = p.line;
-  const [qty, setQty] = useState(l.cart_qty ? num(l.cart_qty) : '');
+  const toGive = Math.max(0, round3(l.qty - l.issued));
+  const [qty, setQty] = useState(toGive > 0 ? num(toGive) : '');
   const act = useAct();
-  const save = () => act.run(() => api.post('/cart', { item_id: l.item_id, qty, source: 'heart' }), l.in_cart ? 'Purchase list updated' : 'Added to the purchase list: ' + qty + ' ' + l.unit).then((ok) => { if (ok) p.onDone(); });
+  const have = Number(l.cart_qty) || 0;
+  const total = round3(have + (Number(qty) || 0));
+  const save = () => act.run(() => api.post('/cart', { item_id: l.item_id, qty, source: 'heart', add: !!l.in_cart }),
+    l.in_cart ? 'Purchase list: ' + num(total) + ' ' + l.unit + ' ' + l.name + ' in all' : 'Added to the purchase list: ' + qty + ' ' + l.unit).then((ok) => { if (ok) p.onDone(); });
   return (
-    <Sheet title={l.in_cart ? 'On your purchase list' : 'Add to the purchase list'} onClose={p.onClose}
-      foot={<Btn big block kind="primary" busy={act.busy} disabled={!(Number(qty) > 0)} onClick={save}>{l.in_cart ? 'Save the quantity' : 'Add to purchase list'}</Btn>}>
+    <Sheet title={l.in_cart ? 'Already on your purchase list' : 'Add to the purchase list'} onClose={p.onClose}
+      foot={<Btn big block kind="primary" busy={act.busy} disabled={!(Number(qty) > 0)} onClick={save}>{l.in_cart ? 'Add ' + (qty || '0') + ' more' : 'Add to purchase list'}</Btn>}>
       <div className="line">
         <div className="line-n">{l.name}</div>
-        <div className="mute small">{l.item_no}{l.slang ? ' · ' + l.slang : ''}{l.on_hand !== undefined ? ' · in stock ' + num(l.on_hand) + ' ' + l.unit : ''}</div>
+        <div className="mute small">{l.item_no}{l.slang ? ' · ' + l.slang : ''}{l.on_hand !== undefined ? ' · in stock ' + num(l.on_hand) + ' ' + l.unit : ''}{toGive > 0 ? ' · ' + num(toGive) + ' ' + l.unit + ' to give on this indent' : ''}</div>
       </div>
-      <div onKeyDown={(e) => { if (e.key === 'Enter' && Number(qty) > 0) { e.preventDefault(); save(); } }}>
-        <Field label="How many to buy?" hint="It goes on your purchase list with this quantity. You can still change it there before sending."><Qty value={qty} onChange={setQty} unit={l.unit} decimals={l.decimals} autoFocus /></Field>
+      {l.in_cart ? (
+        <div className="alert warn" role="status">
+          {have > 0 ? <>This item is already on your purchase list: <b>{num(have)} {l.unit}</b>. What you type here is added to it.</> : <>This item is already on your purchase list, with no quantity yet.</>}
+        </div>
+      ) : null}
+      {/* the starting figure is selected when the box opens, so typing replaces it */}
+      <div onFocus={(e) => { if (e.target instanceof HTMLInputElement) e.target.select(); }} onKeyDown={(e) => { if (e.key === 'Enter' && Number(qty) > 0) { e.preventDefault(); save(); } }}>
+        <Field label={l.in_cart ? 'How many more to buy?' : 'How many to buy?'} hint={l.in_cart ? undefined : 'It goes on your purchase list with this quantity. You can still change it there before sending.'}>
+          <Qty value={qty} onChange={setQty} unit={l.unit} decimals={l.decimals} autoFocus />
+        </Field>
       </div>
+      {l.in_cart ? (
+        <div className="sumline" role="status">
+          <span>Final quantity on the purchase list</span>
+          <b>{have > 0 ? num(have) + ' + ' + (num(Number(qty) || 0)) + ' = ' : ''}{num(total)} <small>{l.unit}</small></b>
+        </div>
+      ) : null}
     </Sheet>
   );
 }

@@ -455,6 +455,10 @@ test('purchase list: heart, recommended, shelf scan, one button sends and clears
   await ok('store1', 'POST', '/cart', { item_id: items['BRG-6204'].id, qty: 6, source: 'heart' });
   assert.equal((await ok('store1', 'GET', '/cart')).cart.find((l: any) => l.item_no === 'BRG-6204').qty, 6);
   assert.equal((await ok('store1', 'GET', '/me')).cart, 1);
+  /* Hearting an item that is already on the list adds to what is there. */
+  await ok('store1', 'POST', '/cart', { item_id: items['BRG-6204'].id, qty: 4, source: 'heart', add: true });
+  assert.equal((await ok('store1', 'GET', '/cart')).cart.find((l: any) => l.item_no === 'BRG-6204').qty, 10);
+  assert.equal((await ok('store1', 'GET', '/me')).cart, 1);
   assert.equal((await ok('sup1', 'GET', '/me')).cart, 0);
   const shelfCode = (await ok('mgr1', 'GET', '/labels?kind=shelves')).labels[0].barcode;
   assert.equal((await ok('store1', 'POST', '/cart/scan', { barcode: shelfCode })).added.length, 2);
