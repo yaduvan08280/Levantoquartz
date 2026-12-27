@@ -857,6 +857,15 @@ function fAppendDispatch_(form, values, who) {
       if (gone[r.slab]) { skipped.push(r.slab); return false; }
       return true;
     });
+    /* Sent to repolish since the list was opened: it must not go out. */
+    var rep = fRepolishMap_();
+    var held = rows.filter(function (r) { return rep[r.slab]; }).map(function (r) { return r.slab; });
+    if (held.length) {
+      return { ok: false, via: 'sheet', blocked: true,
+               error: fShortList_(held) + (held.length === 1 ? ' is' : ' are') + ' marked ' +
+                      FORMS_REPOLISH.word + ' and cannot be dispatched. Take ' +
+                      (held.length === 1 ? 'it' : 'them') + ' off and submit again.' };
+    }
     if (!rows.length) {
       return { ok: false, via: 'sheet',
                error: 'Every slab you selected has already been dispatched (' +

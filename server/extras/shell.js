@@ -89,9 +89,10 @@
     mkt:   { url: '/marketing', label: 'Marketing', hint: 'Visits, customers and orders', icon: '<path d="M12 21s7-6.2 7-11a7 7 0 0 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>' },
     trk:   { url: '/tracker', label: 'Containers', hint: 'Export containers, booking to gate-in', icon: '<rect x="3" y="7" width="18" height="11" rx="1.5"/><path d="M7 7v11M11 7v11M15 7v11M19 7v11"/>' },
     store: { url: '/store', label: 'Store', hint: 'Indents, stock, purchase and gate', icon: '<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>' },
+    disp:  { url: '/dispatch', label: 'Dispatch', hint: 'Scan slabs out, verify stock, repolish', icon: '<path d="M4 6v12M7 6v12M11 6v12M14 6v12M17 6v12M20 6v12"/>' },
     admin: { url: '/admin/', label: 'Admin panel', hint: 'Users, raw data and backups', icon: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-3.6 3.1-6 7-6s7 2.4 7 6"/>' }
   };
-  var ORDER = ['forms', 'dash', 'mkt', 'trk', 'store', 'admin'];
+  var ORDER = ['forms', 'dash', 'mkt', 'trk', 'store', 'disp', 'admin'];
   var GRID = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>';
 
   /* Where the button goes in each app's own header: always its right-hand end. */
@@ -101,6 +102,7 @@
     mkt:   function (b) { var m = document.getElementById('mMe'); if (m && m.parentNode) { m.parentNode.insertBefore(b, m); return true; } },
     trk:   function (b) { var m = document.getElementById('mMe'); if (m && m.parentNode) { m.parentNode.insertBefore(b, m); return true; } },
     store: function (b) { var m = document.getElementById('stApps'); if (m) { m.appendChild(b); return true; } },
+    disp:  function (b) { var m = document.getElementById('dpApps'); if (m) { m.appendChild(b); return true; } },
     admin: function (b) { var f = document.querySelector('.side .foot'); if (f) { f.insertBefore(b, f.firstChild); return true; } }
   };
 
@@ -111,7 +113,7 @@
     '#levApps svg{width:21px;height:21px;fill:currentColor}' +
     /* on the dark headers (forms, admin) and on the light ones (dashboard, Marketing) */
     '#levApps.forms,#levApps.admin{background:rgba(255,255,255,.1);color:#F2C14E}#levApps.forms{margin-right:6px}#levApps.admin{margin-right:4px}' +
-    '#levApps.dash,#levApps.mkt,#levApps.trk,#levApps.store{background:#232220;color:#F2C14E}#levApps.dash{margin-left:auto}#levApps.mkt,#levApps.trk,#levApps.store{margin-left:auto;margin-right:8px}' +
+    '#levApps.dash,#levApps.mkt,#levApps.trk,#levApps.store,#levApps.disp{background:#232220;color:#F2C14E}#levApps.dash{margin-left:auto}#levApps.mkt,#levApps.trk,#levApps.store,#levApps.disp{margin-left:auto;margin-right:8px}' +
     '#levApps:active{transform:scale(.94)}' +
     /* The same links inside each app's own menu are now redundant on a phone. */
     'html.lev-apps [data-lev-switch],html.lev-apps .lev-applink{display:none!important}' +
@@ -142,7 +144,7 @@
     return { token: get('sw_tok') || get('levanto.admin.token') || '', key: (d && d.key) || '', mkt: get('dm_token') || '', trk: get('ct_token') || '', st: get('st_tok') || '' };
   }
   function mine() {
-    return here === 'forms' ? get('sw_tok') : here === 'admin' ? get('levanto.admin.token') : here === 'dash' ? (get('slabworksKey') || {}).key : here === 'trk' ? get('ct_token') : here === 'store' ? get('st_tok') : get('dm_token');
+    return here === 'forms' || here === 'disp' ? get('sw_tok') : here === 'admin' ? get('levanto.admin.token') : here === 'dash' ? (get('slabworksKey') || {}).key : here === 'trk' ? get('ct_token') : here === 'store' ? get('st_tok') : get('dm_token');
   }
   function remember(apps) { try { sessionStorage.setItem('lev.apps', JSON.stringify(apps)); } catch (e) {} }
   function recall() { try { return JSON.parse(sessionStorage.getItem('lev.apps') || 'null'); } catch (e) { return null; } }

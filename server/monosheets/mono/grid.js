@@ -2716,6 +2716,23 @@ export class MonoGrid {
     el.textContent = !f.q ? '' : !f.hits.length ? (this._findBad ? 'Bad pattern' : 'No results')
       : f.idx < 0 ? `${f.hits.length} found` : `${f.idx + 1} of ${f.hits.length}`;
   }
+  /** The sheet changed under an open search (a row deleted, a cell retyped,
+      an undo): scan again so the wash and the count describe what is there
+      now and not where the matches used to be. Runs at the end of the current
+      task - before the browser paints, so nothing stale is ever shown - and
+      once however many saves that task made. */
+  _findStale() {
+    const f = this._find; if (!f || !f.on || !f.q || this._findQueued) return;
+    this._findQueued = true;
+    queueMicrotask(() => {
+      this._findQueued = false;
+      if (this.destroyed || !f.on) return;
+      const at = f.hits[f.idx];
+      f.key = this.findKey(f); f.hits = this.findAll(f.q, f.o);
+      f.idx = at ? f.hits.findIndex((h) => h.sid === at.sid && h.r === at.r && h.c === at.c) : -1;
+      this._findPaint(); this._findStat();
+    });
+  }
   /** What the current hit list was scanned from, so a rebuild knows whether to
       scan again. The sheet counts only when the scope is "this sheet": switch
       sheets and the same query is a different search, while an all-sheets or
@@ -4133,7 +4150,7 @@ export class MonoGrid {
     this.redoStack = [];
     this._metaBase = { sid: base.sid, json: now };
   }
-  save() { this._catchUnrecordedMeta(); this.onChange(this.wb); }
+  save() { this._catchUnrecordedMeta(); this._findStale(); this.onChange(this.wb); }
 }
 // Macro recorder: the code Sheets' own recorder writes for each command.
 MonoGrid.RECORDABLE = {

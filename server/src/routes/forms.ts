@@ -15,6 +15,7 @@ import { config } from '../config.js';
 import { rt, run, wb } from '../app.js';
 import { ssoSnippet, switcherSnippet } from './sso.js';
 import { PHONE_CSS } from './phone.js';
+import * as labels from '../dispatch/labelqueue.js';
 
 const BRIDGE = `<script>
 /* google.script.run, over HTTP. Same calling convention, same callbacks. */
@@ -60,6 +61,9 @@ function lateBundleSlabs(bundle: string): string[] {
   return [];
 }
 
+/* Says what became of a saved Q.C. entry's barcode labels. */
+const QC_LABELS = '\n<script src="/qc-labels.js"></script>';
+
 let template: { head: string; tail: string } | null = null;
 
 function escHtml(s: string): string {
@@ -71,11 +75,23 @@ function buildTemplate(): { head: string; tail: string } {
   let page = read('FormsPage.html');
   const title = String((rt.global('FORMS_CFG') || {}).APP_TITLE || 'Slabworks Production Forms');
   page = page.replace(/<\?!=\s*formsInclude\('FormsCss'\);?\s*\?>/, () => '<title>' + escHtml(title) + '</title>\n' + ssoSnippet('forms') + '\n' + read('FormsCss.html'));
-  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html'));
+  page = page.replace(/<\?!=\s*formsInclude\('FormsJs'\);?\s*\?>/, () => PHONE_CSS.forms + switcherSnippet('forms') + '\n' + BRIDGE + '\n' + read('FormsJs.html') + QC_LABELS);
   const marker = /<\?!=\s*deepLink\s*\?>/;
   const m = marker.exec(page);
   if (!m) throw new Error('FormsPage.html: deep-link marker not found');
   return { head: page.slice(0, m.index), tail: page.slice(m.index + m[0].length) };
+}
+
+/** A saved Q.C. entry puts the slab's three labels in the label printer's queue. The entry stands whatever becomes of them. */
+async function queueLabels(args: unknown[], log: (e: unknown) => void): Promise<{ slab: string; printer: string; ready: number; per: number } | null> {
+  try {
+    const slab = String((args[2] as any)?.slab || '').replace(/\s+/g, '').toUpperCase();
+    if (!slab) return null;
+    /* The phone sends the same number again when it retries an entry: its labels print once. */
+    await labels.add([{ id: args[3] ? 'qc:' + String(args[3]).slice(0, 80) : undefined, slab }], String((rt.call('fRequireSession_', [args[0]]) as any).username));
+    const p = labels.printer();
+    return { slab, printer: p.on ? 'on' : p.set ? 'off' : 'none', ready: labels.waiting().length % p.per, per: p.per };
+  } catch (e) { log(e); return null; }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -123,6 +139,10 @@ export async function formsRoutes(app: FastifyInstance): Promise<void> {
          them that was filled by mistake (BN61) must still be emptiable: its
          slabs are read here from its own column. */
       if (fn === 'api_bundleSlabs' && Array.isArray(result) && !result.length) result = lateBundleSlabs(String(args[1] || ''));
+      if (fn === 'api_submit' && args[1] === 'qc' && result && (result as any).ok) {
+        const l = await queueLabels(args, (e) => req.log.error(e, 'labels not queued'));
+        if (l) result = { ...(result as any), labels: l };
+      }
       if (attempt && result && (result as any).ok) { attempt.succeeded(); await settle(args[0], typed, String(args[1])); }
       return { ok: true, result: result === undefined ? null : result };
     } catch (e: any) {

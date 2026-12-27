@@ -69,7 +69,7 @@ const dayText = (k: string) => (/^\d{4}-\d{2}-\d{2}$/.test(k) ? dayLabel(k) : k)
 
 /* ------------------------------------------------------------- dims -- */
 interface Dim<T> { label: string; key: (x: T) => string; show?: (k: string) => string; time?: boolean; order?: (k: string) => number }
-const GRADE_ORDER = ['A', 'B', 'C', 'A#', 'B#', 'C#', 'SAMPLE', 'E'];
+const GRADE_ORDER = ['A', 'B', 'C', 'A#', 'B#', 'C#', 'SAMPLE', 'E', 'REPOLISH REQUIRED'];
 const gradeRank = (k: string) => { const i = GRADE_ORDER.indexOf(k.toUpperCase()); return /pending/i.test(k) ? 99 : i < 0 ? 50 : i; };
 const PENDING = 'Pending Q.C.', NOT_OUT = 'Not dispatched';
 

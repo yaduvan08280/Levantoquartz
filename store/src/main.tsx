@@ -83,7 +83,7 @@ const ROLE_WORD: [Cap, string][] = [['control', 'Admin'], ['store_manager', 'Sto
 
 /* The other Levanto apps this person may open, as the other apps list them at the foot of their menu. */
 const APPS: Record<string, [string, string, string]> = {
-  forms: ['/', 'Forms app', '✎'], dash: ['/dashboard', 'Dashboard', '▦'], mkt: ['/marketing', 'Marketing', '◈'], trk: ['/tracker', 'Containers', '▤'], admin: ['/admin/', 'Admin panel', '⚙']
+  forms: ['/', 'Forms app', '✎'], dash: ['/dashboard', 'Dashboard', '▦'], mkt: ['/marketing', 'Marketing', '◈'], trk: ['/tracker', 'Containers', '▤'], disp: ['/dispatch', 'Dispatch', '⇥'], admin: ['/admin/', 'Admin panel', '⚙']
 };
 function useOtherApps(): string[] {
   const [apps, setApps] = useState<string[]>([]);

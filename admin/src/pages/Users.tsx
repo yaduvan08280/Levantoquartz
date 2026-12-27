@@ -12,6 +12,8 @@ interface Draft {
   /* marketing */
   mkt: boolean; hadMkt: boolean; mktActive: boolean; mktLinked: boolean; mktRole: string; mktMobile: string; mktAreas: string; join: boolean;
   /* container tracker */
+  /* the Dispatch app: which of its screens */
+  dispatch: string[];
   trk: boolean; hadTrk: boolean; trkLinked: boolean; trkRole: string; trkMobile: string; trkSteps: string[]; joinTrk: boolean;
   /* a same-named account in another app: 'same' joins it, 'other' gives it a username of its own */
   mktWho: '' | 'same' | 'other'; mktNewName: string; trkWho: '' | 'same' | 'other'; trkNewName: string;
@@ -40,6 +42,7 @@ interface Mkt { ready: boolean; roles: Record<string, string> }
 interface Trk { ready: boolean; roles: Record<string, string>; steps: [string, string][] }
 /** The Store app's roles, and which of them one person cannot hold together. */
 interface StoreInfo { roles: { id: string; label: string }[]; clash: [string, string][] }
+interface Screen { key: string; title: string; hint: string }
 
 export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [users, setUsers] = useState<User[]>([]);
@@ -48,6 +51,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
   const [mkt, setMkt] = useState<Mkt>({ ready: false, roles: {} });
   const [trk, setTrk] = useState<Trk>({ ready: false, roles: {}, steps: [] });
   const [store, setStore] = useState<StoreInfo | null>(null);
+  const [screens, setScreens] = useState<Screen[]>([]);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
   const [show, setShow] = useState<'active' | 'all'>('active');
@@ -68,6 +72,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
         setUsers(r.users); setForms(r.forms); setRoles(r.roles);
         setMkt(r.marketing || { ready: false, roles: {} }); setTrk(r.tracker || { ready: false, roles: {}, steps: [] });
         setStore(r.store || null);
+        setScreens((r.dispatch && r.dispatch.screens) || []);
       }
       if (!quiet) setError('');
       return r.users;
@@ -115,6 +120,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     trk: inTrk(u), hadTrk: !!u.trk, trkLinked: !!u.trk && u.trk.linked,
     trkRole: u.trk?.role || 'user', trkMobile: u.trk?.mobile || '', trkSteps: u.trk?.steps || [], joinTrk: false,
     mktWho: '', mktNewName: u.username + '.mkt', trkWho: '', trkNewName: u.username + '.ct',
+    dispatch: u.dispatch || [],
     store: u.store || []
   });
   const add = () => setDraft({
@@ -124,6 +130,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
     mkt: false, hadMkt: false, mktActive: false, mktLinked: false, mktRole: 'exec', mktMobile: '', mktAreas: '', join: false,
     trk: false, hadTrk: false, trkLinked: false, trkRole: 'user', trkMobile: '', trkSteps: [], joinTrk: false,
     mktWho: '', mktNewName: '', trkWho: '', trkNewName: '',
+    dispatch: [],
     store: []
   });
 
@@ -160,6 +167,7 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
                     {!u.active && <span className="pill gone">inactive</span>}
                     {!u.hasPassword && <span className="pill warn">no password</span>}
                     <div className="sub">{u.all ? 'All forms' : u.forms.length ? u.forms.map((k) => title[k] || k).join(', ') : 'No forms'}</div>
+                    {u.role !== 'admin' && (u.dispatch || []).length > 0 && <div className="sub">Dispatch app: {u.dispatch.map((k) => (screens.find((x) => x.key === k) || { title: k }).title).join(', ')}</div>}
                   </>}
                 </td>
                 <td className="wrap">
@@ -192,14 +200,14 @@ export function Users({ me, isSuper }: { me: string; isSuper: boolean }) {
           </tbody>
         </table>
       </section>
-      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk} store={store}
+      {draft && <Editor draft={draft} me={me} isSuper={isSuper} forms={forms} roles={roles} mkt={mkt} trk={trk} store={store} screens={screens}
         onClose={() => setDraft(null)} onSaved={(l) => { seen.current = ''; setUsers(l); setDraft(null); }} />}
     </>
   );
 }
 
-function Editor({ draft, me, isSuper, forms, roles, mkt, trk, store, onClose, onSaved }: {
-  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk; store: StoreInfo | null;
+function Editor({ draft, me, isSuper, forms, roles, mkt, trk, store, screens, onClose, onSaved }: {
+  draft: Draft; me: string; isSuper: boolean; forms: FormInfo[]; roles: string[]; mkt: Mkt; trk: Trk; store: StoreInfo | null; screens: Screen[];
   onClose: () => void; onSaved: (users: User[]) => void;
 }) {
   const [d, setD] = useState<Draft>(draft);
@@ -245,7 +253,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, store, onClose, on
         : trk.ready && (d.trk || d.hadTrk)
         ? (d.trk ? { access: true, role: d.trkRole, mobile: d.trkMobile, steps: d.trkRole === 'admin' ? [] : d.trkSteps } : { access: false })
         : undefined;
-      const prodPart = { role: d.role, all: d.all && !d.none, forms: d.none ? 'NONE' : d.forms };
+      const prodPart = { role: d.role, all: d.all && !d.none, forms: d.none ? 'NONE' : d.forms, dispatch: d.dispatch };
       let r;
       if (d.isNew) {
         r = await api('/users', { method: 'POST', json: {
@@ -322,7 +330,7 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, store, onClose, on
                 </label>
               )}
               <div className="sublabel">Forms</div>
-              <label className="check"><input type="checkbox" checked={d.none} onChange={(e) => set({ none: e.target.checked, all: false })} /> No production forms (this person uses the Store app only)</label>
+              <label className="check"><input type="checkbox" checked={d.none} onChange={(e) => set({ none: e.target.checked, all: false })} /> No production forms (this person uses only the Store or Dispatch app)</label>
               {!d.none && <label className="check"><input type="checkbox" checked={d.all} onChange={(e) => set({ all: e.target.checked })} /> All forms, including any added later</label>}
               {!d.all && !d.none && (
                 <div className="grid">
@@ -336,6 +344,21 @@ function Editor({ draft, me, isSuper, forms, roles, mkt, trk, store, onClose, on
               )}
             </>}
           </fieldset>
+
+          {d.prod && (
+            <fieldset className={d.role === 'admin' || d.dispatch.length ? '' : 'offset'}>
+              <legend>Dispatch — scanning slabs</legend>
+              {d.role === 'admin'
+                ? <p className="muted" style={{ margin: 0 }}>Admins can open every screen of the Dispatch app.</p>
+                : screens.map((x) => (
+                  <label key={x.key} className="check">
+                    <input type="checkbox" checked={d.dispatch.includes(x.key)}
+                      onChange={() => set({ dispatch: d.dispatch.includes(x.key) ? d.dispatch.filter((k) => k !== x.key) : d.dispatch.concat(x.key) })} />
+                    <span><b>{x.title}</b><i className="hint">{x.hint}</i></span>
+                  </label>
+                ))}
+            </fieldset>
+          )}
 
           <fieldset className={d.mkt ? '' : 'offset'}>
             <legend>Marketing — field sales</legend>

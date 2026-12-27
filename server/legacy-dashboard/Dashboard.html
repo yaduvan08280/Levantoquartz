@@ -1461,13 +1461,16 @@ function buildSlabIndex(payload,schema){
      hang the row on every slab it names. Ids not on the master list are
      dropped (once the registry has been seeded). */
   schema.allProcess.forEach(t=>{const id=t.cls.idCol;if(!id)return;
+    /* A slab that came back from repolish has several Q.C. rows. The latest
+       one counts, and everything below reads the first row of a slab. */
+    const latestFirst=/^\s*q\.?\s*c\.?\s*final/i.test(t.name||"");
     (t.rows||[]).forEach(r=>{
       splitIds(r[id]).forEach(part=>{
         const name=known[normId(part)];
         if(!name&&seeded)return;
         const s=ensure(name||part);
         const bag=(s.tabs[t.key]||(s.tabs[t.key]=[]));
-        if(bag.indexOf(r)<0)bag.push(r);});});});
+        if(bag.indexOf(r)<0)latestFirst?bag.unshift(r):bag.push(r);});});});
   return items;}
 
 function stageReached(slab,stage){
@@ -2290,13 +2293,14 @@ function crSlabDate(slab){
 const crDay=iso=>iso?iso.slice(8,10)+"/"+iso.slice(5,7)+"/"+iso.slice(0,4):"";
 const crIso=dmy=>{const m=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(dmy||"");return m?m[3]+"-"+m[2]+"-"+m[1]:"";};
 
-/* slab -> FIRST row of a tab, the way XLOOKUP answers. */
-function crIndex(name,tabRe){
+/* slab -> FIRST row of a tab, the way XLOOKUP answers. `latest`: its last row
+   instead, for Q.C., where a slab back from repolish is inspected again. */
+function crIndex(name,tabRe,latest){
   const t=findTabBy(PAYLOAD,tabRe);
   if(!t){CR_MISSING.push(`the "${name}" tab`);return null;}
   const H=t.headers||[];const sc=H.find(h=>/^\s*slab\s*numbers?\s*$/i.test(h));
   if(!sc){CR_MISSING.push(`${name}: "Slab Number"`);return null;}
-  const map={};(t.rows||[]).forEach(r=>{const k=normId(r[sc]);if(k&&!map[k])map[k]=r;});
+  const map={};(t.rows||[]).forEach(r=>{const k=normId(r[sc]);if(k&&(latest||!map[k]))map[k]=r;});
   return{name,H,map};
 }
 /* The column a value comes from. Headers are matched loosely, and one that
@@ -2312,7 +2316,7 @@ function crBuild(){
   if(CR_CACHE)return CR_CACHE;
   CR_MISSING=[];
   const bat=crIndex("Batching Form",/^batching\s*form$/i),res=crIndex("Resin Form",/^resin\s*form$/i),
-        mix=crIndex("Mixer Form",/^mixer\s*form$/i),qc=crIndex("Q.C. Final Form",/^q\.?\s*c\.?\s*final\s*form$/i),
+        mix=crIndex("Mixer Form",/^mixer\s*form$/i),qc=crIndex("Q.C. Final Form",/^q\.?\s*c\.?\s*final\s*form$/i,true),
         dis=crIndex("Dispatch Form",/^dispatch\s*form$/i);
   const bDesign=crCol(bat,"Design code",/^design\s*code$/i),bSize=crCol(bat,"Size",/^size$/i),
         bGrit=crCol(bat,"GA1 Supplier Code (Grit)",/^ga1\s*supplier\s*code/i,/supplier\s*code.*grit/i),
