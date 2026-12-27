@@ -31,14 +31,15 @@ export const waiting = (): Job[] => all().filter((j) => !j.printed);
 /* ------------------------------------------------------ the computer -- */
 const station = (): Station | null => { try { return JSON.parse(wb.kvGet(STATION, 'current') || 'null'); } catch { return null; } };
 let seen = 0;                                             // when it last asked; it asks again within WAIT
+let per = 1;                                              // slabs it prints at a time: 3 on A4 paper, which waits for them
 let page = '';                                            // which open page of it: with two windows, the later one prints
 const bells = new Set<() => void>();
 const ring = () => { for (const b of [...bells]) b(); };
 export const WAIT = 20_000;
 
-export function printer(): { set: boolean; on: boolean; by: string; at: number } {
+export function printer(): { set: boolean; on: boolean; by: string; at: number; per: number } {
   const s = station();
-  return { set: !!s, on: !!s && Date.now() - seen < WAIT + 10_000, by: s ? s.by : '', at: s ? s.at : 0 };
+  return { set: !!s, on: !!s && Date.now() - seen < WAIT + 10_000, by: s ? s.by : '', at: s ? s.at : 0, per };
 }
 export async function setUp(username: string): Promise<string> {
   const key = randomBytes(24).toString('hex');
@@ -83,9 +84,11 @@ export async function clear(): Promise<number> {
 /**
  * The computer asks for work: what it has printed since, then the next labels.
  * With none waiting the answer is held back until some come (or WAIT passes),
- * so a label starts printing the moment the phone has saved.
+ * so a label starts printing the moment the phone has saved. `held` is how many
+ * it already knows of and is keeping until a sheet is full: only a different
+ * number is news.
  */
-export async function next(key: string, from: string, opened: boolean, done: string[], gone: (f: () => void) => void): Promise<{ jobs: Job[]; stop?: string }> {
+export async function next(key: string, from: string, opened: boolean, done: string[], held: number, slabs: number, gone: (f: () => void) => void): Promise<{ jobs: Job[]; stop?: string }> {
   let no = barred(key);
   if (no) return { jobs: [], stop: no };
   if (opened || !page) page = from;
@@ -106,9 +109,9 @@ export async function next(key: string, from: string, opened: boolean, done: str
     no = barred(key);
     if (no) return { jobs: [], stop: no };
     if (page !== from) return { jobs: [], stop: 'The label printer is open in another window. That one prints.' };
-    seen = Date.now();
+    seen = Date.now(); per = slabs;
     const jobs = waiting().slice(0, BATCH), ms = until - Date.now();
-    if (jobs.length || ms <= 0) return { jobs };
+    if (jobs.length !== held || ms <= 0) return { jobs };
     await new Promise<void>((ok) => {
       const go = () => { clearTimeout(t); bells.delete(go); ok(); };
       const t = setTimeout(go, ms);

@@ -117,7 +117,7 @@ export async function dispatchRoutes(app: FastifyInstance): Promise<void> {
     const b: any = req.body && typeof req.body === 'object' ? req.body : {};
     reply.header('Cache-Control', 'no-store');
     const done = (Array.isArray(b.done) ? b.done : []).slice(0, 500).map(String);
-    return { ok: true, ...(await queue.next(String(b.key || ''), String(b.page || ''), b.opened === true, done, (f) => { reply.raw.on('close', f); })) };
+    return { ok: true, ...(await queue.next(String(b.key || ''), String(b.page || ''), b.opened === true, done, Math.max(0, Number(b.held) || 0), b.per === 3 ? 3 : 1, (f) => { reply.raw.on('close', f); })) };
   });
 
   /* ------------------------------------------------------- the calls -- */

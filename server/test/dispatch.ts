@@ -141,7 +141,7 @@ const repeat = l.waiting.filter((x: any) => x.slab === S).length; assert.equal(r
 const e1 = [tok, 'qc', { slab: slab(152), quality: 'Perfect', grade: 'A' }, 'SAME'];
 const r1 = (await http('POST', '/api/run/api_submit', e1)).result, r2 = (await http('POST', '/api/run/api_submit', e1)).result;
 assert.deepEqual([r1.ok, r2.ok, r1.labels.printer, (await labels()).waiting.length], [true, true, 'none', 5]); ok('labels wait with no printer; an entry the phone sent twice has them once');
-const pull = async (key: string, page: string, done: string[] = [], opened = false) => (await app.inject({ method: 'POST', url: '/api/label-station', payload: { key, page, done, opened } })).json() as any;
+const pull = async (key: string, page: string, done: string[] = [], opened = false, held = 0, per = 1) => (await app.inject({ method: 'POST', url: '/api/label-station', payload: { key, page, done, opened, held, per } })).json() as any;
 assert.match((await pull('wrong', 'p')).stop, /not set/);
 assert.equal((await as('POST', L + '/station', {})).status, 403);
 const key1 = (await http('POST', L + '/station', {})).key;
@@ -155,6 +155,10 @@ const key2 = (await http('POST', L + '/station', {})).key; assert.match((await h
 assert.equal((await http('POST', L + '/print', { slabs: [slab(60), 'NOPE1'] })).ok, false); assert.equal((await http('POST', L + '/print', { slabs: [slab(60)], copies: 2 })).ok, true);
 await wb.load(); rt.cache.clearData();
 const j3 = await pull(key2, 'w3', [], true); assert.deepEqual(j3.jobs.map((x: any) => [x.slab, x.copies]), [[slab(60), 2]]); ok('a reprint waits its turn, and survives a restart');
+/* On A4 it keeps one slab and hears only of the next. */
+const kept = pull(key2, 'w3', [], false, 1, 3); await new Promise((r) => setTimeout(r, 200)); assert.equal((await labels()).printer.per, 3);
+const r4 = (await http('POST', '/api/run/api_submit', [tok, 'qc', { slab: slab(151), quality: 'Perfect', grade: 'A' }, 'N2'])).result; assert.equal(r4.ok, false);
+await http('POST', L + '/print', { slabs: [slab(61)] }); assert.equal((await kept).jobs.length, 2); ok('on A4 the computer hears of each further slab while it waits for three');
 await http('POST', L + '/clear', {}); assert.equal((await labels()).waiting.length, 0);
 await http('POST', L + '/station/off', {}); assert.equal((await labels()).printer.set, false); assert.match((await pull(key2, 'w3')).stop, /not set/);
 

@@ -7,7 +7,7 @@ import { Badge, Btn, Card, Empty, Field, Loading, Page, Row, Split, toast, useAc
 
 interface Slab { slab: string; design: string; designName: string; size: string; grade: string; at?: string; by?: string }
 declare const SlabLabels: { svg: (slab: string) => string; print: (slabs: string[], copies?: number) => Promise<void>; isPhone: () => boolean };
-interface Printer { set: boolean; on: boolean; by: string; at: number }
+interface Printer { set: boolean; on: boolean; by: string; at: number; per: number }
 interface Waiting { slab: string; copies: number; by: string; at: string }
 
 export function Labels() {
@@ -21,7 +21,7 @@ export function Labels() {
     if (!printer?.set && !SlabLabels.isPhone()) { SlabLabels.print(slabs, Number(copies) || 3).catch((e) => toast('Could not print: ' + (e.message || e), true)); return; }
     void act.run(async () => {
       const r = await api.post<{ printer: Printer }>('/labels/print', { slabs, copies: Number(copies) || 3 });
-      toast(r.printer.on ? 'Sent to the label printer' : r.printer.set ? 'Waiting: the label printer’s computer is off' : 'Waiting: no label printer has been set up yet'); reload();
+      toast(r.printer.on ? (r.printer.per > 1 ? 'Sent. It prints when the sheet has ' + r.printer.per + ' slabs' : 'Sent to the label printer') : r.printer.set ? 'Waiting: the label printer’s computer is off' : 'Waiting: no label printer has been set up yet'); reload();
     });
   };
   const look = () => act.run(async () => {
@@ -70,7 +70,7 @@ function PrinterCard({ printer, waiting, reload }: { printer: Printer; waiting: 
   };
   return (
     <Card title={<>Label printer <Badge tone={printer.on ? 'ok' : 'warn'}>{printer.on ? 'On' : printer.set ? 'Off' : 'Not set up'}</Badge></>}>
-      <div className="small" style={{ width: '100%' }}>{printer.on ? 'Labels from Q.C. phones are printing. Set up by ' + printer.by + '.'
+      <div className="small" style={{ width: '100%' }}>{printer.on ? (printer.per > 1 ? 'On A4 paper: labels print when ' + printer.per + ' slabs are ready. Set up by ' : 'Labels from Q.C. phones are printing. Set up by ') + printer.by + '.'
         : printer.set ? 'Its computer is off, or the label printer page is closed. Open that page there and waiting labels print.'
         : 'Choose the computer the label printer is connected to. Labels from Q.C. phones print there.'}</div>
       {waiting.length ? <div className="alert" style={{ width: '100%' }}><b>{plural(waiting.length, 'slab')} waiting:</b> {waiting.slice(0, 8).map((w) => w.slab).join(', ')}{waiting.length > 8 ? ' and ' + (waiting.length - 8) + ' more' : ''}</div> : null}

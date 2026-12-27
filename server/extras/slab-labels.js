@@ -14,7 +14,7 @@
   else root.SlabLabels = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  var W = 600, H = 120, MM_W = 75, MM_H = 15, COPIES = 3;
+  var W = 600, H = 120, MM_W = 75, MM_H = 15, COPIES = 3, PER_SHEET = 3;
 
   var C128 = ('212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 ' +
     '123122 123221 223211 221132 221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 ' +
@@ -79,19 +79,21 @@
 
   /**
    * The page sent to the printer. On slips every label is a page of its own.
-   * On A4 the labels keep their size and share the sheet: a slab's labels one
-   * under another, with a line around each to cut along.
+   * On A4 the labels keep their size, one under another with a line around
+   * each to cut along, and three slabs share a sheet. `copies` is for every
+   * slab, or a list with a number for each.
    */
   function page(slabs, copies, on) {
-    var n = Math.max(1, Math.min(20, Number(copies) || COPIES)), sheet = on === 'sheet';
-    var body = slabs.map(function (s) {
-      var one = '<div class="l">' + svg(s) + '</div>', all = new Array(n + 1).join(one);
-      return sheet ? '<div class="g">' + all + '</div>' : all;
-    }).join('');
+    var sheet = on === 'sheet', body = '';
+    slabs.forEach(function (s, i) {
+      var n = Math.max(1, Math.min(20, Number(Array.isArray(copies) ? copies[i] : copies) || COPIES));
+      if (sheet && i && i % PER_SHEET === 0) body += '<div class="cut"></div>';
+      body += '<div class="g">' + new Array(n + 1).join('<div class="l">' + svg(s) + '</div>') + '</div>';
+    });
     var size = 'width:' + MM_W + 'mm;height:' + MM_H + 'mm;';
     var css = sheet
-      ? '@page{size:A4;margin:10mm}.g{display:inline-block;vertical-align:top;margin:1mm 8mm 6mm 1mm;break-inside:avoid}.l{' + size + 'outline:.2mm dashed #999;margin-bottom:3mm}'
-      : '@page{size:' + MM_W + 'mm ' + MM_H + 'mm;margin:0}.l{' + size + 'overflow:hidden;break-after:page;break-inside:avoid}.l:last-child{break-after:auto}';
+      ? '@page{size:A4;margin:10mm}.g{margin:1mm 1mm 8mm}.cut{break-after:page}.l{' + size + 'outline:.2mm dashed #999;margin-bottom:3mm;break-inside:avoid}'
+      : '@page{size:' + MM_W + 'mm ' + MM_H + 'mm;margin:0}.l{' + size + 'overflow:hidden;break-after:page;break-inside:avoid}.g:last-child .l:last-child{break-after:auto}';
     return '<!doctype html><html><head><meta charset="utf-8"><title>Labels ' + esc(slabs.map(clean).slice(0, 3).join(' ')) + '</title>' +
       '<style>html,body{margin:0;padding:0;background:#fff}.l svg{display:block}' + css + '</style></head><body>' + body + '</body></html>';
   }
@@ -117,5 +119,5 @@
     });
   }
 
-  return { bars: bars, svg: svg, page: page, print: print, paper: paper, isPhone: isPhone, COPIES: COPIES };
+  return { bars: bars, svg: svg, page: page, print: print, paper: paper, isPhone: isPhone, COPIES: COPIES, PER_SHEET: PER_SHEET };
 });

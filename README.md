@@ -343,8 +343,9 @@ own, so it goes on after the sign-in has ended. While it is closed, labels wait.
 counts as printed once it was handed to the browser's print window; the page and the
 Labels screen can print it again.
 
-The page also asks which paper is in the printer: label slips, or normal A4, where a slab's
-labels share one sheet at the same 75 × 15 mm (for testing without a label printer). On
+The page also asks which paper is in the printer: label slips, or normal A4 (for
+testing without a label printer). On A4 it waits for three slabs and prints their nine
+labels on one sheet, at the same 75 × 15 mm; **Print now** prints one or two without waiting. On
 `localhost` it starts on A4. The choice is kept on that computer.
 
 To print without that window asking each time, make the label printer the default printer

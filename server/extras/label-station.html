@@ -16,7 +16,7 @@ h1{font-size:26px;font-weight:800;letter-spacing:-.02em;margin:0}p{margin:4px 0 
 .card{background:#FCFBF6;border:1px solid #E7E2D5;border-radius:22px;padding:20px;margin-top:16px;box-shadow:0 2px 10px rgba(40,34,20,.05)}
 .card h2{font-size:15px;margin:0 0 10px}
 .state{display:flex;gap:14px;align-items:center;border-radius:22px;padding:20px;margin-top:18px;background:#232220;color:#F4F0E5}
-.state b{display:block;font-size:19px}.state span{color:#BDB8AA;font-size:13px}
+.state div{flex:1;min-width:0}.state .btn{flex:none}.state b{display:block;font-size:19px}.state span{color:#BDB8AA;font-size:13px}
 .dot{flex:none;width:14px;height:14px;border-radius:50%;background:#77736A}.on .dot{background:#3FBF7F;box-shadow:0 0 0 6px rgba(63,191,127,.2)}
 .bad{background:#CF4F33;color:#fff}.bad span{color:#FFE4DC}.bad .dot{background:#fff}
 .btn{display:inline-block;border:1px solid #E0DACB;background:#fff;color:#1B1A17;border-radius:22px;min-height:44px;padding:0 20px;font:600 13.5px/42px Inter,system-ui,sans-serif;cursor:pointer;text-decoration:none}
@@ -31,13 +31,13 @@ summary{font-weight:700;cursor:pointer}ol{margin:10px 0 0;padding-left:20px}[hid
 <main>
   <h1>Label printer</h1>
   <p class="mute">Keep this page open on the computer with the label printer. Labels from Q.C. phones print here.</p>
-  <div class="state" id="state" role="status"><i class="dot"></i><div><b id="head">Connecting…</b><span id="line"></span></div></div>
+  <div class="state" id="state" role="status"><i class="dot"></i><div><b id="head">Connecting…</b><span id="line"></span></div><button class="btn main" id="now" type="button" hidden>Print now</button></div>
   <p id="act" style="margin-top:14px" hidden><a class="btn main" id="fix" href="/dispatch#/labels"></a></p>
   <div class="card"><h2>Sent to the printer</h2><ul id="list"></ul><div class="mute" id="none">Nothing yet since this page was opened.</div>
     <p style="margin-top:12px"><button class="btn" id="test" type="button">Print a test label</button></p></div>
   <div class="card"><h2>Paper in this printer</h2>
     <label class="opt"><input type="radio" name="paper" value="roll"> <span><b>Label slips, 75 × 15 mm</b><br><span class="mute">The label printer: one label on each slip.</span></span></label>
-    <label class="opt"><input type="radio" name="paper" value="sheet"> <span><b>Normal A4 paper</b><br><span class="mute">Any printer, for testing: a slab's labels together on one sheet, each still 75 × 15 mm. Print at scale 100%.</span></span></label></div>
+    <label class="opt"><input type="radio" name="paper" value="sheet"> <span><b>Normal A4 paper</b><br><span class="mute">Any printer, for testing: waits for three slabs and prints their 9 labels on one sheet, each still 75 × 15 mm. Print at scale 100%.</span></span></label></div>
   <details class="card"><summary>Print without a window asking each time</summary>
     <ol class="mute">
       <li style="display:list-item;border:0;padding:4px 0">In Windows, make the label printer the default printer, with paper 75 × 15 mm.</li>
@@ -68,38 +68,50 @@ summary{font-weight:700;cursor:pointer}ol{margin:10px 0 0;padding-left:20px}[hid
     li.appendChild(a); li.appendChild(r); $('list').insertBefore(li, $('list').firstChild); $('none').hidden = true;
     while ($('list').children.length > 30) $('list').removeChild($('list').lastChild);
   }
-  document.querySelectorAll('[name=paper]').forEach(function (r) { r.checked = r.value === SlabLabels.paper(); r.onchange = function () { SlabLabels.paper(r.value); }; });
+  document.querySelectorAll('[name=paper]').forEach(function (r) { r.checked = r.value === SlabLabels.paper(); r.onchange = function () { SlabLabels.paper(r.value); again(); }; });
   /* One print at a time: a second would take the page of the first away. */
   var line = Promise.resolve();
   function print(slabs, copies) { var p = line.then(function () { return SlabLabels.print(slabs, copies); }); line = p.catch(function () {}); return p; }
   $('test').onclick = function () { print(['TEST12345'], 1).catch(function (e) { alert('Could not print: ' + e.message); }); };
 
+  /* On A4, labels are kept until three slabs fill a sheet; "Print now" and a change of paper do not wait. */
+  var held = 0, now = false, waiting = null;
+  function per() { return SlabLabels.paper() === 'sheet' ? SlabLabels.PER_SHEET : 1; }
+  function again() { held = 0; if (waiting) waiting.abort(); }          // ask afresh, with what has changed
+  $('now').onclick = function () { now = true; $('now').hidden = true; again(); };
+
   async function work(jobs) {
-    jobs = jobs.filter(function (j) { return told.indexOf(j.id) === -1; });
-    /* Slabs wanting the same number of labels go to the printer together. */
-    while (jobs.length) {
-      var n = jobs[0].copies, now = jobs.filter(function (j) { return j.copies === n; });
-      jobs = jobs.filter(function (j) { return j.copies !== n; });
-      say('on', 'Printing ' + now.map(function (j) { return j.slab; }).join(', '), 'If a print window is open, press Print in it.');
-      await print(now.map(function (j) { return j.slab; }), n);
-      told = told.concat(now.map(function (j) { return j.id; })); put('lev_station_done', JSON.stringify(told));
-      now.forEach(function (j) { row(j.slab, j.copies + (j.copies === 1 ? ' label' : ' labels') + ' · asked by ' + j.by + ', ' + time(j.at), function () { print([j.slab], j.copies); }); });
-    }
+    say('on', 'Printing ' + jobs.map(function (j) { return j.slab; }).join(', '), 'If a print window is open, press Print in it.');
+    await print(jobs.map(function (j) { return j.slab; }), jobs.map(function (j) { return j.copies; }));
+    told = told.concat(jobs.map(function (j) { return j.id; })); put('lev_station_done', JSON.stringify(told));
+    jobs.forEach(function (j) { row(j.slab, j.copies + (j.copies === 1 ? ' label' : ' labels') + ' · asked by ' + j.by + ', ' + time(j.at), function () { print([j.slab], j.copies); }); });
   }
   async function run() {
     if (!key) { stop('This computer has not been set as the label printer yet.', 'Set it up', '/dispatch#/labels'); return; }
     for (;;) {
+      waiting = new AbortController();
+      var mine = waiting;
       try {
         var sent = told.slice();
-        var r = await fetch('/api/label-station', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: key, page: me, opened: opened, done: sent }) });
+        var r = await fetch('/api/label-station', { method: 'POST', signal: mine.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: key, page: me, opened: opened, done: sent, held: held, per: per() }) });
         var j = await r.json();
+        waiting = null;
         if (!j.ok) throw new Error(j.error || 'The server gave an unreadable answer.');
-        if (j.stop) { var two = /another window/.test(j.stop); stop(j.stop, two ? 'Print from this window' : 'Set it up', two ? '/label-station' : '/dispatch#/labels'); return; }
+        if (j.stop) { $('now').hidden = true; var two = /another window/.test(j.stop); stop(j.stop, two ? 'Print from this window' : 'Set it up', two ? '/label-station' : '/dispatch#/labels'); return; }
         opened = false;
+        var jobs = j.jobs.filter(function (x) { return told.indexOf(x.id) === -1; });
         told = told.filter(function (id) { return sent.indexOf(id) === -1; }); put('lev_station_done', JSON.stringify(told));
-        if (j.jobs.length) await work(j.jobs);
-        say('on', 'Ready', 'Labels print by themselves when Q.C. saves a slab.');
+        var n = now ? jobs.length : jobs.length - jobs.length % per(), rest = jobs.slice(n);
+        now = false;
+        if (n) await work(jobs.slice(0, n));
+        held = now ? 0 : rest.length;
+        $('now').hidden = !rest.length;
+        if (rest.length) say('on', rest.length + ' of ' + per() + ' slabs ready', rest.map(function (x) { return x.slab; }).join(', ') + '. The sheet prints when there are ' + per() + '.');
+        else say('on', 'Ready', per() > 1 ? 'Every ' + per() + ' slabs from Q.C. print together on one sheet.' : 'Labels print by themselves when Q.C. saves a slab.');
       } catch (e) {
+        waiting = null;
+        if (mine.signal.aborted) continue;
+        held = 0;
         say('bad', 'Cannot reach the server', 'Trying again. Labels wait until it is back.');
         await new Promise(function (ok) { setTimeout(ok, 3000); });
       }

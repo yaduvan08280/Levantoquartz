@@ -83,14 +83,14 @@ function buildTemplate(): { head: string; tail: string } {
 }
 
 /** A saved Q.C. entry puts the slab's three labels in the label printer's queue. The entry stands whatever becomes of them. */
-async function queueLabels(args: unknown[], log: (e: unknown) => void): Promise<{ slab: string; printer: string } | null> {
+async function queueLabels(args: unknown[], log: (e: unknown) => void): Promise<{ slab: string; printer: string; ready: number; per: number } | null> {
   try {
     const slab = String((args[2] as any)?.slab || '').replace(/\s+/g, '').toUpperCase();
     if (!slab) return null;
     /* The phone sends the same number again when it retries an entry: its labels print once. */
     await labels.add([{ id: args[3] ? 'qc:' + String(args[3]).slice(0, 80) : undefined, slab }], String((rt.call('fRequireSession_', [args[0]]) as any).username));
     const p = labels.printer();
-    return { slab, printer: p.on ? 'on' : p.set ? 'off' : 'none' };
+    return { slab, printer: p.on ? 'on' : p.set ? 'off' : 'none', ready: labels.waiting().length % p.per, per: p.per };
   } catch (e) { log(e); return null; }
 }
 
