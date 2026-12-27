@@ -200,6 +200,23 @@ export async function saveVendor(c: Db, who: Who, b: any): Promise<{ id: number 
   need(!f.gst || /^[0-9A-Z]{15}$/.test(f.gst_no), 'A GST number is 15 letters and digits.');
   need(f.active || f.cancel_reason, 'Say why this vendor is being taken out of use.');
   need(f.category_id, 'Choose a category.');
+  /* One vendor, one name. A second vendor of the same name is refused, whatever its place, and whether or not the
+     first is still in use; capitals and extra spaces do not make a name different. Checked when a vendor is added,
+     renamed, or put back in use. */
+  const same = (x: unknown) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const renamed = !old || same(f.name) !== same(old.name), revived = !!old && !old.active && f.active;
+  if (renamed || revived) {
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['st_vendor_name:' + same(f.name)]);      // two people adding the same name at once
+    const twin = await one<{ name: string; location: string; active: boolean }>(c,
+      `SELECT name, location, active FROM st_vendors WHERE lower(regexp_replace(btrim(name), '\\s+', ' ', 'g')) = $1 AND id <> $2 ORDER BY active DESC, id LIMIT 1`,
+      [same(f.name), old ? old.id : 0]);
+    if (twin && (renamed || twin.active)) {
+      const where = twin.location ? ' (' + twin.location + ')' : '';
+      throw new StockError(409, twin.active
+        ? 'There is already a vendor named ' + twin.name + where + '. A vendor\'s name can be used only once, even for another place.'
+        : 'There is already a vendor named ' + twin.name + where + ', taken out of use. Put that vendor back in use instead of adding the name again.');
+    }
+  }
   let id: number;
   if (old) {
     await c.query('UPDATE st_vendors SET name=$2, location=$3, gst=$4, gst_no=$5, category_id=$6, active=$7, cancel_reason=$8 WHERE id=$1',

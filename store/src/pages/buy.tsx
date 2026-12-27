@@ -598,7 +598,11 @@ export function VendorEdit(p: { id: number }) {
   }, [st.data]);
 
   const categories = (cats.data?.categories || []).concat(newCats.filter((n) => !(cats.data?.categories || []).some((c) => c.id === n.id)));
-  const ready = !!f.name.trim() && f.gst !== null && (!f.gst || /^[0-9A-Z]{15}$/.test(f.gst_no)) && f.category_id > 0;
+  /* A vendor's name can be used once, whatever the place: said under the box as it is typed, and refused by the server too. */
+  const everyone = useLoad<{ vendors: any[] }>(can('purchase') ? '/vendors?all=1' : null);
+  const same = (x: unknown) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const twin = f.name.trim() && (!v || same(f.name) !== same(v.name)) ? (everyone.data?.vendors || []).find((x) => x.id !== p.id && same(x.name) === same(f.name)) : null;
+  const ready = !!f.name.trim() && !twin && f.gst !== null && (!f.gst || /^[0-9A-Z]{15}$/.test(f.gst_no)) && f.category_id > 0;
   const save = () => act.run(async () => {
     await api.post('/vendors', { id: p.id || undefined, name: f.name, location: f.location, gst: !!f.gst, gst_no: f.gst ? f.gst_no : '', category_id: f.category_id, items: items.map((i) => i.id) });
     toast('Vendor saved');
@@ -625,7 +629,16 @@ export function VendorEdit(p: { id: number }) {
       {editing ? (
         <>
           <Card>
-            <Field label="Name"><input className="inp" value={f.name} maxLength={120} onChange={(e) => set({ name: e.target.value })} /></Field>
+            <div className="fld">
+              <span>Name</span>
+              <input className={'inp' + (twin ? ' err' : '')} value={f.name} maxLength={120} onChange={(e) => set({ name: e.target.value })} />
+              {twin ? (
+                <small className="hint bad" role="alert">
+                  There is already a vendor named {twin.name}{twin.location ? ' (' + twin.location + ')' : ''}{twin.active ? '' : ', taken out of use'}. A name can be used only once, even for another place.{' '}
+                  <button type="button" className="link" onClick={() => go('#/vendors/' + twin.id)}>Open that vendor</button>
+                </small>
+              ) : null}
+            </div>
             <Field label="Location"><input className="inp" value={f.location} maxLength={120} onChange={(e) => set({ location: e.target.value })} placeholder="Town or city" /></Field>
             <div className="fld">
               <span className="fld-l">GST available</span>

@@ -483,6 +483,18 @@ test('vendors: GST number when GST is yes, category, items supplied', async () =
   await refused(403, 'store1', 'POST', '/vendors', { name: 'X', category_id: cat });
   vendorA = (await ok('purch1', 'POST', '/vendors', { name: 'Sharma Traders', location: 'Kishangarh', gst: true, gst_no: '08ABCDE1234F1Z5', category_id: cat, items: [items['GLV-01'].id, items['CAN-01'].id] })).vendor.id;
   vendorB = (await ok('purch1', 'POST', '/vendors', { name: 'Jaipur Hardware', location: 'Jaipur', gst: false, category_id: cat, items: [items['CAN-01'].id, items['BRG-6204'].id] })).vendor.id;
+  /* A vendor's name can be used once: not for another place, not in other capitals or spacing, not by renaming another vendor to it. */
+  await refused(409, 'purch1', 'POST', '/vendors', { name: 'Jaipur Hardware', location: 'Ajmer', gst: false, category_id: cat }, /already a vendor named Jaipur Hardware \(Jaipur\)/);
+  await refused(409, 'purch1', 'POST', '/vendors', { name: '  jaipur   HARDWARE ', location: 'Kota', gst: false, category_id: cat }, /already a vendor named/);
+  await refused(409, 'purch1', 'POST', '/vendors', { id: vendorA, name: 'Jaipur hardware' }, /already a vendor named/);
+  await ok('purch1', 'POST', '/vendors', { id: vendorB, location: 'Jaipur', items: [items['CAN-01'].id, items['BRG-6204'].id] });      // its own name is no clash
+  /* A name held by a vendor taken out of use is still taken: that vendor is put back in use instead. */
+  const gone = (await ok('purch1', 'POST', '/vendors', { name: 'Old Supplier', location: 'Beawar', gst: false, category_id: cat })).vendor.id;
+  await ok('purch1', 'POST', '/vendors', { id: gone, active: false, cancel_reason: 'Closed down' });
+  await refused(409, 'purch1', 'POST', '/vendors', { name: 'Old Supplier', location: 'Pali', gst: false, category_id: cat }, /taken out of use/);
+  await ok('purch1', 'POST', '/vendors', { id: gone, active: true });
+  await ok('purch1', 'POST', '/vendors', { id: gone, active: false, cancel_reason: 'Closed down' });
+  assert.equal((await ok('purch1', 'GET', '/vendors?all=1')).vendors.filter((x: any) => /^(jaipur hardware|old supplier)$/i.test(x.name)).length, 2);
   const v = (await ok('purch1', 'GET', '/vendors/' + vendorA)).vendor;
   assert.equal(v.items.length, 2);
   /* One item can belong to many vendors. */

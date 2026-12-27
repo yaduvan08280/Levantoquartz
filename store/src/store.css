@@ -370,3 +370,4 @@ table.grid{font-size:12.5px}
 .measure-f .qty-u,.lgrid td .measure-f .qty-u{min-width:0;color:var(--ink)}
 .measure-x{color:var(--ink-faint);font-size:17px;line-height:1;padding:0 2px}
 .measure-x:hover{color:var(--bad)}
+.hint.bad{color:var(--bad)}
