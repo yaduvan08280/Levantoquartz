@@ -359,9 +359,14 @@ table.grid{font-size:12.5px}
 /* a detail box with a button at its right */
 .kvrow{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .kvrow .btn{flex:0 0 auto}
-/* the stock items a scrap item comes from */
-.comes{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.comes .isearch{flex:1 1 220px;max-width:320px}
-.chip{display:inline-flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:4px 10px;font-size:12px;white-space:nowrap}
-.chip button{color:var(--ink-faint);font-size:15px;line-height:1}
-.chip button:hover{color:var(--bad)}
+/* the stock items a scrap item comes from, each with its measure */
+.comes{display:flex;flex-direction:column;align-items:stretch;gap:7px}
+.comes .isearch{max-width:320px}
+.measure{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:11px;padding:6px 10px}
+.measure-n{white-space:nowrap}
+.measure-f{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft)}
+.measure-f .qty{flex:0 0 auto}
+.measure-f .qty .inp,.lgrid td .measure-f .qty .inp{width:74px;max-width:74px;padding:6px 8px;font-size:13px;text-align:right}
+.measure-f .qty-u,.lgrid td .measure-f .qty-u{min-width:0;color:var(--ink)}
+.measure-x{color:var(--ink-faint);font-size:17px;line-height:1;padding:0 2px}
+.measure-x:hover{color:var(--bad)}

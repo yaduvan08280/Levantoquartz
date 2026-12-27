@@ -14,7 +14,7 @@ export async function scrapItems(c: Db, who: Who): Promise<any[]> {
   must(who, 'store_manager', 'guard', 'store', 'purchase');
   const rows = await all<any>(c,
     `SELECT s.id, s.name, s.unit, s.active, s.opened_at, e.expected::float8 AS expected,
-            (SELECT COALESCE(json_agg(json_build_object('id', i.id, 'name', i.name, 'item_no', i.item_no) ORDER BY i.name), '[]'::json) FROM st_items i WHERE i.scrap_item_id = s.id) AS items
+            (SELECT COALESCE(json_agg(json_build_object('id', i.id, 'name', i.name, 'item_no', i.item_no, 'unit', i.unit, 'per', i.scrap_per::float8, 'out', i.scrap_out::float8) ORDER BY i.name), '[]'::json) FROM st_items i WHERE i.scrap_item_id = s.id) AS items
        FROM st_scrap_items s JOIN st_scrap_expected e ON e.scrap_item_id = s.id ORDER BY s.name`);
   /* The guard sells scrap and is not told how much there should be. */
   if (!may(who, 'store_manager')) for (const r of rows) { delete r.expected; delete r.items; }

@@ -768,6 +768,36 @@ test('scrap: expected = opening + issued - returned - sold; a sale above it is b
   await assert.rejects(pool.query('DELETE FROM st_scrap_sales'), /not allowed/);
 });
 
+test('scrap: an item says how much scrap it leaves, and a new measure counts from then on', async () => {
+  /* A scrap item has its own name and unit; 200 litres of oil leave 1 empty drum. */
+  const oil = await newItem('OIL-SCR', 'Drum oil', 1000, { unit: 'litre' });
+  const drum = (await ok('mgr1', 'POST', '/scrap', { name: 'Empty drum', unit: 'drum' })).scrap.id;
+  const row = async () => (await ok('mgr1', 'GET', '/scrap')).scrap.find((s: any) => s.id === drum);
+  /* The link and its measure are not the store manager's to set: what they send for them is left out. */
+  await ok('mgr1', 'POST', `/items/${oil.id}`, { scrap_item_id: drum, scrap_per: 1, scrap_out: 5 });
+  assert.equal((await row()).items.length, 0);
+  await ok('admin', 'POST', `/items/${oil.id}`, { scrap_item_id: drum, scrap_per: 200, scrap_out: 1 });
+  await refused(400, 'admin', 'POST', `/items/${oil.id}`, { scrap_per: 0 }, /more than zero/);
+  assert.deepEqual((await row()).items.map((i: any) => [i.item_no, i.unit, i.per, i.out]), [['OIL-SCR', 'litre', 200, 1]]);
+  const ind = await greenSlip('sup1', [{ item_id: oil.id, qty: 500 }], 'Pressing');
+  await ok('store1', 'POST', `/indents/${ind.id}/issue`, { barcode: oil.barcode, qty: 400 });
+  assert.equal((await row()).expected, 2, '400 litres given out leave 2 drums');
+  /* The measure is changed: what was already counted stays, and what moves next uses the new one. */
+  await ok('admin', 'POST', `/items/${oil.id}`, { scrap_per: 100, scrap_out: 1 });
+  assert.equal((await row()).expected, 2);
+  const line = (await ok('store1', 'GET', '/indents/' + ind.id)).indent.lines[0];
+  await ok('store1', 'POST', `/indents/${ind.id}/return`, { line_id: line.id, qty: 100, reason: 'Not needed' });
+  assert.equal((await row()).expected, 1, '100 litres came back: one drum less, at the new measure');
+  /* Unlinked: nothing more is counted, and what was counted is not taken away. */
+  await ok('admin', 'POST', `/items/${oil.id}`, { scrap_item_id: null });
+  await ok('store1', 'POST', `/indents/${ind.id}/issue`, { barcode: oil.barcode, qty: 100 });
+  assert.equal((await row()).expected, 1);
+  /* What a movement left is written on it, and movements still cannot be edited. */
+  const mv = (await pool.query(`SELECT scrap_qty::float8 AS q FROM st_movements WHERE item_id = $1 AND kind IN ('issue','return') ORDER BY id`, [oil.id])).rows.map((r: any) => r.q);
+  assert.deepEqual(mv, [2, -1, null]);
+  await assert.rejects(pool.query('UPDATE st_movements SET scrap_qty = 0 WHERE item_id = $1', [oil.id]), /not allowed/);
+});
+
 test('monthly audit: opens on the 15th, one click adjusts, the report names who handled each item', async () => {
   assert.equal(await core.tx((c: any) => audit.auditClock(c, new Date(2031, 2, 14))), null, 'not before the 15th');
   /* A store that only started moving stock after the period ended has nothing to audit yet... */
@@ -895,7 +925,7 @@ test('the background tick runs clean, and the schema can be undone and put back'
     if (!lastOne || !/store/.test(lastOne.name)) break;
     names.push((await migrateDown())!);
   }
-  assert.equal(names.filter((n) => /store/.test(n)).length, 9);
+  assert.equal(names.filter((n) => /store/.test(n)).length, 10);
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name LIKE 'st\\_%'`)).rows[0].n, 0, 'every store table is gone');
   assert.ok((await pool.query(`SELECT count(*)::int AS n FROM tabs`)).rows[0].n >= 1, 'the rest of the app is untouched');
 });

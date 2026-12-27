@@ -39,7 +39,8 @@ export function Items() {
     { head: 'Maximum', num: true, hide: !stock, val: (i) => Number(i.max_qty) || 0, cell: (i) => num(i.max_qty) },
     { head: 'In stock', num: true, hide: !stock, val: (i) => Number(i.on_hand) || 0, cell: (i) => <>{num(i.on_hand)}{i.reserved > 0 ? <small>{num(i.reserved)} held</small> : null}</> },
     { head: 'Available', num: true, hide: !stock, val: (i) => Number(i.available) || 0, cell: (i) => <span className="fig">{num(i.available)}</span> },
-    { head: 'Leaves scrap', hide: !stock, val: (i) => i.scrap_name, cell: (i) => i.scrap_name || <span className="mute">-</span> },
+    { head: 'Leaves scrap', hide: !stock, val: (i) => i.scrap_name,
+      cell: (i) => (i.scrap_name ? <>{i.scrap_name}<small>{num(i.scrap_out)} {i.scrap_unit} per {num(i.scrap_per)} {i.unit}</small></> : <span className="mute">-</span>) },
     { head: 'Status', hide: !stock, val: state, cell: (i) => <Badge tone={i.active === false ? undefined : isLow(i) ? 'warn' : 'ok'}>{state(i)}</Badge>, nowrap: true }
   ];
   return (
@@ -140,7 +141,7 @@ export function ItemView(p: { id: number }) {
         <KV k="Lead time">{it.lead_days ? it.lead_days + (it.lead_days === 1 ? ' day' : ' days') : 'Not set'}</KV>
         <KV k="Shelf">{it.shelf || 'Not set'}</KV>
         <KV k="Quotation needed">{it.needs_quotation ? 'Yes' : 'No'}</KV>
-        <KV k="Linked scrap item">{it.scrap_name || 'None'}</KV>
+        <KV k="Linked scrap item">{it.scrap_name ? it.scrap_name + ': every ' + num(it.scrap_per) + ' ' + it.unit + ' given out leaves ' + num(it.scrap_out) + ' ' + (it.scrap_unit || '') : 'None'}</KV>
         <KV k="Status">{it.active ? 'In use' : 'Taken out of use' + (it.cancel_reason ? ': ' + it.cancel_reason : '')}</KV>
       </Card>
 
@@ -282,13 +283,14 @@ export function ItemForm(p: { item?: any; onSaved: (item: any) => void }) {
   const control = can('control');
   const it = p.item;
   const shelves = useLoad<{ shelves: { id: number; code: string; name: string; active: boolean }[] }>('/shelves');
-  const scrap = useLoad<{ scrap: { id: number; name: string; active: boolean }[] }>(control ? '/scrap' : null);
+  const scrap = useLoad<{ scrap: { id: number; name: string; unit?: string; active: boolean }[] }>(control ? '/scrap' : null);
   const [f, setF] = useState({
     item_no: it ? String(it.item_no) : '', name: it ? String(it.name) : '', slang: it ? String(it.slang || '') : '',
     unit: it ? String(it.unit) : 'pcs', decimals: it ? !!it.decimals : false,
     min_qty: it && it.min_qty ? num(it.min_qty) : '', max_qty: it && it.max_qty ? num(it.max_qty) : '', lead_days: it && it.lead_days ? String(it.lead_days) : '',
     shelf_id: it && it.shelf_id ? String(it.shelf_id) : '',
-    needs_quotation: it ? !!it.needs_quotation : true, scrap_item_id: it && it.scrap_item_id ? String(it.scrap_item_id) : ''
+    needs_quotation: it ? !!it.needs_quotation : true, scrap_item_id: it && it.scrap_item_id ? String(it.scrap_item_id) : '',
+    scrap_per: it && it.scrap_per ? num(it.scrap_per) : '1', scrap_out: it && it.scrap_out ? num(it.scrap_out) : '1'
   });
   const set = (patch: Partial<typeof f>) => setF((x) => ({ ...x, ...patch }));
   const act = useAct();
@@ -300,7 +302,10 @@ export function ItemForm(p: { item?: any; onSaved: (item: any) => void }) {
       item_no: f.item_no.trim(), name: f.name.trim(), slang: f.slang.trim(), unit: f.unit, decimals: f.decimals,
       min_qty: f.min_qty || 0, max_qty: f.max_qty || 0, lead_days: Number(f.lead_days) || 0, shelf_id: f.shelf_id ? Number(f.shelf_id) : null
     };
-    if (control) { body.needs_quotation = f.needs_quotation; body.scrap_item_id = f.scrap_item_id ? Number(f.scrap_item_id) : null; }
+    if (control) {
+      body.needs_quotation = f.needs_quotation; body.scrap_item_id = f.scrap_item_id ? Number(f.scrap_item_id) : null;
+      if (f.scrap_item_id) { body.scrap_per = f.scrap_per; body.scrap_out = f.scrap_out; }
+    }
     const r = await api.post<{ item: any }>(it ? '/items/' + it.id : '/items', body);
     toast(it ? 'Saved' : r.item.item_no + ' added');
     p.onSaved(r.item);
@@ -336,10 +341,20 @@ export function ItemForm(p: { item?: any; onSaved: (item: any) => void }) {
               {(scrap.data?.scrap || []).filter((s) => s.active || String(s.id) === f.scrap_item_id).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </Field>
+          {f.scrap_item_id ? (
+            <div className="fld">
+              <span>How much scrap it leaves</span>
+              <span className="measure-f">
+                every <Qty value={f.scrap_per} onChange={(v) => set({ scrap_per: v })} unit={f.unit} decimals />
+                given out leaves <Qty value={f.scrap_out} onChange={(v) => set({ scrap_out: v })} unit={(scrap.data?.scrap || []).find((s) => String(s.id) === f.scrap_item_id)?.unit} decimals />
+              </span>
+              <small className="hint">For example: every 200 litre leaves 1 drum. It counts from now on; scrap already counted stays as it is.</small>
+            </div>
+          ) : null}
         </>
       ) : null}
       {!it ? <span className="mute small">After saving, set its opening stock and print its label.</span> : null}
-      <Btn big block kind="primary" busy={act.busy} disabled={!f.item_no.trim() || !f.name.trim() || maxBelowMin} onClick={save}>{it ? 'Save' : 'Add item'}</Btn>
+      <Btn big block kind="primary" busy={act.busy} disabled={!f.item_no.trim() || !f.name.trim() || maxBelowMin || (!!f.scrap_item_id && !(Number(f.scrap_per) > 0 && Number(f.scrap_out) > 0))} onClick={save}>{it ? 'Save' : 'Add item'}</Btn>
     </>
   );
 }

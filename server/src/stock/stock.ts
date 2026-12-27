@@ -18,10 +18,10 @@ const code = (prefix: string) => prefix + crypto.randomBytes(9).toString('base64
 
 export interface Item {
   id: number; item_no: string; name: string; slang: string; unit: string; decimals: boolean; min_qty: number; max_qty: number; lead_days: number;
-  needs_quotation: boolean; scrap_item_id: number | null; shelf_id: number | null; active: boolean; on_hand: number; reserved: number; available: number;
+  needs_quotation: boolean; scrap_item_id: number | null; scrap_per: number; scrap_out: number; shelf_id: number | null; active: boolean; on_hand: number; reserved: number; available: number;
 }
 const ITEM_COLS = `i.id, i.item_no, i.name, i.slang, i.unit, i.decimals, i.min_qty::float8 AS min_qty, i.max_qty::float8 AS max_qty, i.lead_days,
-  i.needs_quotation, i.scrap_item_id, i.shelf_id, i.active, s.on_hand::float8 AS on_hand, s.reserved::float8 AS reserved, (s.on_hand - s.reserved)::float8 AS available`;
+  i.needs_quotation, i.scrap_item_id, i.scrap_per::float8 AS scrap_per, i.scrap_out::float8 AS scrap_out, i.shelf_id, i.active, s.on_hand::float8 AS on_hand, s.reserved::float8 AS reserved, (s.on_hand - s.reserved)::float8 AS available`;
 
 export async function itemById(c: Db, id: number, lock = false): Promise<Item> {
   if (lock) await c.query('SELECT 1 FROM st_stock WHERE item_id = $1 FOR UPDATE', [id]);
@@ -115,7 +115,7 @@ export async function searchItems(c: Db, who: Who, q: { q?: string; low?: boolea
   if (q.low) where.push('i.min_qty > 0 AND (s.on_hand - s.reserved) < i.min_qty');
   params.push(Math.min(Math.max(Number(q.limit) || 60, 1), 2000));
   const rows = await all<any>(c,
-    `SELECT ${ITEM_COLS}, sh.code AS shelf, sc.name AS scrap_name FROM st_items i JOIN st_stock s ON s.item_id = i.id
+    `SELECT ${ITEM_COLS}, sh.code AS shelf, sc.name AS scrap_name, sc.unit AS scrap_unit FROM st_items i JOIN st_stock s ON s.item_id = i.id
        LEFT JOIN st_shelves sh ON sh.id = i.shelf_id LEFT JOIN st_scrap_items sc ON sc.id = i.scrap_item_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY i.name LIMIT $${params.length}`, params);
   if (!seesStock(who)) for (const r of rows) { delete r.on_hand; delete r.reserved; delete r.available; delete r.min_qty; delete r.max_qty; }
@@ -124,7 +124,7 @@ export async function searchItems(c: Db, who: Who, q: { q?: string; low?: boolea
 
 interface ItemInput {
   item_no?: unknown; name?: unknown; slang?: unknown; unit?: unknown; decimals?: unknown; min_qty?: unknown; max_qty?: unknown; lead_days?: unknown;
-  needs_quotation?: unknown; scrap_item_id?: unknown; shelf_id?: unknown;
+  needs_quotation?: unknown; scrap_item_id?: unknown; scrap_per?: unknown; scrap_out?: unknown; shelf_id?: unknown;
 }
 function itemFields(b: ItemInput, who: Who, creating: boolean): Record<string, unknown> {
   const f: Record<string, unknown> = {};
@@ -141,6 +141,9 @@ function itemFields(b: ItemInput, who: Who, creating: boolean): Record<string, u
   if (who.control || who.admin) {
     if (b.needs_quotation !== undefined) f.needs_quotation = !!b.needs_quotation;
     if (b.scrap_item_id !== undefined) f.scrap_item_id = b.scrap_item_id ? Number(b.scrap_item_id) : null;
+    /* Its measure: every `scrap_per` of the item given out leaves `scrap_out` of the scrap. */
+    if (b.scrap_per !== undefined) f.scrap_per = qty(b.scrap_per, 'How much of the item');
+    if (b.scrap_out !== undefined) f.scrap_out = qty(b.scrap_out, 'How much scrap it leaves');
   }
   if (f.min_qty !== undefined && f.max_qty !== undefined && (f.max_qty as number) > 0) need((f.max_qty as number) >= (f.min_qty as number), 'The maximum cannot be below the minimum.');
   return f;
@@ -166,7 +169,7 @@ export async function updateItem(c: Db, who: Who, id: number, b: ItemInput): Pro
   }
   const min = f.min_qty !== undefined ? (f.min_qty as number) : num(before.min_qty), max = f.max_qty !== undefined ? (f.max_qty as number) : num(before.max_qty);
   need(!(max > 0) || max >= min, 'The maximum cannot be below the minimum.');
-  const changed = Object.keys(f).filter((k) => String(f[k] ?? '') !== String((k === 'min_qty' || k === 'max_qty' ? num(before[k]) : before[k]) ?? ''));
+  const changed = Object.keys(f).filter((k) => String(f[k] ?? '') !== String((['min_qty', 'max_qty', 'scrap_per', 'scrap_out'].includes(k) ? num(before[k]) : before[k]) ?? ''));
   if (changed.length) {
     await c.query(`UPDATE st_items SET ${changed.map((k, i) => k + ' = $' + (i + 2)).join(', ')} WHERE id = $1`, [id, ...changed.map((k) => f[k])]);
     await log(c, who, 'item.update', 'item', id, before.item_no,

@@ -135,9 +135,11 @@ part has failed.
 2. As `admin`: Spot checks > Start a spot check now. As `store1` there is no
    Spot checks tile and no alert about it. As `manager1`: count the five
    items (the app's figure is hidden until you save).
-3. As `manager1`: Scrap > add "Empty can". As `admin`, on the chemical-can
-   item, link it to that scrap item. Issue 25 cans on an indent: Scrap shows
-   25 expected.
+3. As `manager1`: Scrap > add "Empty can". As `admin`, on the Scrap screen,
+   type the chemical can into "Link a stock item" on that line and choose it;
+   it shows "every 1 can leaves 1 pcs". Issue 25 cans on an indent: Scrap
+   shows 25 expected. Then change the measure to "every 5 can leaves 1 pcs"
+   and Save: the 25 stay as they are, and the next 5 cans issued add 1.
 4. As `guard1`: Scrap sale, 20 at a rate: the total is worked out. Then try
    6 more: **refused**, and `admin` has a flag.
 

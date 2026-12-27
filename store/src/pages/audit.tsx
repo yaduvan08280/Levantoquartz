@@ -430,7 +430,9 @@ export function SpotView(p: { id: number }) {
 }
 
 /* --------------------------------------------------------------- scrap -- */
-/** The stock items that leave a scrap item. Whoever may set this links another by typing its name, and unlinks with the cross. */
+/** The stock items that leave a scrap item, each with its measure: every so many of the item given out leaves so many
+    of the scrap. Whoever may set this links another item by typing its name, changes a measure in its two boxes, and
+    unlinks with the cross. */
 function ComesFrom(p: { x: any; onDone: () => void }) {
   const can = useCan();
   const [text, setText] = useState('');
@@ -440,17 +442,36 @@ function ComesFrom(p: { x: any; onDone: () => void }) {
   const link = (itemId: number, name: string, on: boolean) => act.run(async () => {
     await api.post('/items/' + itemId, { scrap_item_id: on ? p.x.id : null });
     setText(''); p.onDone();
-  }, on ? name + ' now leaves ' + p.x.name : name + ' no longer leaves ' + p.x.name);
+  }, on ? name + ' now leaves ' + p.x.name + '. Set how much, if it is not one for one.' : name + ' no longer leaves ' + p.x.name);
   return (
     <div className="comes">
-      {items.map((i) => (
-        <span className="chip" key={i.id}>
-          <b>{i.name}</b> <span className="mute">{i.item_no}</span>
-          {edits ? <button type="button" aria-label={'Unlink ' + i.name} title="Unlink" onClick={() => link(i.id, i.name, false)}>×</button> : null}
-        </span>
-      ))}
+      {items.map((i) => <Measure key={i.id} i={i} scrap={p.x} edits={edits} onDone={p.onDone} onUnlink={() => link(i.id, i.name, false)} />)}
       {!items.length ? <span className="mute">No stock item is linked yet{edits ? '.' : '. It is linked by an administrator.'}</span> : null}
       {edits ? <ItemSearch text={text} onText={setText} exclude={items.map((i) => i.id)} placeholder="Link a stock item: name or number" onPick={(it) => link(it.id, it.name, true)} /> : null}
+    </div>
+  );
+}
+/** One linked item: "every [200] litre leaves [1] pcs". */
+function Measure(p: { i: any; scrap: any; edits: boolean; onDone: () => void; onUnlink: () => void }) {
+  const i = p.i;
+  const [per, setPer] = useState(num(i.per));
+  const [out, setOut] = useState(num(i.out));
+  const act = useAct();
+  const changed = Number(per) !== Number(i.per) || Number(out) !== Number(i.out);
+  const ok = Number(per) > 0 && Number(out) > 0;
+  const save = () => act.run(async () => { await api.post('/items/' + i.id, { scrap_per: per, scrap_out: out }); p.onDone(); },
+    'From now on, every ' + per + ' ' + i.unit + ' of ' + i.name + ' leaves ' + out + ' ' + p.scrap.unit + ' of ' + p.scrap.name);
+  return (
+    <div className="measure">
+      <span className="measure-n"><b>{i.name}</b> <span className="mute">{i.item_no}</span></span>
+      {p.edits ? (
+        <span className="measure-f" onKeyDown={(e) => { if (e.key === 'Enter' && changed && ok) { e.preventDefault(); save(); } }}>
+          every <Qty value={per} onChange={setPer} unit={i.unit} decimals />
+          leaves <Qty value={out} onChange={setOut} unit={p.scrap.unit} decimals />
+          {changed ? <Btn small kind="primary" busy={act.busy} disabled={!ok} onClick={save}>Save</Btn> : null}
+          <button type="button" className="measure-x" aria-label={'Unlink ' + i.name} title="Unlink" onClick={p.onUnlink}>×</button>
+        </span>
+      ) : <span className="mute">every {num(i.per)} {i.unit} leaves {num(i.out)} {p.scrap.unit}</span>}
     </div>
   );
 }
@@ -467,17 +488,17 @@ export function Scrap() {
   const wide = useWide();
   return (
     <Page title="Scrap" back="#/">
-      <div className="alert">Scrap is worked out from the store's stock. Each scrap item is linked to the stock items that leave it; every time one of those is given out on an indent, that much scrap is expected in the yard. Expected = opening + issued − returned − sold.</div>
+      <div className="alert">Scrap is worked out from the store's stock. Each scrap item is linked to the stock items that leave it; every time one of those is given out on an indent, that much scrap is expected in the yard. You choose the measure for each item, such as every 200 litre leaves 1 drum. Expected = opening + what the items given out left − returned − sold.</div>
       <Loading state={st} />
       {wide ? (st.data ? (
         <Grid rows={list} rowKey={(x) => x.id} noun="scrap items" tone={(x) => (!x.active ? 'dim' : undefined)} empty="No scrap item yet. Add one, such as “Empty can”."
           cols={[
             { head: 'Scrap item', val: (x) => x.name, cell: (x) => <b>{x.name}</b>, w: 170 },
-            { head: 'Comes from (stock items)', w: 260, cell: (x) => <ComesFrom x={x} onDone={st.reload} /> },
+            { head: 'Comes from (stock item, and how much scrap it leaves)', w: 380, cell: (x) => <ComesFrom x={x} onDone={st.reload} /> },
             { head: 'Status', val: (x) => (x.active ? '' : 'Not in use'), cell: (x) => (!x.active ? <Badge>Not in use</Badge> : dash), nowrap: true },
             { head: 'Expected in the yard', num: true, val: (x) => Number(x.expected) || 0, cell: (x) => <><span className="fig">{num(x.expected)}</span> <span className="mute">{x.unit}</span></> },
             { head: '', num: true, hide: !manager, cell: (x) => (
-              <span style={{ display: 'inline-flex', gap: 6 }}>
+              <span style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
                 <Btn small kind="dark" onClick={() => setCount(x)}>Count the yard</Btn>
                 <Btn small kind="ghost" onClick={() => setOpening(x)}>Set opening quantity</Btn>
               </span>

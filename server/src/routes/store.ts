@@ -173,7 +173,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       must(who, 'store', 'store_manager', 'purchase', 'approver');
       return T_(async (c) => {
         const item: any = await S.itemById(c, id(x));
-        const extra = await one<any>(c, `SELECT i.cancel_reason, sh.code AS shelf, sc.name AS scrap_name FROM st_items i LEFT JOIN st_shelves sh ON sh.id = i.shelf_id LEFT JOIN st_scrap_items sc ON sc.id = i.scrap_item_id WHERE i.id = $1`, [item.id]);
+        const extra = await one<any>(c, `SELECT i.cancel_reason, sh.code AS shelf, sc.name AS scrap_name, sc.unit AS scrap_unit FROM st_items i LEFT JOIN st_shelves sh ON sh.id = i.shelf_id LEFT JOIN st_scrap_items sc ON sc.id = i.scrap_item_id WHERE i.id = $1`, [item.id]);
         return { item: { ...item, ...extra }, ledger: await S.ledger(c, item.id), rule: await one(c, 'SELECT factor::float8 AS factor, min_above::float8 AS min_above FROM st_usage_rules WHERE item_id = $1', [item.id]) };
       });
     });
