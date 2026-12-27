@@ -327,6 +327,11 @@ export function botToken(): string {
   try { return String(JSON.parse(wb.kvGet('store', 'bot') || '{}').token || ''); } catch { return ''; }
 }
 
+/** The bot quotations go out from for approval, '' when none is set (they then go out from the store's own bot). */
+export function quoteBotToken(): string {
+  try { return String(JSON.parse(wb.kvGet('store', 'quoteBot') || '{}').token || ''); } catch { return ''; }
+}
+
 /**
  * Tell people something needs them: a line in their in-app list, and the same
  * on Telegram for those who have connected it (sent in the background).

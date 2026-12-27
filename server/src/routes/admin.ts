@@ -33,8 +33,10 @@ import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
-import { hasHistory, endSessionsOf, tx as storeTx, allRoles, setRoles, checkRoles, ROLES, ROLE_LABEL, CLASH, StockError } from '../stock/core.js';
-import { archive as storeArchive } from '../stock/control.js';
+import { hasHistory, endSessionsOf, tx as storeTx, allRoles, setRoles, checkRoles, ROLES, ROLE_LABEL, CLASH, StockError, whoByUsername, all as storeAll, type Db as StoreDb, type Who as StoreWho } from '../stock/core.js';
+import { archive as storeArchive, getSettings as storeGetSettings, saveSettings as storeSaveSettings, health as storeHealth } from '../stock/control.js';
+import { saveSection as storeSaveSection } from '../stock/stock.js';
+import * as StoreTg from '../stock/telegram.js';
 import { strongHash, forgetPassword, prepare, settle } from '../passwords.js';
 
 interface Admin { username: string; display: string; super: boolean }
@@ -811,6 +813,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   });
 
   /* ------------------------------------------------- telegram reports */
+  const STORE_BOTS: StoreTg.BotKind[] = ['store', 'quote'];
   const isDay = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
   const kindOf = (v: unknown): ReportKind => {
     const k = String(v || '') as ReportKind;
@@ -828,6 +831,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       ok: true, config: cfg, botReady: botReady(), sendAt: SEND_AT, threshold: PROD_THRESHOLD,
       reportsBot: reportsBotPublic(), gradeBotReady: !!formsToken(),
       appBots: (['marketing', 'tracker'] as AppBot[]).map(appBotStatus).filter((b) => b.ready),
+      storeBots: STORE_BOTS.map((id) => ({ id, ...StoreTg.botPublic(id) })),
       gradeBot: (() => { const g = gradeBotStatus(); g.team = g.team.filter((p) => !hidden.has(p.username.toLowerCase())); return g; })(),
       assistant: aiPublic(),
       assistantLog: aiLog().filter((e) => !hidden.has(e.who.toLowerCase())),
@@ -943,6 +947,36 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return reportsPage(me);
   });
 
+  /* The Store app's two bots: its alerts, and the quotations sent for approval. Set here only. */
+  const storeBotKind = (v: unknown): StoreTg.BotKind => {
+    const id = String(v || '');
+    if (id !== 'store' && id !== 'quote') throw new HttpError(400, 'There is no bot called "' + id + '".');
+    return id;
+  };
+  /* The Store keeps its own log of everything, bots included. */
+  const storeBotLog = async (me: Admin, kind: StoreTg.BotKind, removed: boolean) => {
+    try {
+      await pool.query("INSERT INTO st_log(person_id, actor, action, entity, entity_id, ref) VALUES (NULL,$1,$2,'bot',$3,$4)",
+        [me.username, removed ? 'bot.remove' : 'bot.set', kind, kind === 'quote' ? 'store quotations bot' : 'store bot']);
+    } catch { /* the store module is not there yet */ }
+  };
+  app.put('/api/admin/telegram/store-bot/:kind', async (req) => {
+    const me = await requireSuper(req);
+    const kind = storeBotKind((req.params as any).kind);
+    try { await StoreTg.setBot(String(((req.body || {}) as any).token || ''), kind); } catch (e: any) { throw new HttpError(400, String((e && e.message) || e)); }
+    await audit(me.username, 'telegram.storebot', { detail: { bot: kind, username: StoreTg.botPublic(kind).username } });
+    await storeBotLog(me, kind, false);
+    return reportsPage(me);
+  });
+  app.delete('/api/admin/telegram/store-bot/:kind', async (req) => {
+    const me = await requireSuper(req);
+    const kind = storeBotKind((req.params as any).kind);
+    await StoreTg.clearBot(kind); await forgetPause(kind);
+    await audit(me.username, 'telegram.storebot', { detail: { bot: kind, removed: true } });
+    await storeBotLog(me, kind, true);
+    return reportsPage(me);
+  });
+
   app.delete('/api/admin/reports/bot', async (req) => {
     const me = await requireSuper(req);
     await clearReportsBot(); await forgetPause('reports');
@@ -1003,6 +1037,48 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     await audit(me.username, 'reports.send', { detail: { kind, day, to: e.to, ok: e.ok, note: e.note } });
     if (!e.ok) throw new HttpError(400, 'Not sent: ' + (e.note || 'nobody to send it to') + '.');
     return { ok: true, sent: e, page: reportsPage(me) };
+  });
+
+  /* ---------------------------------------------------- store settings */
+  /* The Store app's rules, plant sections and self-check. They are the
+     Store's own functions, run as the person signed in here. */
+  /* A refusal by the Store, said as it is; its tables missing (a database not yet migrated) said in words. */
+  const storeRefusal = (e: any): unknown => e instanceof StockError ? new HttpError(e.status, e.message)
+    : e && e.code === '42P01' ? new HttpError(400, 'The Store app has no data on this server yet.') : e;
+  const storeWho = async (me: Admin): Promise<StoreWho> => {
+    let who: StoreWho | null = null;
+    try { who = await whoByUsername(me.username); } catch (e: any) { throw storeRefusal(e); }
+    if (!who) throw new HttpError(400, 'This account has no Store access.');
+    return who;
+  };
+  const storeDo = async <T>(work: (c: StoreDb) => Promise<T>): Promise<T> => {
+    try { return await storeTx(work); } catch (e: any) { throw storeRefusal(e); }
+  };
+  const storeSettingsPage = (who: StoreWho) => storeDo(async (c) => ({
+    ok: true, ...(await storeGetSettings(c, who)), health: await storeHealth(c, who),
+    sections: await storeAll<{ id: number; name: string; active: boolean }>(c, 'SELECT id, name, active FROM st_sections ORDER BY name')
+  }));
+  app.get('/api/admin/store/settings', async (req) => storeSettingsPage(await storeWho(await requireSuper(req))));
+
+  app.put('/api/admin/store/settings', async (req) => {
+    const me = await requireSuper(req);
+    const who = await storeWho(me);
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const { values: was } = await storeDo((c) => storeGetSettings(c, who));
+    await storeDo((c) => storeSaveSettings(c, who, b));
+    const page = await storeSettingsPage(who);
+    const changed = Object.fromEntries(Object.keys(page.values).filter((k) => page.values[k] !== was[k]).map((k) => [k, { was: was[k], now: page.values[k] }]));
+    if (Object.keys(changed).length) await audit(me.username, 'store.settings', { detail: { rules: changed } });
+    return page;
+  });
+
+  app.post('/api/admin/store/sections', async (req) => {
+    const me = await requireSuper(req);
+    const who = await storeWho(me);
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as any;
+    const saved = await storeDo((c) => storeSaveSection(c, who, { id: b.id, name: b.name, active: b.active }));
+    await audit(me.username, 'store.settings', { detail: { section: saved.name, ...(b.id ? { changed: true, active: saved.active } : { added: true }) } });
+    return storeSettingsPage(who);
   });
 
   app.get('/api/admin/export', async (req, reply) => {

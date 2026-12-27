@@ -19,7 +19,7 @@ import { Cart, Lists, ListView } from './pages/cart';
 import { Buy, Orders, OrderView, Vendors, VendorEdit } from './pages/buy';
 import { Gate, Receive, ReceiveOrder, Invoices, ScrapSale } from './pages/gate';
 import { Audits, AuditView, SpotChecks, SpotView, Scrap } from './pages/audit';
-import { Overview, Flags, FlagView, LogView, GateRegister, Settings } from './pages/control';
+import { Overview, Flags, FlagView, GateRegister } from './pages/control';
 
 const ic = (d: ReactNode) => <svg className="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{d}</svg>;
 const ICON = {
@@ -70,8 +70,6 @@ const NAV: Item[] = [
   { href: '#/control', label: 'Overview', short: 'Overview', icon: ICON.chart, caps: ['control'], group: 'insight' },
   { href: '#/flags', label: 'Flags', short: 'Flags', icon: ICON.flag, caps: ['control'], group: 'insight' },
   { href: '#/gate-register', label: 'Gate register', short: 'Gate', icon: ICON.gate, caps: ['control'], group: 'insight' },
-  { href: '#/log', label: 'Log', short: 'Log', icon: ICON.log, caps: ['control'], group: 'insight' },
-  { href: '#/settings', label: 'Settings', short: 'Settings', icon: ICON.gear, caps: ['control'], group: 'insight' }
 ];
 /* The three tabs beside Home on a phone, by what the person mostly does. */
 const TABS: [Cap, string[]][] = [
@@ -245,6 +243,11 @@ function Menu() {
     window.open(r.url, '_blank');
     toast('Press Start in Telegram, then come back here.');
   });
+  const openQuoteBot = () => act.run(async () => {
+    const r = await api.post<{ url: string }>('/telegram/link', { bot: 'quote' });
+    window.open(r.url, '_blank');
+    toast('Press Start in Telegram, then come back here.');
+  });
   return (
     <Page title="Profile" sub="Your account and where your alerts go." back="#/">
       <Card title="Signed in as">
@@ -257,6 +260,12 @@ function Menu() {
           : <span>Get what needs you on Telegram as well.</span>}
         {s.telegram.bot && s.telegram.linked ? <span className="mute small">If nothing arrives, open @{s.telegram.bot} in Telegram and press Start once.</span> : null}
         {s.telegram.bot && !s.telegram.linked ? <Btn kind="primary" block busy={act.busy} onClick={connect}>Connect to Telegram</Btn> : null}
+        {s.telegram.quoteBot ? (
+          <>
+            <span>Quotations to approve arrive from @{s.telegram.quoteBot}, each with its photo and an Approve button. Open that bot once and press Start, or it cannot write to you.</span>
+            <Btn kind="dark" block busy={act.busy} onClick={openQuoteBot}>Open the quotations bot</Btn>
+          </>
+        ) : null}
       </Card>
       <div className="btnrow" style={{ justifyContent: 'flex-end' }}>
         <Btn kind="ghost" onClick={() => { location.href = '/start?choose'; }}>Other apps</Btn>
@@ -297,9 +306,7 @@ function screen(r: string[], can: (...c: Cap[]) => boolean): ReactNode {
     case 'scrap': return <Scrap />;
     case 'control': return can('control') ? <Overview /> : <Home />;
     case 'flags': return b ? <FlagView key={b} id={n(b)} /> : <Flags />;
-    case 'log': return <LogView />;
     case 'gate-register': return <GateRegister />;
-    case 'settings': return <Settings />;
     default: return <Home />;
   }
 }

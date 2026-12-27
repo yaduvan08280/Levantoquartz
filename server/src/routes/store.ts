@@ -104,7 +104,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
         me: { id: who.id, name: who.name, username: who.username, caps: CAPS.filter((c) => may(who, c)) },
         /* What is waiting on this person, by menu entry; the three named figures are kept for the screens that use them. */
         badges, unread: badges.notifications || 0, to_confirm: badges.mine || 0, cart: badges.cart || 0,
-        telegram: { bot: T.botPublic().username, linked: !!(u && u.chatId) }
+        telegram: { bot: T.botPublic().username, linked: !!(u && u.chatId), quoteBot: may(who, 'approver') ? T.botPublic('quote').username : '' }
       };
     });
     get('/home', async ({ who }) => T_((c) => C.home(c, who)));
@@ -118,13 +118,17 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       await pool.query('UPDATE st_notifications SET read_at = now() WHERE person_id = $1 AND read_at IS NULL AND ($2::bigint[] IS NULL OR id = ANY($2::bigint[]))', [who.id, ids]);
     });
 
+    /* Connecting Telegram. The bots themselves are set on the admin panel. Approvers also see the quotations' own bot,
+       which they have to open once (press Start) before it may write to them. */
     get('/telegram', async ({ who }) => {
       const u = prodUsers().find((p) => p.username.toLowerCase() === who.username.toLowerCase());
-      return { bot: T.botPublic().username, linked: !!(u && u.chatId) };
+      return { bot: T.botPublic().username, linked: !!(u && u.chatId), quoteBot: may(who, 'approver') ? T.botPublic('quote').username : '' };
     });
-    post('/telegram/link', async ({ who }) => {
-      const l = await T.linkFor(who.username);
-      need(l, 'Telegram is not set up for the Store app yet.', 409);
+    post('/telegram/link', async ({ who, body }) => {
+      const quote = body.bot === 'quote';
+      if (quote) must(who, 'approver');
+      const l = await T.linkFor(who.username, quote ? 'quote' : 'store');
+      need(l, quote ? 'The quotations bot is not set up yet.' : 'Telegram is not set up for the Store app yet.', 409);
       return l!;
     });
 
@@ -293,13 +297,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
     post('/control/flags/:id/close', async (x) => { await T_((c) => C.closeFlag(c, x.who, id(x), x.body.note)); });
     get('/control/log', async ({ who, query }) => ({ log: await T_((c) => C.logLines(c, who, { ref: query.ref, before: Number(query.before) || 0 })) }));
     get('/control/gate', async ({ who }) => ({ entries: await T_((c) => G.gateRegister(c, who)) }));
-    get('/control/settings', async ({ who }) => ({ ...(await T_((c) => C.getSettings(c, who))), health: await T_((c) => C.health(c, who)), bot: T.botPublic() }));
+    get('/control/settings', async ({ who }) => ({ ...(await T_((c) => C.getSettings(c, who))), health: await T_((c) => C.health(c, who)) }));
     post('/control/settings', async ({ who, body }) => { await T_((c) => C.saveSettings(c, who, body)); });
-    post('/control/bot', async ({ who, body }) => {
-      must(who, 'control');
-      if (body.remove) await T.clearBot(); else await T.setBot(String(body.token || ''));
-      await tx((c) => c.query(`INSERT INTO st_log(person_id, actor, action, entity, entity_id, ref) VALUES ($1,$2,$3,'bot','store','store bot')`, [who.id, who.name, body.remove ? 'bot.remove' : 'bot.set']));
-      return { bot: T.botPublic() };
-    });
   }, { prefix: '/api/store' });
 }

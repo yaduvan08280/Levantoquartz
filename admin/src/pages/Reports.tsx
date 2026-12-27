@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../api';
 
 type Kind = 'polishing' | 'production' | 'pending' | 'costing';
-type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker' | 'store';
-const BOT_NAME: Record<BotId, string> = { grade: 'grade reporting bot', reports: 'reports bot', chat: 'help chatbot', marketing: 'Domestic Marketing bot', tracker: 'Container Tracker bot', store: 'Store bot' };
+type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker' | 'store' | 'quote';
+const BOT_NAME: Record<BotId, string> = { grade: 'grade reporting bot', reports: 'reports bot', chat: 'help chatbot', marketing: 'Domestic Marketing bot', tracker: 'Container Tracker bot', store: 'Store bot', quote: 'Store quotations bot' };
 type Cfg = Record<Kind, { on: boolean; to: string[] }>;
 interface LogEntry { at: string; kind: Kind; day: string; to: string[]; ok: boolean; note: string; by?: string }
 interface Ai { on: boolean; keySet: boolean; keyEnd: string; model: string; baseUrl: string; hourly: number; botSet: boolean; botUsername: string; models: string[]; visionModel: string }
@@ -12,6 +12,7 @@ interface Page {
   config: Cfg; botReady: boolean; sendAt: { h: number; m: number }; threshold: number; yesterday: string;
   reportsBot: { set: boolean; username: string; tokenEnd: string }; gradeBotReady: boolean;
   appBots: { app: 'marketing' | 'tracker'; label: string; set: boolean; username: string; tokenEnd: string }[];
+  storeBots: { id: 'store' | 'quote'; set: boolean; username: string; tokenEnd: string }[];
   gradeBot: { set: boolean; username: string; tokenEnd: string; polling: boolean; scanning: boolean; grades: string;
     team: { username: string; name: string; role: string; linked: boolean }[] };
   assistant: Ai; assistantLog: AiLog[];
@@ -38,6 +39,18 @@ const WHAT: Record<Kind, string> = {
   costing: 'Yesterday\'s production per shift, by design and size: cost as per formula, original production cost, extra resin, grit and filler (negative when less was used). Cost in green up to +2% over the formula, red above.'
 };
 const DAY_BASED: Record<Kind, boolean> = { polishing: true, production: true, pending: false, costing: true };
+/* The Store app's two bots: what each is for. */
+const STORE_BOT: Record<'store' | 'quote', { title: string; what: string }> = {
+  store: {
+    title: 'Store bot',
+    what: 'Sends the Store app\'s alerts (what needs a person: indents, breakdowns, deliveries, invoices). People connect from the Store app\'s Menu > Telegram.'
+  },
+  quote: {
+    title: 'Store quotations bot',
+    what: 'Used only to send quotations to the administrators who approve them: each quotation arrives as a message with its photo and an Approve button. ' +
+      'Each approver opens this bot once and presses Start (the Store app\'s Menu > Telegram has the link). Until this bot is set, quotations go out from the Store bot.'
+  }
+};
 
 /* A whole bot token, as @BotFather sends it: only then is it worth checking with Telegram. */
 const TOKEN = /^\d{6,}:[A-Za-z0-9_-]{30,}$/;
@@ -57,6 +70,7 @@ export function Reports() {
   const [botTok, setBotTok] = useState('');
   const [gradeTok, setGradeTok] = useState('');
   const [appTok, setAppTok] = useState<Record<string, string>>({});
+  const [storeTok, setStoreTok] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState<Kind | ''>('');
   const [find, setFind] = useState('');
   /* Everything on this page saves itself 2 seconds after the last change. */
@@ -116,6 +130,11 @@ export function Reports() {
     if (!app) return;
     return tokenSave(appTok[app], async () => { const ok = await autosave(() => api('/telegram/app-bot/' + app, { method: 'PUT', json: { token: appTok[app].trim() } })); setAppTok((x) => ({ ...x, [app]: '' })); return ok; });
   }, [appTok]);
+  useEffect(() => {
+    const kind = Object.keys(storeTok).find((k) => TOKEN.test((storeTok[k] || '').trim()));
+    if (!kind) return;
+    return tokenSave(storeTok[kind], async () => { const ok = await autosave(() => api('/telegram/store-bot/' + kind, { method: 'PUT', json: { token: storeTok[kind].trim() } })); setStoreTok((x) => ({ ...x, [kind]: '' })); return ok; });
+  }, [storeTok]);
 
   if (!page || !cfg || !ai) return <>{msg ? <div className={'alert ' + msg.kind}>{msg.text}</div> : <p className="muted">Loading…</p>}</>;
 
@@ -205,6 +224,12 @@ export function Reports() {
   const anyLive = (Object.keys(page.pause) as BotId[]).some((id) => page.pause[id].set && !page.pause[id].paused);
   const tokenHint = (v: string) => v.trim() && !TOKEN.test(v.trim())
     ? <p className="muted" style={{ marginTop: 6 }}>Paste the whole token, as @BotFather sends it: it saves itself once complete.</p> : null;
+  /* What stops when one of the Store's bots is taken away: quotations fall back on the Store bot while it is set. */
+  const storeBotRemoved = (id: 'store' | 'quote') => {
+    const other = (page.storeBots || []).some((b) => b.id !== id && b.set);
+    if (id === 'quote') return 'Store quotations bot removed: quotations ' + (other ? 'go out from the Store bot again.' : 'stop arriving on Telegram until a bot is set again. They still show in the Store app.');
+    return 'Store bot removed: the Store app\'s alerts' + (other ? '' : ' and quotations') + ' stop arriving on Telegram until a bot is set again. They still show in the Store app.';
+  };
   const customAct = async (c: Page['custom'][number], what: 'on' | 'off' | 'remove' | 'send') => {
     if (what === 'remove' && !confirm('Remove the scheduled report "' + c.name + '"?\n\nIt stops going out. The people who got it are not told.')) return;
     setBusy('custom-' + what + '-' + c.id); setMsg(null);
@@ -326,18 +351,27 @@ export function Reports() {
         </section>
       ))}
 
-      {page.pause.store && page.pause.store.set && (
-        <section className="card pad">
-          <h2>Store bot</h2>
-          <p className="muted">Sends the Store app's alerts and the quotations to approve. It is set inside the Store app (Settings), and people connect from the Store app's Menu.</p>
-          {pauseRow('store')}
+      {(page.storeBots || []).map((b) => (
+        <section key={b.id} className="card pad">
+          <h2>{STORE_BOT[b.id].title}</h2>
+          <p className="muted">{STORE_BOT[b.id].what}</p>
+          {b.set
+            ? <p><b>{b.username ? '@' + b.username : 'Set'}</b> <span className="muted">(token ends in …{b.tokenEnd})</span></p>
+            : <p className="muted">Not set up yet: create a bot with <b>@BotFather</b> (/newbot) and paste its token here.</p>}
+          <div className="toolbar">
+            <input type="password" autoComplete="off" style={{ maxWidth: 420 }} value={storeTok[b.id] || ''} onChange={(e) => setStoreTok({ ...storeTok, [b.id]: e.target.value })}
+              placeholder={b.set ? 'paste a new token to change the bot' : 'bot token from @BotFather'} />
+            {b.set && <button className="btn" disabled={!!busy} onClick={() => action('store-' + b.id, () => api('/telegram/store-bot/' + b.id, { method: 'DELETE' }), storeBotRemoved(b.id))}>Remove</button>}
+          </div>
+          {tokenHint(storeTok[b.id] || '')}
+          {pauseRow(b.id)}
         </section>
-      )}
+      ))}
 
       <section className="card pad">
         <h2>Help chatbot</h2>
         <p className="muted">
-          A third bot of its own, apart from the two above. Staff ask it questions in a private chat, or in a group by mentioning it or replying to it, and
+          A bot of its own, apart from the ones above. Staff ask it questions in a private chat, or in a group by mentioning it or replying to it, and
           it answers with DeepSeek. It can only <b>read</b>: slab status, production and Q.C. by day, pending Q.C., how to fill each form, and, for admins
           in a private chat, costing. Anyone can also ask it for a report made their way (tables, charts, their own headers, colours, fonts and pictures,
           as a PDF or Excel file): every figure in it is read from the data when the file is made, never typed by the chatbot. For a question no ready

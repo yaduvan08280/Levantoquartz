@@ -100,12 +100,21 @@ part has failed.
 
 1. As `purchase1`: Lists to order. Tick two items, start an order.
 2. If none of its items needs a quotation: type vendor and rates, place it.
-   Otherwise add two quotations with photos and send for approval.
+   Otherwise add two quotations with photos: one with "Rates include GST",
+   one with "Rates are without GST" and a slab; the total is worked out.
+   Leave the page: the order shows "Awaiting approval" without pressing
+   anything.
+2a. On an order of two items, add a quotation with a rate for the first item
+   only, and one for the second only. As `approver1` approve the first: the
+   first item is now an order of its own (next number) for that vendor, and
+   the second is still waiting on the first order.
 3. As `purchase1`, try to approve it yourself: there is no button.
 4. As `approver1`: approve one quotation. Then, as `admin`, try to approve
    the other: **"already decided by …"**.
-5. With a bot set (Settings) and `approver1` connected (Menu > Telegram):
-   the quotations arrive on Telegram with one button each and "Send back".
+5. With the Store quotations bot set (admin panel > Telegram & Reports) and
+   `approver1` having pressed Start on it (Store app, Menu > Telegram):
+   each quotation arrives as a message with its photo and an Approve button,
+   then one message for the order with "Send back".
    Press a button: the app shows the order approved, and the message loses
    its buttons. Press again from another approver's phone: told it is done.
 6. As `purchase1`: Dispatch. There is no "mode of transport" field. Enter a
@@ -145,14 +154,16 @@ part has failed.
 
 ## 8. Alerts and the overview
 
-1. As `admin`: Settings. Lower "times the normal week" if you want to see an
+1. As `admin`: admin panel > Store settings. Lower "times the normal week" if you want to see an
    alert sooner; alerts need at least two weeks of issues to know what is
    normal.
 2. Overview: open flags by kind, manual adjustments, orders waiting for
    approval, active breakdowns, low stock, issues not confirmed, invoices
    missing, deliveries not received, audit reports. Open a flag, read its
    history, close it with a note.
-3. Settings > Self-check: both lines are green.
+3. Admin panel > Store settings > Self-check: both lines are green.
+4. Admin panel > Raw data: a workbook "Store" with the sheet "Store Log"
+   holds the log's entries (they appear within a minute).
 
 ## Before going live
 

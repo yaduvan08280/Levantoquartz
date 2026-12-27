@@ -795,7 +795,11 @@ show it.
   than issued, scrap sold above what should be there, spot-check differences.
   Each links to the full history of its record, and is closed with a note.
 
-The help chatbot and Raw data do not see the store's tables.
+The help chatbot does not see the store's tables. Raw data shows one thing
+of the store: a workbook "Store" with a sheet "Store Log", onto which every
+entry of the store's log is copied as it is written (within a minute). That
+sheet is a copy to read, search and filter; changing it changes nothing in
+the store, and the log itself stays where it cannot be edited.
 
 ### Setting it up
 
@@ -805,12 +809,34 @@ The help chatbot and Raw data do not see the store's tables.
    block.
 3. Store app > Items: add the items, or paste them from Excel (Import), with
    opening stock. Print labels (Items > Labels) and stick them on.
-4. Optional: create a bot with @BotFather and paste its token under
-   Settings. Each person connects from Menu > Telegram. Quotations then go to
-   the approving admins with buttons, manual adjustments to the top
-   administrators at once.
-5. Settings also holds the thresholds: hours before an unconfirmed issue is
-   raised, days an indent stays open for returns, the consumption alert level.
+4. Optional, on the admin panel's Telegram & Reports page: create two bots
+   with @BotFather and paste their tokens. **Store bot** sends what needs a
+   person (each person connects from the Store app's Menu > Telegram).
+   **Store quotations bot** is used only to send quotations to the admins who
+   approve them: each quotation is a message with its photo and an Approve
+   button. Each approver opens that bot once and presses Start (Menu >
+   Telegram has the link). Without it, quotations go out from the Store bot.
+5. Admin panel > Store settings holds the thresholds (hours before an
+   unconfirmed issue is raised, days an indent stays open for returns, the
+   consumption alert level), the plant sections and the self-check. The
+   Store app itself has no settings screen.
+
+### Quotations
+
+- A quotation's rates either include GST, or are without it and name the
+  slab (0, 5, 12, 18 or 28 per cent). The total to pay is worked out, and an
+  item is bought at its rate with GST, which is what the price history keeps.
+- A quotation may cover only some of an order's items (leave the others'
+  rates empty). When such a quotation is approved its items leave as an
+  order of their own for that vendor, with the next order number, because
+  dispatch, the gate and receiving work one vendor at a time; the rest stays
+  on the first order, still waiting. A quotation that covers everything left
+  approves the order itself.
+- Quotations go for approval by themselves when the purchase person leaves
+  the order's page; an order whose quotations sit unsent for ten minutes is
+  sent by the server. Until one is approved, quotations can be added or
+  changed, and every change sends all of them to the approvers again; the
+  earlier messages are marked as replaced and lose their buttons.
 
 ### Tests, and undoing
 

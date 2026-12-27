@@ -4,6 +4,8 @@
  * confirmed, invoices due, gate entries never received, the monthly audit,
  * the weekly spot check, consumption alerts, and the nightly self-check.
  */
+import { autoSubmit } from './purchase.js';
+import { mirrorLog } from './mirror.js';
 import { pool } from '../db.js';
 import { tx } from './core.js';
 import { closeOldIndents, flagUnconfirmed } from './indents.js';
@@ -42,6 +44,8 @@ export async function storeTick(log: Log): Promise<void> {
       await tx(gateClock);
       await tx((c) => auditClock(c));
       await tx((c) => spotClock(c));
+      await tx((c) => autoSubmit(c));                 // quotations that were added and left go for approval
+      await mirrorLog();                              // the log, copied onto its sheet in Raw data
     });
     await every('usage', 6 * 3600000, log, () => tx(usageClock));
     await every('nightly', 24 * 3600000, log, async () => {

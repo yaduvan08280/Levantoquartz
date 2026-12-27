@@ -371,3 +371,9 @@ table.grid{font-size:12.5px}
 .measure-x{color:var(--ink-faint);font-size:17px;line-height:1;padding:0 2px}
 .measure-x:hover{color:var(--bad)}
 .hint.bad{color:var(--bad)}
+/* what a quotation comes to */
+.sumbox{display:flex;flex-direction:column;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:12.5px;color:var(--ink-soft)}
+.sumbox>div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.sumbox b{color:var(--ink);font-family:'JetBrains Mono',ui-monospace,monospace;font-size:13px}
+.sumbox .tot{border-top:1px solid var(--line);padding-top:8px;color:var(--ink);font-weight:700}
+.sumbox .tot b{font-size:16px}

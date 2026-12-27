@@ -209,6 +209,10 @@ export function appBotStatus(id: AppBot) {
 function storeToken(): string {
   try { return String(JSON.parse(wb.kvGet('store', 'bot') || '{}').token || ''); } catch { return ''; }
 }
+/* The bot the Store app sends quotations for approval from. */
+function storeQuoteToken(): string {
+  try { return String(JSON.parse(wb.kvGet('store', 'quoteBot') || '{}').token || ''); } catch { return ''; }
+}
 /** Every bot that is set, by what it is for. */
 function allBots(): { name: string; token: string }[] {
   return [
@@ -217,7 +221,8 @@ function allBots(): { name: string; token: string }[] {
     { name: 'the help chatbot\'s bot', token: chatbotToken() },
     { name: 'the Domestic Marketing bot', token: appToken('marketing') },
     { name: 'the Container Tracker bot', token: appToken('tracker') },
-    { name: 'the store bot', token: storeToken() }
+    { name: 'the store bot', token: storeToken() },
+    { name: 'the store quotations bot', token: storeQuoteToken() }
   ].filter((b) => b.token);
 }
 /** Refuses a token that some other of the five already uses. `self` is the one being set. */
@@ -266,13 +271,14 @@ export async function clearAppBot(id: AppBot): Promise<void> {
 }
 
 /* ------------------------------------------------------- by bot id -- */
-export type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker' | 'store';
-export const BOT_IDS: BotId[] = ['grade', 'reports', 'chat', 'marketing', 'tracker', 'store'];
+export type BotId = 'grade' | 'reports' | 'chat' | 'marketing' | 'tracker' | 'store' | 'quote';
+export const BOT_IDS: BotId[] = ['grade', 'reports', 'chat', 'marketing', 'tracker', 'store', 'quote'];
 /** A bot's own token, '' when it is not set (the reports bot does not fall back here). */
 export function tokenOf(id: BotId): string {
   if (id === 'grade') return formsToken();
   if (id === 'reports') return saved().token;
   if (id === 'chat') return chatbotToken();
   if (id === 'store') return storeToken();
+  if (id === 'quote') return storeQuoteToken();
   return appToken(id);
 }

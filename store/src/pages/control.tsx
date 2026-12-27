@@ -266,9 +266,7 @@ export function Overview() {
 
           <div className="btnrow">
             <Btn kind="ghost" onClick={() => go('#/flags')}>Flags</Btn>
-            <Btn kind="ghost" onClick={() => go('#/log')}>Log</Btn>
             <Btn kind="ghost" onClick={() => go('#/gate-register')}>Gate register</Btn>
-            <Btn kind="ghost" onClick={() => go('#/settings')}>Settings</Btn>
           </div>
         </>
       ) : null}
@@ -415,7 +413,6 @@ export function FlagView(p: { id: number }) {
       <Card title="Full history">
         {history.length ? <Entries list={history} /> : null}
         {!history.length ? <span className="mute">Nothing else is recorded about this.</span> : null}
-        {f.ref ? <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => go('#/log?ref=' + encodeURIComponent(f.ref))}>Open {f.ref} in the log</button> : null}
       </Card>
 
       {!f.closed_at ? <Btn big block kind="primary" onClick={() => setClosing(true)}>Close this flag</Btn> : null}
@@ -423,44 +420,6 @@ export function FlagView(p: { id: number }) {
 
       {closing ? <ReasonSheet title="Close this flag" label="What did you find?" button="Close the flag" onClose={() => setClosing(false)}
         onSubmit={(note) => api.post(`/control/flags/${p.id}/close`, { note }).then(() => { toast('Flag closed'); st.reload(); s.refresh(); })} /> : null}
-    </Page>
-  );
-}
-
-/* ---------------------------------------------------------------- log -- */
-export function LogView() {
-  const [text, setText] = useState(query().get('ref') || '');
-  const [ref, setRef] = useState(text.trim());
-  const st = useLoad<{ log: any[] }>('/control/log' + (ref ? '?ref=' + encodeURIComponent(ref) : ''));
-  const [older, setOlder] = useState<any[]>([]);
-  const [end, setEnd] = useState(false);
-  const act = useAct();
-  useEffect(() => { setOlder([]); setEnd(false); }, [st.data]);
-  const first = st.data?.log || [];
-  const list = first.concat(older);
-  const find = (v: string) => { if (v === ref) st.reload(); else setRef(v); };
-  const more = () => act.run(async () => {
-    const least = Math.min(...list.map((e) => Number(e.id)));
-    const r = await api.get<{ log: any[] }>('/control/log?before=' + least);
-    setOlder((o) => o.concat(r.log));
-    if (r.log.length < 200) setEnd(true);
-  });
-  return (
-    <Page title="Log" back>
-      <div className="alert small">Every change is recorded here with who made it and when. Entries cannot be edited or removed.</div>
-      <form style={{ display: 'flex', gap: 8 }} onSubmit={(e) => { e.preventDefault(); find(text.trim()); }}>
-        <input className="inp" style={{ flex: 1, minWidth: 0 }} placeholder="Record number, such as GS-000012" value={text} onChange={(e) => setText(e.target.value)} />
-        <Btn type="submit" kind="dark">Find</Btn>
-      </form>
-      {ref ? (
-        <div className="small">Everything about <b>{ref}</b>, oldest first. <button className="link" onClick={() => { setText(''); find(''); }}>Show the whole log</button></div>
-      ) : <div className="mute small">Newest first.</div>}
-      <Loading state={st} />
-      {st.loading && st.data ? <div className="mute small">Loading…</div> : null}
-      {list.length ? <Entries list={list} noun={ref ? 'entries' : 'loaded entries'} /> : null}
-      {st.data && !list.length ? <Empty>{ref ? 'Nothing is recorded under “' + ref + '”.' : 'The log is empty.'}</Empty> : null}
-      {!ref && first.length >= 200 && !end ? <Btn block kind="ghost" busy={act.busy} onClick={more}>Older</Btn> : null}
-      {!ref && end ? <div className="mute small" style={{ textAlign: 'center' }}>That is the start of the log.</div> : null}
     </Page>
   );
 }
@@ -564,144 +523,5 @@ export function GateRegister() {
       {st.data && !list.length ? <Empty>{tab === 'waiting' ? 'Everything at the gate has been received.' : 'No gate entries yet.'}</Empty> : null}
       {all.length >= 200 ? <div className="mute small" style={{ textAlign: 'center' }}>The newest 200 entries are shown.</div> : null}
     </Page>
-  );
-}
-
-/* ----------------------------------------------------------- settings -- */
-const RULES: { key: string; label: string; decimal?: boolean; min: number; max: number }[] = [
-  { key: 'confirmHours', label: 'Hours before an unconfirmed issue is flagged', min: 1, max: 720 },
-  { key: 'returnDays', label: 'Days an indent stays open for returns', min: 0, max: 60 },
-  { key: 'gateHours', label: 'Hours before a gate entry with no receipt is flagged', min: 1, max: 720 },
-  { key: 'usageFactor', label: 'Consumption alert: times the normal week', decimal: true, min: 1.1, max: 100 },
-  { key: 'usageWeeks', label: '…worked out over this many weeks', min: 2, max: 26 },
-  { key: 'usageMin', label: '…and at least this much above normal', decimal: true, min: 0, max: 1000000 },
-  { key: 'spotItems', label: 'Items in each spot check', min: 1, max: 50 },
-  { key: 'auditDay', label: 'Day of the month the audit opens', min: 1, max: 28 }
-];
-export function Settings() {
-  const st = useLoad<any>('/control/settings');
-  const d = st.data;
-  return (
-    <Page title="Settings" back>
-      <Loading state={st} />
-      {d ? (
-        <div style={GRID}>
-          <RulesCard key={JSON.stringify(d.values)} values={d.values} defaults={d.defaults || {}} onSaved={st.reload} />
-          <BotCard bot={d.bot || {}} onSaved={st.reload} />
-          <SectionsCard />
-          <Card title="Self-check">
-            <div className="list">
-              <Row title="Stock equals the sum of its movements"
-                sub={d.health.stock_adds_up ? undefined : plural(d.health.drifting_items, 'item does', 'items do') + ' not add up'}
-                right={<Badge tone={d.health.stock_adds_up ? 'ok' : 'bad'}>{d.health.stock_adds_up ? 'OK' : 'Check'}</Badge>} />
-              <Row title="The log is whole"
-                sub={d.health.log_whole ? undefined : 'Broken from entry ' + d.health.log_broken_at}
-                right={<Badge tone={d.health.log_whole ? 'ok' : 'bad'}>{d.health.log_whole ? 'OK' : 'Check'}</Badge>} />
-            </div>
-            <span className="mute small">{plural(d.health.log_entries, 'log entry', 'log entries')}</span>
-          </Card>
-        </div>
-      ) : null}
-    </Page>
-  );
-}
-
-function RulesCard(p: { values: Record<string, number>; defaults: Record<string, number>; onSaved: () => void }) {
-  const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(RULES.map((r) => [r.key, num(p.values[r.key])])));
-  const act = useAct();
-  const bad = (r: typeof RULES[number]): boolean => {
-    const v = vals[r.key].trim(), n = Number(v);
-    return v === '' || !isFinite(n) || n < r.min || n > r.max || (!r.decimal && !Number.isInteger(n));
-  };
-  const changed = RULES.filter((r) => !bad(r) && Number(vals[r.key]) !== Number(p.values[r.key]));
-  const wrong = RULES.some(bad);
-  const save = () => act.run(() => api.post('/control/settings', Object.fromEntries(changed.map((r) => [r.key, Number(vals[r.key])]))), 'Saved').then((ok) => { if (ok) p.onSaved(); });
-  return (
-    <Card title="Rules">
-      {RULES.map((r) => (
-        <Field key={r.key} label={r.label}
-          hint={<span className={bad(r) ? 'neg' : undefined}>
-            {r.decimal ? 'A number' : 'A whole number'} from {num(r.min)} to {num(r.max)}.{p.defaults[r.key] !== undefined ? ' Normally ' + num(p.defaults[r.key]) + '.' : ''}
-          </span>}>
-          <input className="inp" inputMode={r.decimal ? 'decimal' : 'numeric'} value={vals[r.key]}
-            onChange={(e) => { const v = e.target.value.replace(r.decimal ? /[^0-9.]/g : /[^0-9]/g, ''); setVals((x) => ({ ...x, [r.key]: v })); }} />
-        </Field>
-      ))}
-      <Btn big block kind="primary" busy={act.busy} disabled={wrong || !changed.length} onClick={save}>Save</Btn>
-    </Card>
-  );
-}
-
-function BotCard(p: { bot: { set?: boolean; username?: string; tokenEnd?: string }; onSaved: () => void }) {
-  const [token, setToken] = useState('');
-  const [removing, setRemoving] = useState(false);
-  const act = useAct();
-  const save = () => act.run(() => api.post('/control/bot', { token: token.trim() }), 'Telegram bot connected').then((ok) => { if (ok) { setToken(''); p.onSaved(); } });
-  const remove = () => act.run(() => api.post('/control/bot', { remove: true }), 'Telegram bot removed').then((ok) => { if (ok) { setRemoving(false); p.onSaved(); } });
-  return (
-    <Card title="Telegram bot">
-      {p.bot.set ? (
-        <>
-          <div className="alert ok">Connected as {p.bot.username ? '@' + p.bot.username : 'a bot'} (token ending …{p.bot.tokenEnd})</div>
-          <Btn kind="ghost" onClick={() => setRemoving(true)}>Remove</Btn>
-        </>
-      ) : (
-        <>
-          <ol style={BULLETS}>
-            <li>In Telegram, open @BotFather and send /newbot. Give the bot a name.</li>
-            <li>Copy the token it sends back.</li>
-            <li>Paste the token here and press Save.</li>
-          </ol>
-          <Field label="Bot token">
-            <input className="inp" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
-          </Field>
-          <Btn big block kind="primary" busy={act.busy} disabled={!token.trim()} onClick={save}>Save</Btn>
-        </>
-      )}
-      <span className="mute small">Quotations go to the administrators ticked “Receives quotations” on their user in the admin panel. Each person connects their own Telegram from Menu &gt; Telegram.</span>
-      {removing ? (
-        <Sheet title="Remove the Telegram bot" onClose={() => setRemoving(false)} foot={<Btn big block kind="bad" busy={act.busy} onClick={remove}>Remove the bot</Btn>}>
-          <div className="alert warn">Alerts and quotations will stop arriving on Telegram. They will still show in the app.</div>
-        </Sheet>
-      ) : null}
-    </Card>
-  );
-}
-
-function SectionsCard() {
-  const st = useLoad<{ sections: { id: number; name: string; active: boolean }[] }>('/sections');
-  const [name, setName] = useState('');
-  const [edit, setEdit] = useState<{ id: number; name: string; active: boolean } | null>(null);
-  const act = useAct();
-  const list = st.data?.sections || [];
-  const add = () => act.run(() => api.post('/sections', { name: name.trim() }), 'Section added').then((ok) => { if (ok) { setName(''); st.reload(); } });
-  const save = () => act.run(() => api.post('/sections', { id: edit!.id, name: edit!.name.trim(), active: edit!.active }), 'Saved').then((ok) => { if (ok) { setEdit(null); st.reload(); } });
-  return (
-    <Card title="Plant sections">
-      <Loading state={st} />
-      {st.data ? (
-        <Grid rows={list} rowKey={(x) => x.id} onOpen={(x) => setEdit({ ...x })} tone={(x) => (x.active ? undefined : 'dim')}
-          empty={<Empty>No sections yet.</Empty>}
-          cols={[
-            { head: 'Section', val: (x) => x.name, cell: (x) => <b>{x.name}</b> },
-            { head: 'Status', val: (x) => (x.active ? 'In use' : 'Switched off'), cell: (x) => (x.active ? <Badge tone="ok">In use</Badge> : <Badge>Switched off</Badge>), nowrap: true }
-          ]}
-          phone={(x) => <Row onClick={() => setEdit({ ...x })} title={x.name} right={x.active ? undefined : <Badge>Switched off</Badge>} />} />
-      ) : null}
-      <form style={{ display: 'flex', gap: 8 }} onSubmit={(e) => { e.preventDefault(); if (name.trim()) add(); }}>
-        <input className="inp" style={{ flex: 1, minWidth: 0 }} placeholder="New section" value={name} onChange={(e) => setName(e.target.value)} />
-        <Btn type="submit" kind="dark" busy={act.busy && !edit} disabled={!name.trim()}>Add</Btn>
-      </form>
-      {edit ? (
-        <Sheet title="Plant section" onClose={() => setEdit(null)} foot={<Btn big block kind="primary" busy={act.busy} disabled={!edit.name.trim()} onClick={save}>Save</Btn>}>
-          <Field label="Name"><input className="inp" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field>
-          <label className="check">
-            <input type="checkbox" checked={edit.active} onChange={(e) => setEdit({ ...edit, active: e.target.checked })} />
-            <span>In use</span>
-          </label>
-          <span className="mute small">A section that is switched off can no longer be chosen on new indents. Its past records stay.</span>
-        </Sheet>
-      ) : null}
-    </Card>
   );
 }

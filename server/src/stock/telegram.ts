@@ -1,5 +1,13 @@
 /**
- * The store's own Telegram bot.
+ * The store's Telegram bots. There are two, both set on the admin panel:
+ *
+ *   store   what needs a person in the Store app (alerts), and connecting
+ *           their Telegram account.
+ *   quote   quotations for approval, and nothing else: each quotation as a
+ *           message with its photo and an Approve button. Until this bot is
+ *           set, quotations go out from the store bot.
+ *
+ * Both work the same way:
  *
  *   out   everything the store sends goes through a queue in the database
  *         (st_outbox) and leaves in the background, so a slow Telegram never
@@ -19,11 +27,17 @@ import { pool } from '../db.js';
 import { rt, wb, run, commit } from '../app.js';
 import { TELEGRAM_API, checkDistinct } from '../reports/bot.js';
 import { isPausedToken } from '../reports/pause.js';
-import { tx, one, all, botToken, prodUsers, whoByUsername, may, StockError, type Who } from './core.js';
+import { tx, one, all, botToken, quoteBotToken, prodUsers, whoByUsername, may, StockError, type Who } from './core.js';
 import { decideOrder } from './purchase.js';
 
 type Log = { warn: (o: any, m: string) => void };
 const SCOPE = 'store';
+export type BotKind = 'store' | 'quote';
+const KINDS: BotKind[] = ['store', 'quote'];
+const KEY: Record<BotKind, string> = { store: 'bot', quote: 'quoteBot' };
+const OFFSET: Record<BotKind, string> = { store: 'botOffset', quote: 'quoteBotOffset' };
+const NAME: Record<BotKind, string> = { store: 'the store bot', quote: 'the store quotations bot' };
+const tokenFor = (kind: BotKind): string => (kind === 'quote' ? quoteBotToken() : botToken());
 
 async function tg(token: string, method: string, body: object, timeoutMs = 15000): Promise<any> {
   const res = await fetch(TELEGRAM_API + '/bot' + token + '/' + method, {
@@ -34,30 +48,30 @@ async function tg(token: string, method: string, body: object, timeoutMs = 15000
 
 /* ------------------------------------------------------------ the bot -- */
 
-export function botPublic(): { set: boolean; username: string; tokenEnd: string } {
+export function botPublic(kind: BotKind = 'store'): { set: boolean; username: string; tokenEnd: string } {
   let b: any = {};
-  try { b = JSON.parse(wb.kvGet(SCOPE, 'bot') || '{}'); } catch { /* unset */ }
+  try { b = JSON.parse(wb.kvGet(SCOPE, KEY[kind]) || '{}'); } catch { /* unset */ }
   return { set: !!b.token, username: String(b.username || ''), tokenEnd: b.token ? String(b.token).slice(-4) : '' };
 }
-export async function setBot(token: string): Promise<void> {
+export async function setBot(token: string, kind: BotKind = 'store'): Promise<void> {
   const t = String(token || '').trim();
   if (!/^\d{6,}:[A-Za-z0-9_-]{30,}$/.test(t)) throw new StockError(400, 'That does not look like a bot token: digits, a colon, then a long string, as @BotFather sends it.');
-  try { checkDistinct('the store bot', t); } catch (e: any) { throw new StockError(400, String(e.message || e)); }
+  try { checkDistinct(NAME[kind], t); } catch (e: any) { throw new StockError(400, String(e.message || e)); }
   let me: any = null;
   try { me = await tg(t, 'getMe', {}); } catch (e: any) { throw new StockError(400, 'Telegram could not be reached: ' + String((e && e.message) || e)); }
   if (!me || !me.ok) throw new StockError(400, 'Telegram rejected that token' + (me && me.description ? ': ' + me.description : '') + '.');
-  await commit(() => { wb.kvSet(SCOPE, 'bot', JSON.stringify({ token: t, username: String(me.result.username || '') })); wb.kvDelete(SCOPE, 'botOffset'); });
+  await commit(() => { wb.kvSet(SCOPE, KEY[kind], JSON.stringify({ token: t, username: String(me.result.username || '') })); wb.kvDelete(SCOPE, OFFSET[kind]); });
   try { await tg(t, 'deleteWebhook', {}); } catch { /* polling works once Telegram answers */ }
 }
-export async function clearBot(): Promise<void> {
-  await commit(() => { wb.kvDelete(SCOPE, 'bot'); wb.kvDelete(SCOPE, 'botOffset'); });
+export async function clearBot(kind: BotKind = 'store'): Promise<void> {
+  await commit(() => { wb.kvDelete(SCOPE, KEY[kind]); wb.kvDelete(SCOPE, OFFSET[kind]); });
 }
 
 /* --------------------------------------------------------- connecting -- */
 
 /** A one-time link that connects this person's Telegram to their account. Good for 15 minutes. */
-export async function linkFor(username: string): Promise<{ url: string; bot: string } | null> {
-  const b = botPublic();
+export async function linkFor(username: string, kind: BotKind = 'store'): Promise<{ url: string; bot: string } | null> {
+  const b = botPublic(kind);
   if (!b.set || !b.username) return null;
   const code = crypto.randomBytes(9).toString('base64url').replace(/[-_]/g, 'x');
   await commit(() => {
@@ -88,7 +102,7 @@ async function connect(token: string, chatId: number, code: string): Promise<voi
   const fresh: any = rt.call('fFindUser_', [claim.u]);
   await run('fSetChatId_', [fresh.row, chatId]);
   await commit(() => wb.kvDelete(SCOPE, 'link:' + code));
-  await tg(token, 'sendMessage', { chat_id: chatId, text: 'Connected. You are ' + (u.display || u.username) + '. What needs you in the Store app will also arrive here.' });
+  await tg(token, 'sendMessage', { chat_id: chatId, text: 'Connected. You are ' + (u.display || u.username) + '. ' + (token === quoteBotToken() ? 'Quotations to approve will arrive here.' : 'What needs you in the Store app will also arrive here.') });
 }
 
 /* ---------------------------------------------------------- listening -- */
@@ -140,21 +154,22 @@ async function onMessage(token: string, msg: any): Promise<void> {
     }
     return;
   }
-  await tg(token, 'sendMessage', { chat_id: msg.chat.id, text: 'You are connected, ' + u.display + '. What needs you in the Store app arrives here.' });
+  await tg(token, 'sendMessage', { chat_id: msg.chat.id, text: 'You are connected, ' + u.display + '. ' + (token === quoteBotToken() ? 'Quotations to approve arrive here.' : 'What needs you in the Store app arrives here.') });
 }
 
-let running = false, stopAsked = false;
-async function loop(log: Log): Promise<void> {
-  running = true;
-  const token = botToken();
+const running: Record<BotKind, boolean> = { store: false, quote: false };
+let stopAsked = false;
+async function loop(kind: BotKind, log: Log): Promise<void> {
+  running[kind] = true;
+  const token = tokenFor(kind);
   let fails = 0;
   try {
-    while (!stopAsked && token && botToken() === token) {
-      let offset = parseInt(wb.kvGet(SCOPE, 'botOffset') || '0', 10) || 0;
+    while (!stopAsked && token && tokenFor(kind) === token) {
+      let offset = parseInt(wb.kvGet(SCOPE, OFFSET[kind]) || '0', 10) || 0;
       let r: any = null;
       try { r = await tg(token, 'getUpdates', { offset, timeout: 25, limit: 50, allowed_updates: ['message', 'callback_query'] }, 40000); } catch { r = null; }
       if (!r || !r.ok) {
-        if (++fails % 10 === 1) log.warn({ bot: 'store', err: r && r.description }, 'telegram listening');
+        if (++fails % 10 === 1) log.warn({ bot: kind, err: r && r.description }, 'telegram listening');
         await new Promise((res) => setTimeout(res, Math.min(30000, 2000 * fails)));
         continue;
       }
@@ -163,21 +178,21 @@ async function loop(log: Log): Promise<void> {
       for (const u of updates) {
         if (u && u.update_id >= offset) offset = u.update_id + 1;
         try { if (u.callback_query) await onButton(token, u.callback_query); else if (u.message) await onMessage(token, u.message); }
-        catch (e: any) { log.warn({ bot: 'store', err: String((e && e.message) || e) }, 'telegram message'); }
+        catch (e: any) { log.warn({ bot: kind, err: String((e && e.message) || e) }, 'telegram message'); }
       }
-      if (updates.length) await commit(() => wb.kvSet(SCOPE, 'botOffset', String(offset)));
+      if (updates.length) await commit(() => wb.kvSet(SCOPE, OFFSET[kind], String(offset)));
     }
-  } finally { running = false; }
+  } finally { running[kind] = false; }
 }
-/** Called by the scheduler: keeps the listening loop running while a bot is set. */
+/** Called by the scheduler: keeps each bot that is set listening. */
 export function storeBotEnsure(log: Log): void {
   stopAsked = false;
-  if (!running && botToken()) void loop(log);
+  for (const kind of KINDS) if (!running[kind] && tokenFor(kind)) void loop(kind, log);
 }
 export function storeBotStop(): void { stopAsked = true; }
-/** One update, handled as the loop would (used by tests). */
-export async function handleUpdate(u: any): Promise<void> {
-  const token = botToken();
+/** One update, handled as the loop would (used by tests). `kind`: the bot it arrived on. */
+export async function handleUpdate(u: any, kind: BotKind = 'store'): Promise<void> {
+  const token = tokenFor(kind) || botToken();
   if (u.callback_query) await onButton(token, u.callback_query); else if (u.message) await onMessage(token, u.message);
 }
 
@@ -186,13 +201,15 @@ export async function handleUpdate(u: any): Promise<void> {
 let sending = false;
 /** Send what is waiting. Five tries each; a message Telegram refuses outright is not tried again. */
 export async function flushOutbox(log?: Log): Promise<number> {
-  const token = botToken();
-  if (sending || !token || isPausedToken(token)) return 0;
+  if (sending || !(botToken() || quoteBotToken())) return 0;
   sending = true;
   let sent = 0;
   try {
-    const rows = await all<any>(pool, `SELECT id, chat_id, method, payload, note FROM st_outbox WHERE sent_at IS NULL AND tries < 5 ORDER BY id LIMIT 30`);
+    const rows = await all<any>(pool, `SELECT id, chat_id, method, payload, note, bot FROM st_outbox WHERE sent_at IS NULL AND tries < 5 ORDER BY id LIMIT 30`);
     for (const m of rows) {
+      /* A quotation message leaves from the quotations' bot; if that bot has been taken away since, from the store's. */
+      const token = m.bot === 'quote' ? (quoteBotToken() || botToken()) : botToken();
+      if (!token || isPausedToken(token)) continue;                       // waits until its bot is set, or resumed
       let r: any = null, err = '';
       try {
         if (m.method === 'sendPhoto') {
@@ -200,7 +217,9 @@ export async function flushOutbox(log?: Log): Promise<number> {
           if (!f || !fs.existsSync(f.path)) { await pool.query(`UPDATE st_outbox SET tries = 5, error = 'file missing' WHERE id = $1`, [m.id]); continue; }
           const form = new FormData();
           form.set('chat_id', m.chat_id);
-          if (m.payload.caption) form.set('caption', String(m.payload.caption).slice(0, 1000));
+          if (m.payload.caption) form.set('caption', String(m.payload.caption).slice(0, 1020));
+          if (m.payload.parse_mode) form.set('parse_mode', String(m.payload.parse_mode));
+          if (m.payload.reply_markup) form.set('reply_markup', JSON.stringify(m.payload.reply_markup));
           form.set('photo', new Blob([fs.readFileSync(f.path)], { type: f.mime }), f.name);
           r = await (await fetch(TELEGRAM_API + '/bot' + token + '/sendPhoto', { method: 'POST', body: form, signal: AbortSignal.timeout(60000) })).json().catch(() => null);
         } else {
@@ -210,9 +229,11 @@ export async function flushOutbox(log?: Log): Promise<number> {
       if (r && r.ok) {
         sent++;
         await pool.query('UPDATE st_outbox SET sent_at = now(), tries = tries + 1, error = NULL WHERE id = $1', [m.id]);
-        const o = /^order:(\d+):(\d+)$/.exec(m.note);
+        /* A quotation message is remembered, with what it said, so it can be brought up to date when its order is decided. */
+        const o = /^order:(\d+):(\d+)(?::(text|photo))?$/.exec(m.note);
         if (o && r.result && r.result.message_id) {
-          await pool.query('INSERT INTO st_tg_messages(order_id, person_id, chat_id, message_id) VALUES ($1,$2,$3,$4)', [Number(o[1]), Number(o[2]), m.chat_id, r.result.message_id]);
+          await pool.query('INSERT INTO st_tg_messages(order_id, person_id, chat_id, message_id, kind, bot, body) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+            [Number(o[1]), Number(o[2]), m.chat_id, r.result.message_id, o[3] || 'text', m.bot, String(m.payload.text || m.payload.caption || '')]);
         }
       } else {
         const why = err || (r && r.description) || 'no answer';

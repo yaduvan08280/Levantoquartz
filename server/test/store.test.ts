@@ -37,21 +37,30 @@ const audit = await import(R + 'stock/audit.js');
 const indents = await import(R + 'stock/indents.js');
 const gate = await import(R + 'stock/gate.js');
 const control = await import(R + 'stock/control.js');
+const purchase = await import(R + 'stock/purchase.js');
 const { setPassword } = await import(R + 'passwords.js');
 
 /* ---- a stand-in for Telegram ---- */
-const sent: { method: string; body: any }[] = [];
+const sent: { method: string; body: any; bot: string }[] = [];
 let nextMsg = 100;
 const fake = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     const method = String(req.url).split('/').pop()!;
+    const bot = (/\/bot([^/]+)\//.exec(String(req.url)) || ['', ''])[1];
+    const raw = Buffer.concat(chunks).toString('latin1');
     let body: any = {};
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { body = { multipart: true }; }
-    sent.push({ method, body });
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+    catch {
+      /* a photo: the text fields of the form (not the picture itself) */
+      body = { multipart: true };
+      for (const m of raw.matchAll(/name="(\w+)"\r\n\r\n([\s\S]*?)\r\n--/g)) body[m[1]] = Buffer.from(m[2], 'latin1').toString('utf8');
+      if (body.reply_markup) try { body.reply_markup = JSON.parse(body.reply_markup); } catch { /* left as text */ }
+    }
+    sent.push({ method, body, bot });
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ ok: true, result: method === 'getMe' ? { id: 1, username: 'lev_store_bot' } : method === 'getUpdates' ? [] : { message_id: nextMsg++ } }));
+    res.end(JSON.stringify({ ok: true, result: method === 'getMe' ? { id: 1, username: bot.startsWith('987') ? 'lev_quote_bot' : 'lev_store_bot' } : method === 'getUpdates' ? [] : { message_id: nextMsg++ } }));
   });
 }).listen(8097);
 
@@ -163,7 +172,7 @@ test('store roles are set on the person in the admin panel, by the top administr
     JSON.parse((await app.inject({ method: 'POST', url: '/api/login', payload: { username, password } })).body).store['levanto.admin.token'] as string;
   const top = await signIn('admin', 'owner-pass-1'), plain = await signIn('admin2', 'admin2-pass-1');
   assert.ok(top && plain);
-  const panel = async (token: string, method: 'GET' | 'POST' | 'PATCH', url: string, body?: unknown) => {
+  const panel = async (token: string, method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, body?: unknown) => {
     const r = await app.inject({ method, url: '/api/admin' + url, headers: { authorization: 'Bearer ' + token }, payload: body as any });
     return { status: r.statusCode, json: JSON.parse(r.body) };
   };
@@ -189,6 +198,32 @@ test('store roles are set on the person in the admin panel, by the top administr
   assert.deepEqual(await core.rolesOf('guard2'), ['guard']);
   const first = JSON.parse((await app.inject({ method: 'POST', url: '/api/login', payload: { username: 'guard2', password: 'gate-pass-2' } })).body);
   assert.deepEqual(first.apps, ['store']);
+
+  /* The Store's settings and its two bots are kept in the admin panel, for the top administrators only. */
+  assert.equal((await panel(plain, 'GET', '/store/settings')).status, 403);
+  const set = await panel(top, 'GET', '/store/settings');
+  assert.equal(set.status, 200, JSON.stringify(set.json));
+  assert.ok(set.json.values.usageFactor > 0 && set.json.defaults.usageFactor > 0 && set.json.health.stock_adds_up && Array.isArray(set.json.sections));
+  assert.equal((await panel(plain, 'PUT', '/store/settings', { usageFactor: 9 })).status, 403);
+  const changed = await panel(top, 'PUT', '/store/settings', { usageFactor: 3 });
+  assert.equal(changed.json.values.usageFactor, 3);
+  await panel(top, 'PUT', '/store/settings', { usageFactor: set.json.values.usageFactor });
+  const bay = await panel(top, 'POST', '/store/sections', { name: 'Test bay' });
+  assert.ok(bay.json.sections.some((x: any) => x.name === 'Test bay' && x.active));
+  const off = await panel(top, 'POST', '/store/sections', { id: bay.json.sections.find((x: any) => x.name === 'Test bay').id, name: 'Test bay', active: false });
+  assert.ok(off.json.sections.some((x: any) => x.name === 'Test bay' && !x.active));
+  assert.equal((await panel(plain, 'POST', '/store/sections', { name: 'X' })).status, 403);
+  for (const kind of ['store', 'quote']) {
+    assert.equal((await panel(plain, 'PUT', '/telegram/store-bot/' + kind, { token: '111111111:' + 'C'.repeat(35) })).status, 403);
+    const bad = await panel(top, 'PUT', '/telegram/store-bot/' + kind, { token: 'not a token' });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error, /does not look like a bot token/);
+  }
+  assert.equal((await panel(top, 'PUT', '/telegram/store-bot/other', { token: '111111111:' + 'C'.repeat(35) })).status, 400);
+  const tgPage = await panel(top, 'GET', '/reports');
+  assert.deepEqual((tgPage.json.storeBots || []).map((b: any) => [b.id, b.set]), [['store', false], ['quote', false]]);
+  /* The Store app itself no longer takes a bot token. */
+  assert.equal((await call('admin', 'POST', '/control/bot', { token: '111111111:' + 'C'.repeat(35) })).status, 404);
   /* An ordinary admin is not shown store roles and cannot set them. */
   const theirs = await panel(plain, 'GET', '/users');
   assert.equal(theirs.json.store, null);
@@ -537,14 +572,22 @@ test('quotations: several, editable until approved; approval on Telegram and in 
   const q2 = (await ok('purch1', 'POST', `/orders/${quoted.id}/quotation`, { vendor_id: vendorB, rates: { [can.id]: 100, [brg.id]: 320 } })).quotation.id;
   const before = sent.length;
   await ok('purch1', 'POST', `/orders/${quoted.id}/submit`, {});
+  await tgm.flushOutbox();
   /* Changed after it was sent: still allowed, and the admins get the new figures. */
   await ok('purch1', 'POST', `/orders/${quoted.id}/quotation`, { id: q2, vendor_id: vendorB, rates: { [can.id]: 95, [brg.id]: 320 } });
   await tgm.flushOutbox();
   const cards = sent.slice(before).filter((m) => m.method === 'sendMessage' && m.body.reply_markup && m.body.reply_markup.inline_keyboard);
   assert.deepEqual([...new Set(cards.map((c) => String(c.body.chat_id)))].sort(), ['9002', '9003'], 'only the admins chosen to receive quotations');
-  const card = cards[cards.length - 1];
-  assert.match(card.body.text, /Q1\. Sharma Traders/);
-  assert.equal(card.body.reply_markup.inline_keyboard.length, 3, 'one button per quotation, and send back');
+  /* One message for each quotation with its own Approve button, then one for the order with Send back. */
+  const mine = cards.filter((c) => String(c.body.chat_id) === '9002').slice(-3);
+  assert.match(mine[0].body.text, /quotation 1 of 2[\s\S]*Sharma Traders[\s\S]*Rates include GST[\s\S]*Total: ₹5,600/);
+  assert.match(mine[1].body.text, /quotation 2 of 2[\s\S]*Jaipur Hardware[\s\S]*Total: ₹5,080/);
+  assert.deepEqual(mine.map((c) => c.body.reply_markup.inline_keyboard[0][0].callback_data), [`ap:${quoted.id}:${q1}`, `ap:${quoted.id}:${q2}`, `sb:${quoted.id}`]);
+  assert.match(mine[2].body.text, /2 quotations above/);
+  /* What went out before the change was marked as replaced, and lost its buttons. */
+  await tgm.flushOutbox();
+  const stale = sent.slice(before).filter((m) => m.method === 'editMessageText' && /Replaced by the newer/.test(m.body.text));
+  assert.ok(stale.length >= 6 && stale.every((e) => e.body.reply_markup.inline_keyboard.length === 0), 'three messages each for two admins');
 
   /* Who may decide: not the purchase person, not a plain user, not an unknown Telegram account. */
   await refused(403, 'purch1', 'POST', `/orders/${quoted.id}/decide`, { action: 'approve', quotation_id: q1 });
@@ -571,8 +614,9 @@ test('quotations: several, editable until approved; approval on Telegram and in 
   assert.equal(done.vendor, 'Jaipur Hardware');
   /* Every card that went out now says how it ended, and has no buttons. */
   await tgm.flushOutbox();
-  const edits = sent.filter((m) => m.method === 'editMessageText');
-  assert.ok(edits.length >= 2 && edits.every((e) => /Approved by Asha Admin/.test(e.body.text) && e.body.reply_markup.inline_keyboard.length === 0));
+  const edits = sent.filter((m) => m.method === 'editMessageText' && /Approved by Asha Admin/.test(m.body.text));
+  assert.ok(edits.length >= 6 && edits.every((e) => e.body.reply_markup.inline_keyboard.length === 0));
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM st_tg_messages WHERE order_id = $1', [quoted.id])).rows[0].n, 0, 'nothing is left to press');
   /* Locked: by the app, and by the database. */
   await refused(409, 'purch1', 'POST', `/orders/${quoted.id}/quotation`, { id: q1, vendor_id: vendorA, rates: { [can.id]: 1, [brg.id]: 1 } }, /locked/);
   await assert.rejects(pool.query('UPDATE st_quotation_lines SET rate = 1 WHERE quotation_id = $1', [q1]), /locked/);
@@ -600,6 +644,110 @@ test('send back from Telegram asks for the reason and puts the order back with p
   await ok('admin3', 'POST', `/orders/${o.id}/decide`, { action: 'approve', quotation_id: qs[1].id });
   await ok('purch1', 'POST', `/orders/${o.id}/cancel`, { reason: 'Vendor closed' });
   assert.equal((await ok('purch1', 'GET', '/lists/pending')).lines[0].item_no, 'FUSE-10', 'a cancelled order returns its lines to the list');
+});
+
+test('quotations: GST, a quotation for some items only, parts approved separately, sent by themselves, a bot of their own', async () => {
+  const a = await newItem('QT-A', 'Quote item A', 0), b = await newItem('QT-B', 'Quote item B', 0);
+  await ok('store1', 'POST', '/cart', { item_id: a.id, qty: 10 });
+  await ok('store1', 'POST', '/cart', { item_id: b.id, qty: 4 });
+  await ok('store1', 'POST', '/cart/send', {});
+  const pend = (await ok('purch1', 'GET', '/lists/pending')).lines.filter((l: any) => ['QT-A', 'QT-B'].includes(l.item_no));
+  const o = (await ok('purch1', 'POST', '/orders', { lines: pend.map((l: any) => ({ list_line_id: l.id })) })).order;
+  const view = async (who = 'purch1', id = o.id) => (await ok(who, 'GET', '/orders/' + id)).order;
+  const [la, lb] = (await view()).lines;
+
+  /* The quotations' own bot: it must be a bot of its own, and from then on quotations leave from it. */
+  await assert.rejects(tgm.setBot('123456789:' + 'A'.repeat(35), 'quote'), /already the store bot/);
+  await tgm.setBot('987654321:' + 'B'.repeat(35), 'quote');
+  assert.equal(tgm.botPublic('quote').username, 'lev_quote_bot');
+  assert.equal((await ok('admin2', 'GET', '/me')).telegram.quoteBot, 'lev_quote_bot');
+  assert.equal((await ok('purch1', 'GET', '/me')).telegram.quoteBot, '', 'only those who approve are pointed to it');
+  assert.match((await ok('admin2', 'POST', '/telegram/link', { bot: 'quote' })).url, /t\.me\/lev_quote_bot\?start=/);
+  await refused(403, 'purch1', 'POST', '/telegram/link', { bot: 'quote' });
+
+  /* A quotation needs a rate for at least one item, and a known GST slab when its rates are without GST. */
+  await refused(400, 'purch1', 'POST', `/orders/${o.id}/quotation`, { vendor_id: vendorA, rates: {} }, /at least one item/);
+  await refused(400, 'purch1', 'POST', `/orders/${o.id}/quotation`, { vendor_id: vendorA, rates: { [la.id]: 100 }, gst_mode: 'excl', gst_pct: 17 }, /GST slab/);
+  const photo = (await upload('purch1', 'quotation')).json.file.id;
+  const post = async (body: any) => (await ok('purch1', 'POST', `/orders/${o.id}/quotation`, body)).quotation.id;
+  const q1 = await post({ vendor_id: vendorA, rates: { [la.id]: 100 }, gst_mode: 'excl', gst_pct: 18, files: [photo] });   // item A only, without GST
+  const q2 = await post({ vendor_id: vendorB, rates: { [lb.id]: 50 } });                                                    // item B only, GST included
+  const q3 = await post({ vendor_id: vendorB, rates: { [la.id]: 120, [lb.id]: 45 }, note: 'Both together' });               // both
+  const qs = (await view()).quotations;
+  assert.deepEqual(qs.map((q: any) => [q.gst_mode, q.gst_pct, q.amount, q.gst, q.total]), [['excl', 18, 1000, 180, 1180], ['incl', 0, 200, 0, 200], ['incl', 0, 1380, 0, 1380]]);
+
+  /* Left unsent: they go for approval by themselves, once they have sat for a while. */
+  assert.equal((await view()).status, 'draft');
+  await core.tx((c: any) => purchase.autoSubmit(c, 10));
+  assert.equal((await view()).status, 'draft', 'not while they are still being typed');
+  const before = sent.length;
+  await core.tx((c: any) => purchase.autoSubmit(c, 0));
+  assert.equal((await view()).status, 'awaiting');
+  assert.equal((await pool.query(`SELECT actor FROM st_log WHERE action = 'order.submit' AND ref = $1`, [o.code])).rows[0].actor, 'system');
+  await tgm.flushOutbox();
+  const out = sent.slice(before).filter((m) => /^send/.test(m.method) && m.bot.startsWith('987'));
+  assert.equal(out.length, 8, 'three quotations and the order, to each of two admins, from the quotations bot');
+  assert.ok(!sent.slice(before).some((m) => !m.bot.startsWith('987') && String(m.body.text || m.body.caption || '').includes(o.code)), 'none of it from the store bot');
+  assert.deepEqual([...new Set(out.map((m) => String(m.body.chat_id)))].sort(), ['9002', '9003']);
+  /* The quotation with a photo is one message: the photo, the text under it, and its button. */
+  const pic = out.find((m) => m.method === 'sendPhoto' && String(m.body.chat_id) === '9002')!;
+  assert.match(pic.body.caption, /quotation 1 of 3[\s\S]*Sharma Traders[\s\S]*Quote item A: 10 pcs × ₹100 = ₹1,000[\s\S]*For 1 of the order's 2 items[\s\S]*Rates without GST: ₹1,000[\s\S]*GST 18%: ₹180[\s\S]*Total: ₹1,180/);
+  assert.equal(pic.body.reply_markup.inline_keyboard[0][0].callback_data, `ap:${o.id}:${q1}`);
+  assert.equal(pic.body.parse_mode, 'HTML');
+
+  /* Approving the quotation for item A, on the quotations bot: item A leaves as an order of its own for that vendor. */
+  const press = (from: number, data: string) => tgm.handleUpdate({ callback_query: { id: 'q' + Math.random(), from: { id: from }, data } }, 'quote');
+  let n = sent.length;
+  await press(9002, `ap:${o.id}:${q1}`);
+  assert.match(sent[n].body.text, /PO-\d+ approved: Sharma Traders \(part of /);
+  let rest = await view();
+  assert.deepEqual([rest.status, rest.lines.map((l: any) => l.item_no), rest.parts.length], ['awaiting', ['QT-B'], 1]);
+  const part = await view('purch1', rest.parts[0].id);
+  assert.deepEqual([part.status, part.vendor, part.parent.code, part.lines.map((l: any) => [l.item_no, l.rate]), part.total],
+    ['approved', 'Sharma Traders', o.code, [['QT-A', 118]], 1180], 'bought at the rate with GST');
+  assert.equal(part.quotations[0].status, 'selected');
+  assert.equal((await pool.query('SELECT rate::float8 AS rate FROM st_prices WHERE order_id = $1', [part.id])).rows[0].rate, 118);
+  /* The other quotations lose item A; none is thrown away while it still covers something. */
+  assert.deepEqual(rest.quotations.map((q: any) => [q.id, q.status, Object.keys(q.rates).map(Number), q.total]), [[q2, 'open', [lb.id], 200], [q3, 'open', [lb.id], 180]]);
+  /* Pressed again, and tried in the app: it is done. */
+  n = sent.length;
+  await press(9003, `ap:${o.id}:${q1}`);
+  assert.match(sent[n].body.text, /already decided/);
+  await refused(409, 'admin3', 'POST', `/orders/${o.id}/decide`, { action: 'approve', quotation_id: q1 }, /already decided/);
+  /* The photo message says how it ended; the approvers get what is left, afresh. */
+  n = sent.length;
+  await tgm.flushOutbox();
+  const after = sent.slice(n);
+  assert.ok(after.some((m) => m.method === 'editMessageCaption' && /Asha Admin approved Sharma Traders/.test(m.body.caption) && m.body.reply_markup.inline_keyboard.length === 0));
+  assert.ok(after.some((m) => m.method === 'sendMessage' && /quotation 1 of 2[\s\S]*Jaipur Hardware/.test(m.body.text)));
+
+  /* The rest is approved in the app: it covers everything that is left, so the order itself is approved. */
+  await ok('admin3', 'POST', `/orders/${o.id}/decide`, { action: 'approve', quotation_id: q3 });
+  rest = await view();
+  assert.deepEqual([rest.status, rest.vendor, rest.lines.map((l: any) => [l.item_no, l.rate]), rest.quotations.map((q: any) => q.status)],
+    ['approved', 'Jaipur Hardware', [['QT-B', 45]], ['passed', 'selected']]);
+  await assert.rejects(pool.query(`UPDATE st_quotations SET note = 'x' WHERE id = $1`, [q1]), /locked/);
+  /* Both items are ordered on the list they came from, each on its own order. */
+  const mineOnList = (await ok('store1', 'GET', '/lists/' + pend[0].list_id)).list.lines.filter((l: any) => ['QT-A', 'QT-B'].includes(l.item_no));
+  assert.deepEqual(mineOnList.map((l: any) => l.status), ['ordered', 'ordered']);
+
+  /* Sent back: it does not go again by itself until a quotation has been changed. */
+  await ok('store1', 'POST', '/cart', { item_id: a.id, qty: 2 });
+  await ok('store1', 'POST', '/cart/send', {});
+  const again = (await ok('purch1', 'GET', '/lists/pending')).lines.find((l: any) => l.item_no === 'QT-A');
+  const o2 = (await ok('purch1', 'POST', '/orders', { lines: [{ list_line_id: again.id }] })).order;
+  const l2 = (await view('purch1', o2.id)).lines[0];
+  const first = (await ok('purch1', 'POST', `/orders/${o2.id}/quotation`, { vendor_id: vendorA, rates: { [l2.id]: 99 } })).quotation.id;
+  await ok('purch1', 'POST', `/orders/${o2.id}/submit`, {});
+  await ok('admin2', 'POST', `/orders/${o2.id}/decide`, { action: 'send_back', note: 'Too dear' });
+  await core.tx((c: any) => purchase.autoSubmit(c, 0));
+  assert.equal((await view('purch1', o2.id)).status, 'sent_back');
+  await ok('purch1', 'POST', `/orders/${o2.id}/quotation`, { id: first, vendor_id: vendorA, rates: { [l2.id]: 90 } });
+  await core.tx((c: any) => purchase.autoSubmit(c, 0));
+  assert.equal((await view('purch1', o2.id)).status, 'awaiting');
+  await ok('purch1', 'POST', `/orders/${o2.id}/cancel`, { reason: 'Test over' });
+  await tgm.clearBot('quote');
+  await tgm.flushOutbox();
 });
 
 test('dispatch: date, hub, vehicle, revised quantities; no mode of transport', async () => {
@@ -950,13 +1098,18 @@ test('the background tick runs clean, and the schema can be undone and put back'
   await jobs.storeTick({ warn: (o: any) => warned.push(o) });
   tgm.storeBotStop();
   assert.deepEqual(warned.filter((w) => !/telegram/.test(String(w.job || '') + String(w.bot || ''))), []);
+  /* The log is copied onto a sheet of its own, for Raw data in the admin panel. */
+  const sheet = wb.tab('Store Log', 'store');
+  const entries = (await pool.query('SELECT count(*)::int AS n, max(id)::int AS last FROM st_log')).rows[0];
+  assert.ok(sheet && String(sheet.get(1, 1)) === 'Entry' && String(sheet.get(1, 4)) === 'What');
+  assert.equal(Number(wb.kvGet('store', 'logMirror')) >= Math.min(entries.last, 2000), true);
   const names: string[] = [];
   for (;;) {
     const lastOne = (await pool.query('SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1')).rows[0];
     if (!lastOne || !/store/.test(lastOne.name)) break;
     names.push((await migrateDown())!);
   }
-  assert.equal(names.filter((n) => /store/.test(n)).length, 10);
+  assert.equal(names.filter((n) => /store/.test(n)).length, 11);
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name LIKE 'st\\_%'`)).rows[0].n, 0, 'every store table is gone');
   assert.ok((await pool.query(`SELECT count(*)::int AS n FROM tabs`)).rows[0].n >= 1, 'the rest of the app is untouched');
 });

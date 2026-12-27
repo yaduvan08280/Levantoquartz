@@ -7,14 +7,16 @@ import { Data } from './pages/Data';
 import { Audit } from './pages/Audit';
 import { Backup } from './pages/Backup';
 import { Reports } from './pages/Reports';
+import { StoreSettings } from './pages/StoreSettings';
 
 interface Me { username: string; display: string; super: boolean }
-type Page = 'overview' | 'users' | 'masters' | 'data' | 'audit' | 'reports' | 'backup';
+type Page = 'overview' | 'users' | 'masters' | 'data' | 'storesettings' | 'audit' | 'reports' | 'backup';
 const PAGES: { id: Page; label: string; short: string; chip: string; superOnly?: boolean }[] = [
   { id: 'overview', label: 'Overview', short: 'Overview', chip: 'OV' },
   { id: 'users', label: 'Users', short: 'Users', chip: 'US' },
   { id: 'masters', label: 'Masters', short: 'Masters', chip: 'MS', superOnly: true },
   { id: 'data', label: 'Raw data', short: 'Data', chip: 'DT', superOnly: true },
+  { id: 'storesettings', label: 'Store settings', short: 'Store', chip: 'SS', superOnly: true },
   { id: 'audit', label: 'Change log', short: 'Log', chip: 'LG' },
   { id: 'reports', label: 'Telegram & Reports', short: 'Telegram', chip: 'TG', superOnly: true },
   { id: 'backup', label: 'Import & backup', short: 'Backup', chip: 'BK', superOnly: true }
@@ -84,6 +86,7 @@ export function App() {
         {shown === 'users' && <Users me={me.username} isSuper={me.super} />}
         {shown === 'masters' && <Masters />}
         {shown === 'data' && <Data />}
+        {shown === 'storesettings' && <StoreSettings />}
         {shown === 'audit' && <Audit />}
         {shown === 'reports' && <Reports />}
         {shown === 'backup' && <Backup />}

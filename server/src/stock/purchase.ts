@@ -3,7 +3,7 @@
  * purchase person, vendors, orders split out of a list, quotations and their
  * approval, and dispatch.
  */
-import { type Db, type Who, StockError, need, one, all, qty, text, log, notify, peopleWith, must, may, nextCode, separate, flag, prodUsers, botToken } from './core.js';
+import { type Db, type Who, StockError, need, one, all, qty, text, log, notify, peopleWith, must, may, nextCode, separate, flag, prodUsers, botToken, quoteBotToken } from './core.js';
 import { itemById, itemQty, scanCode } from './stock.js';
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -281,11 +281,17 @@ export async function order(c: Db, who: Who, id: number): Promise<any> {
   if (!priced) { delete o.total; for (const l of o.lines) { delete l.rate; delete l.last_rate; } return o; }
   o.quotations = await all<any>(c,
     `SELECT q.id, q.vendor_id, v.name AS vendor, v.location AS vendor_location, q.note, q.status, q.created_at, q.updated_at, p.name AS created_by,
+            q.gst_mode, q.gst_pct::float8 AS gst_pct,
             (SELECT json_object_agg(ql.order_line_id, ql.rate::float8) FROM st_quotation_lines ql WHERE ql.quotation_id = q.id) AS rates,
-            (SELECT COALESCE(sum(ql.rate * ol.qty), 0)::float8 FROM st_quotation_lines ql JOIN st_order_lines ol ON ol.id = ql.order_line_id WHERE ql.quotation_id = q.id) AS total,
+            (SELECT COALESCE(sum(ql.rate * ol.qty), 0)::float8 FROM st_quotation_lines ql JOIN st_order_lines ol ON ol.id = ql.order_line_id WHERE ql.quotation_id = q.id) AS amount,
             (SELECT COALESCE(json_agg(json_build_object('id', f.id, 'name', f.name, 'mime', f.mime) ORDER BY f.created_at), '[]'::json) FROM st_files f WHERE f.entity = 'quotation' AND f.entity_id = q.id::text) AS files
        FROM st_quotations q JOIN st_vendors v ON v.id = q.vendor_id JOIN st_people p ON p.id = q.created_by
       WHERE q.order_id = $1 AND q.status <> 'withdrawn' ORDER BY q.id`, [id]);
+  /* What a quotation comes to: its rates times the quantities, and GST on top when the rates are without it. */
+  for (const q of o.quotations) Object.assign(q, quoteSums(q.amount, q.gst_mode, q.gst_pct));
+  /* Parts of this order that were approved on their own, and the order this one is a part of. */
+  o.parts = await all<any>(c, `SELECT c.id, c.code, c.status, v.name AS vendor FROM st_orders c LEFT JOIN st_vendors v ON v.id = c.vendor_id WHERE c.parent_id = $1 ORDER BY c.id`, [id]);
+  o.parent = await one<any>(c, `SELECT p.id, p.code FROM st_orders c JOIN st_orders p ON p.id = c.parent_id WHERE c.id = $1`, [id]);
   return o;
 }
 
@@ -327,17 +333,31 @@ async function activeVendor(c: Db, id: unknown): Promise<any> {
   need(v, 'Choose the vendor.');
   return v;
 }
-function rateMap(rates: unknown, lines: { id: number; name: string }[]): Map<number, number> {
+/** Rates by order line. `some`: a quotation may cover only some of the items; without it every item needs a rate. */
+function rateMap(rates: unknown, lines: { id: number; name: string }[], some = false): Map<number, number> {
   const out = new Map<number, number>();
   for (const l of lines) {
     const v = rates && typeof rates === 'object' ? (rates as any)[l.id] : undefined;
-    need(v !== undefined && v !== null && v !== '', 'Type the rate for ' + l.name + '.');
+    const blank = v === undefined || v === null || v === '';
+    if (blank && some) continue;
+    need(!blank, 'Type the rate for ' + l.name + '.');
     const n = Number(v);
     need(isFinite(n) && n >= 0 && n < 1e10, 'The rate for ' + l.name + ' is not a number.');
     out.set(l.id, Math.round(n * 100) / 100);
   }
+  need(out.size > 0, 'Type the rate of at least one item.');
   return out;
 }
+/** GST slabs a quotation may name when its rates are without GST. */
+export const GST_SLABS = [0, 0.25, 3, 5, 12, 18, 28];
+const r2 = (n: number) => Math.round(n * 100) / 100;
+/** amount: rates times quantities as typed. gst: what GST adds when the rates are without it. total: what is paid. */
+function quoteSums(amount: number, mode: string, pct: number): { amount: number; gst: number; total: number } {
+  const gst = mode === 'excl' ? r2(amount * (Number(pct) || 0) / 100) : 0;
+  return { amount: r2(amount), gst, total: r2(amount + gst) };
+}
+/** The rate an item is bought at, GST included: what goes on the order and into the price history. */
+const landed = (rate: number, mode: string, pct: number) => (mode === 'excl' ? r2(rate * (1 + (Number(pct) || 0) / 100)) : rate);
 const openLines = (c: Db, orderId: number) => all<any>(c,
   `SELECT l.id, l.item_id, l.qty::float8 AS qty, l.list_line_id, i.name, i.item_no, i.unit FROM st_order_lines l JOIN st_items i ON i.id = l.item_id
     WHERE l.order_id = $1 AND l.status <> 'cancelled' ORDER BY l.id`, [orderId]);
@@ -370,7 +390,11 @@ export async function placeOrder(c: Db, who: Who, id: number, b: { vendor_id?: u
   await log(c, who, 'order.place', 'order', id, o.code, { status: 'draft' }, { status: 'approved', vendor: v.name, rates: Object.fromEntries(rates) });
 }
 
-/** Add a quotation, or change one. Allowed until the order is approved; locked from then on. */
+/**
+ * A quotation from one vendor: rates for all of the order's items or only for
+ * some of them, with or without GST. It can be added, changed and withdrawn
+ * until its items are approved.
+ */
 export async function saveQuotation(c: Db, who: Who, orderId: number, b: any): Promise<{ id: number }> {
   must(who, 'purchase');
   const o = await lockOrder(c, orderId);
@@ -383,100 +407,174 @@ export async function saveQuotation(c: Db, who: Who, orderId: number, b: any): P
     need(q, 'That quotation does not exist.', 404);
     await c.query(`UPDATE st_quotations SET status = 'withdrawn', updated_at = now() WHERE id = $1`, [id]);
     await log(c, who, 'quotation.withdraw', 'quotation', id, o.code, undefined, undefined, text(b.reason, 300));
+    if (o.status === 'awaiting') await announce(c, o.id, true);
     return { id };
   }
   const v = await activeVendor(c, b.vendor_id);
-  const rates = rateMap(b.rates, lines);
+  const rates = rateMap(b.rates, lines, true);
   const note = text(b.note, 400);
+  /* The rates include GST, or they are without it and the slab is named. */
+  const mode = b.gst_mode === 'excl' ? 'excl' : 'incl';
+  const pct = mode === 'excl' ? Number(b.gst_pct) : 0;
+  need(mode === 'incl' || GST_SLABS.includes(pct), 'Choose the GST slab: ' + GST_SLABS.join(', ') + ' per cent.');
+  const after = { vendor: v.name, note, gst: mode === 'excl' ? 'without GST, ' + pct + '%' : 'GST included', rates: Object.fromEntries(rates) };
   if (id) {
     const q = await one<any>(c, `SELECT * FROM st_quotations WHERE id = $1 AND order_id = $2 AND status = 'open' FOR UPDATE`, [id, orderId]);
     need(q, 'That quotation does not exist.', 404);
-    const before = { vendor_id: q.vendor_id, note: q.note, rates: Object.fromEntries((await all<any>(c, 'SELECT order_line_id, rate::float8 AS rate FROM st_quotation_lines WHERE quotation_id = $1', [id])).map((x) => [x.order_line_id, x.rate])) };
-    await c.query('UPDATE st_quotations SET vendor_id = $2, note = $3, updated_at = now() WHERE id = $1', [id, v.id, note]);
+    const before = { vendor_id: q.vendor_id, note: q.note, gst: q.gst_mode === 'excl' ? 'without GST, ' + Number(q.gst_pct) + '%' : 'GST included',
+      rates: Object.fromEntries((await all<any>(c, 'SELECT order_line_id, rate::float8 AS rate FROM st_quotation_lines WHERE quotation_id = $1', [id])).map((x) => [x.order_line_id, x.rate])) };
+    await c.query('UPDATE st_quotations SET vendor_id = $2, note = $3, gst_mode = $4, gst_pct = $5, updated_at = now() WHERE id = $1', [id, v.id, note, mode, pct]);
     await c.query('DELETE FROM st_quotation_lines WHERE quotation_id = $1', [id]);
-    await log(c, who, 'quotation.update', 'quotation', id, o.code, before, { vendor_id: v.id, note, rates: Object.fromEntries(rates) });
+    await log(c, who, 'quotation.update', 'quotation', id, o.code, before, after);
   } else {
-    const q = await one<{ id: number }>(c, 'INSERT INTO st_quotations(order_id, vendor_id, note, created_by) VALUES ($1,$2,$3,$4) RETURNING id', [orderId, v.id, note, who.id]);
+    const q = await one<{ id: number }>(c, 'INSERT INTO st_quotations(order_id, vendor_id, note, gst_mode, gst_pct, created_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id', [orderId, v.id, note, mode, pct, who.id]);
     id = q!.id;
-    await log(c, who, 'quotation.add', 'quotation', id, o.code, undefined, { vendor: v.name, note, rates: Object.fromEntries(rates) });
+    await log(c, who, 'quotation.add', 'quotation', id, o.code, undefined, after);
   }
   for (const [lineId, rate] of rates) await c.query('INSERT INTO st_quotation_lines(quotation_id, order_line_id, rate) VALUES ($1,$2,$3)', [id, lineId, rate]);
   const files = (Array.isArray(b.files) ? b.files : []).map(String).slice(0, 10);
   if (files.length) await c.query(`UPDATE st_files SET entity = 'quotation', entity_id = $3 WHERE id = ANY($1::text[]) AND person_id = $2 AND entity = ''`, [files, who.id, String(id)]);
-  /* Changed after it went out: the admins are shown the new figures. */
+  /* Already with the approvers: every quotation of the order goes to them again, as it now stands. */
   if (o.status === 'awaiting') await announce(c, o.id, true);
   return { id };
 }
 
-/** Send the order's quotations for approval. */
-export async function submitOrder(c: Db, who: Who, id: number): Promise<void> {
-  must(who, 'purchase');
+/** Send the order's quotations for approval. `who` is nobody when the order goes by itself (autoSubmit). */
+export async function submitOrder(c: Db, who: Who | null, id: number): Promise<void> {
+  if (who) must(who, 'purchase');
   const o = await lockOrder(c, id);
   need(o.needs_approval, 'This order needs no quotation.', 409);
   need(o.status === 'draft' || o.status === 'sent_back', 'This order was already sent for approval.', 409);
   need(await one(c, `SELECT 1 FROM st_quotations WHERE order_id = $1 AND status = 'open' LIMIT 1`, [id]), 'Add at least one quotation first.');
   await c.query(`UPDATE st_orders SET status = 'awaiting', sent_back_note = NULL WHERE id = $1`, [id]);
-  await log(c, who, 'order.submit', 'order', id, o.code, { status: o.status }, { status: 'awaiting' });
+  await log(c, who, 'order.submit', 'order', id, o.code, { status: o.status }, { status: 'awaiting' }, who ? undefined : 'Sent by itself: its quotations were left unsent');
   await announce(c, id, false);
 }
 
-/** The card the approving admins get: in the app, and on Telegram with buttons. */
-export async function orderCard(c: Db, orderId: number): Promise<{ text: string; buttons: { text: string; callback_data: string }[][]; files: string[] }> {
+/**
+ * Quotations go for approval by themselves. The order page sends them when the
+ * purchase person leaves it; this is for the page that was simply closed: an
+ * order whose quotations have sat untouched for `minutes` is sent. One that
+ * was sent back goes again only once a quotation has been changed since.
+ */
+export async function autoSubmit(c: Db, minutes = 10): Promise<number> {
+  const due = await all<{ id: number }>(c,
+    `SELECT o.id FROM st_orders o
+      WHERE o.needs_approval AND o.status IN ('draft','sent_back')
+        AND (SELECT max(q.updated_at) FROM st_quotations q WHERE q.order_id = o.id AND q.status = 'open') < now() - make_interval(mins => $1)
+        AND (o.status = 'draft' OR (SELECT max(q.updated_at) FROM st_quotations q WHERE q.order_id = o.id AND q.status = 'open') > o.decided_at)
+      ORDER BY o.id`, [minutes]);
+  for (const o of due) await submitOrder(c, null, o.id);
+  return due.length;
+}
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;'));
+interface QuoteCard { id: number; title: string; text: string; button: { text: string; callback_data: string }; photos: string[] }
+/**
+ * What the approving administrators are sent: one message for each quotation
+ * (its vendor, items, rates, GST and total, with its photo and an Approve
+ * button), and a last one for the order with the Send back button.
+ */
+export async function orderCards(c: Db, orderId: number): Promise<{ code: string; quotes: QuoteCard[]; foot: { text: string; buttons: { text: string; callback_data: string }[][] } }> {
   const o = await one<any>(c, `SELECT o.code, p.name AS by FROM st_orders o JOIN st_people p ON p.id = o.created_by WHERE o.id = $1`, [orderId]);
   const lines = await openLines(c, orderId);
-  const qs = await all<any>(c, `SELECT q.id, v.name AS vendor, q.note FROM st_quotations q JOIN st_vendors v ON v.id = q.vendor_id WHERE q.order_id = $1 AND q.status = 'open' ORDER BY q.id`, [orderId]);
-  const e = (s: string) => String(s).replace(/[&<>]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;'));
-  let body = '<b>Quotations for ' + o.code + '</b>\nFrom ' + e(o.by) + '\n\n' + lines.map((l) => '• ' + e(l.name) + ' × ' + l.qty + ' ' + e(l.unit)).join('\n') + '\n';
-  const buttons: { text: string; callback_data: string }[][] = [], files: string[] = [];
+  const qs = await all<any>(c,
+    `SELECT q.id, v.name AS vendor, v.location, q.note, q.gst_mode, q.gst_pct::float8 AS gst_pct FROM st_quotations q JOIN st_vendors v ON v.id = q.vendor_id
+      WHERE q.order_id = $1 AND q.status = 'open' ORDER BY q.id`, [orderId]);
+  const quotes: QuoteCard[] = [];
+  const quoted = new Set<number>();
   let n = 0;
   for (const q of qs) {
     n++;
     const rates = new Map((await all<any>(c, 'SELECT order_line_id, rate::float8 AS rate FROM st_quotation_lines WHERE quotation_id = $1', [q.id])).map((x) => [x.order_line_id, x.rate]));
-    const total = lines.reduce((s, l) => s + (rates.get(l.id) || 0) * l.qty, 0);
-    body += '\n<b>Q' + n + '. ' + e(q.vendor) + ': ' + money(total) + '</b>\n' + lines.map((l) => '   ' + e(l.name) + ' @ ' + money(rates.get(l.id) || 0)).join('\n') + (q.note ? '\n   ' + e(q.note) : '') + '\n';
-    buttons.push([{ text: '✅ Approve Q' + n + ': ' + q.vendor.slice(0, 24) + ' ' + money(total), callback_data: 'ap:' + orderId + ':' + q.id }]);
-    for (const f of await all<{ id: string }>(c, `SELECT id FROM st_files WHERE entity = 'quotation' AND entity_id = $1 AND mime LIKE 'image/%' ORDER BY created_at LIMIT 4`, [String(q.id)])) files.push(f.id + '|Q' + n + ' ' + q.vendor);
+    const mine = lines.filter((l) => rates.has(l.id));
+    for (const l of mine) quoted.add(l.id);
+    const sums = quoteSums(mine.reduce((t, l) => t + rates.get(l.id)! * l.qty, 0), q.gst_mode, q.gst_pct);
+    const title = o.code + ' · quotation ' + n + ' of ' + qs.length + ': ' + q.vendor;
+    const body = '<b>' + esc(o.code) + ' · quotation ' + n + ' of ' + qs.length + '</b>\n<b>' + esc(q.vendor) + '</b>' + (q.location ? ', ' + esc(q.location) : '') + '\nFrom ' + esc(o.by) + '\n\n'
+      + mine.map((l) => '• ' + esc(l.name) + ': ' + l.qty + ' ' + esc(l.unit) + ' × ' + money(rates.get(l.id)!) + ' = ' + money(rates.get(l.id)! * l.qty)).join('\n') + '\n'
+      + (mine.length < lines.length ? '<i>For ' + mine.length + ' of the order\'s ' + lines.length + ' items.</i>\n' : '')
+      + '\n' + (q.gst_mode === 'excl' ? 'Rates without GST: ' + money(sums.amount) + '\nGST ' + q.gst_pct + '%: ' + money(sums.gst) : 'Rates include GST')
+      + '\n<b>Total: ' + money(sums.total) + '</b>' + (q.note ? '\nNote: ' + esc(q.note) : '');
+    const photos = (await all<{ id: string }>(c, `SELECT id FROM st_files WHERE entity = 'quotation' AND entity_id = $1 AND mime LIKE 'image/%' ORDER BY created_at LIMIT 4`, [String(q.id)])).map((f) => f.id);
+    quotes.push({ id: q.id, title, text: body, photos, button: { text: '✅ Approve: ' + q.vendor.slice(0, 26) + ' ' + money(sums.total), callback_data: 'ap:' + orderId + ':' + q.id } });
   }
-  buttons.push([{ text: '↩️ Send back for revision', callback_data: 'sb:' + orderId }]);
-  return { text: body, buttons, files };
+  const bare = lines.filter((l) => !quoted.has(l.id));
+  const foot = '<b>' + esc(o.code) + '</b>: ' + qs.length + (qs.length === 1 ? ' quotation' : ' quotations') + ' above, from ' + esc(o.by) + '.\n\n'
+    + lines.map((l) => '• ' + esc(l.name) + ': ' + l.qty + ' ' + esc(l.unit)).join('\n')
+    + (bare.length ? '\n\n<i>No quotation yet for: ' + bare.map((l) => esc(l.name)).join(', ') + '.</i>' : '')
+    + '\n\nApprove a quotation with the button under it. Each approval settles the items of that quotation.';
+  return { code: o.code, quotes, foot: { text: foot, buttons: [[{ text: '↩️ Send back for revision', callback_data: 'sb:' + orderId }]] } };
 }
 
+/** Which bot quotations go out from: their own if one is set, else the store's; '' when there is none. */
+const quoteBot = (): 'quote' | 'store' | '' => (quoteBotToken() ? 'quote' : botToken() ? 'store' : '');
+
+/**
+ * Tell the approvers: in the app, and on Telegram every quotation of the order
+ * as it now stands. Whatever went out for this order before is marked as
+ * replaced and loses its buttons, so there is always one current set.
+ */
 async function announce(c: Db, orderId: number, changed: boolean): Promise<void> {
   const o = await one<any>(c, 'SELECT code, created_by FROM st_orders WHERE id = $1', [orderId]);
   const to = (await peopleWith(c, 'approver')).filter((id) => id !== o.created_by);
   await notify(c, to, (changed ? 'Quotations changed: ' : 'Quotations to approve: ') + o.code, '', '#/orders/' + orderId, { telegram: false });
-  if (!botToken()) return;
-  const card = await orderCard(c, orderId);
+  const bot = quoteBot();
+  if (!bot) return;
+  /* Messages of this order still waiting to leave are dropped: they are out of date. Those that left are marked. */
+  await c.query(`DELETE FROM st_outbox WHERE sent_at IS NULL AND (note LIKE $1 OR note = $2)`, ['order:' + orderId + ':%', 'orderphoto:' + orderId]);
+  await closeCards(c, orderId, '✏️ <i>Replaced by the newer messages below.</i>');
+  const cards = await orderCards(c, orderId);
+  if (!cards.quotes.length) return;
   const names = await all<{ id: number; username: string }>(c, 'SELECT id, username FROM st_people WHERE id = ANY($1::int[])', [to]);
   const users = new Map(prodUsers().map((u) => [u.username.toLowerCase(), u]));
+  const put = (chat: string, method: string, payload: object, note: string) =>
+    c.query(`INSERT INTO st_outbox(chat_id, method, payload, note, bot) VALUES ($1,$2,$3,$4,$5)`, [chat, method, JSON.stringify(payload), note, bot]);
   for (const n of names) {
     const u = users.get(n.username);
-    if (!u || !u.chatId) continue;
-    for (const f of card.files) {
-      const [fileId, caption] = f.split('|');
-      await c.query(`INSERT INTO st_outbox(chat_id, method, payload, note) VALUES ($1,'sendPhoto',$2,'photo')`, [u.chatId, JSON.stringify({ file: fileId, caption })]);
+    if (!u || !u.active || !u.chatId) continue;
+    const mark = (kind: string) => 'order:' + orderId + ':' + n.id + ':' + kind;
+    for (const q of cards.quotes) {
+      const keys = { parse_mode: 'HTML', reply_markup: { inline_keyboard: [[q.button]] } };
+      /* More photos than one: the others go first, plain; the message itself carries one photo, the text and the button. */
+      for (const f of q.photos.slice(1)) await put(u.chatId, 'sendPhoto', { file: f, caption: q.title }, 'orderphoto:' + orderId);
+      if (q.photos.length && q.text.length <= 900) await put(u.chatId, 'sendPhoto', { file: q.photos[0], caption: q.text, ...keys }, mark('photo'));
+      else {
+        /* Too long for a photo's caption (Telegram allows 1024 characters): the photo, then the text. */
+        if (q.photos.length) await put(u.chatId, 'sendPhoto', { file: q.photos[0], caption: q.title }, 'orderphoto:' + orderId);
+        await put(u.chatId, 'sendMessage', { text: q.text, ...keys }, mark('text'));
+      }
     }
-    await c.query(`INSERT INTO st_outbox(chat_id, payload, note) VALUES ($1,$2,$3)`,
-      [u.chatId, JSON.stringify({ text: (changed ? '✏️ <i>Changed</i>\n' : '') + card.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: card.buttons } }), 'order:' + orderId + ':' + n.id]);
+    await put(u.chatId, 'sendMessage', { text: (changed ? '✏️ <i>Changed</i>\n' : '') + cards.foot.text, parse_mode: 'HTML', reply_markup: { inline_keyboard: cards.foot.buttons } }, mark('text'));
   }
 }
 
-/** Every Telegram message this order went out as now says how it ended, and loses its buttons. */
+/** Every Telegram message this order went out as now says how it ended, and loses its buttons. They are then forgotten. */
 async function closeCards(c: Db, orderId: number, line: string): Promise<void> {
-  if (!botToken()) return;
-  const card = await orderCard(c, orderId).catch(() => null);
-  for (const m of await all<any>(c, 'SELECT chat_id, message_id FROM st_tg_messages WHERE order_id = $1', [orderId])) {
-    await c.query(`INSERT INTO st_outbox(chat_id, method, payload, note) VALUES ($1,'editMessageText',$2,'close')`,
-      [m.chat_id, JSON.stringify({ message_id: Number(m.message_id), text: (card ? card.text + '\n' : '') + line, parse_mode: 'HTML', reply_markup: { inline_keyboard: [] } })]);
+  const o = await one<{ code: string }>(c, 'SELECT code FROM st_orders WHERE id = $1', [orderId]);
+  for (const m of await all<any>(c, 'SELECT chat_id, message_id, kind, bot, body FROM st_tg_messages WHERE order_id = $1 ORDER BY id', [orderId])) {
+    const text = (m.body || '<b>' + esc(o!.code) + '</b>') + '\n\n' + line;
+    const payload = m.kind === 'photo'
+      ? { message_id: Number(m.message_id), caption: text.slice(0, 1020), parse_mode: 'HTML', reply_markup: { inline_keyboard: [] } }
+      : { message_id: Number(m.message_id), text, parse_mode: 'HTML', reply_markup: { inline_keyboard: [] } };
+    await c.query(`INSERT INTO st_outbox(chat_id, method, payload, note, bot) VALUES ($1,$2,$3,'close',$4)`,
+      [m.chat_id, m.kind === 'photo' ? 'editMessageCaption' : 'editMessageText', JSON.stringify(payload), m.bot]);
   }
+  await c.query('DELETE FROM st_tg_messages WHERE order_id = $1', [orderId]);
 }
 
 /**
- * An admin decides: approve one quotation, or send the order back. It can be
- * decided once: whoever comes second, in the app or on Telegram, is told it
+ * An admin decides: approve a quotation, or send the order back. Each thing can
+ * be decided once: whoever comes second, in the app or on Telegram, is told it
  * is already done.
+ *
+ * A quotation that covers every item settles the whole order, as it always
+ * did. One that covers only some of the items settles those: they leave as an
+ * order of their own for that vendor, with the next order number, and what is
+ * left stays here, still waiting, so that several quotations can be approved
+ * for one order.
  */
-export async function decideOrder(c: Db, who: Who, id: number, b: { action?: unknown; quotation_id?: unknown; note?: unknown }): Promise<{ status: string; line: string }> {
+export async function decideOrder(c: Db, who: Who, id: number, b: { action?: unknown; quotation_id?: unknown; note?: unknown }): Promise<{ status: string; line: string; part?: { id: number; code: string } }> {
   must(who, 'approver');
   const o = await lockOrder(c, id);
   if (o.status !== 'awaiting') {
@@ -484,32 +582,72 @@ export async function decideOrder(c: Db, who: Who, id: number, b: { action?: unk
     throw new StockError(409, o.status === 'sent_back' ? o.code + ' was already sent back by ' + by + '.' : o.code + ' was already decided by ' + by + '.');
   }
   await separate(c, who, o.created_by, 'You made this order, so someone else has to approve it.', o.code);
-  const e = (s: string) => String(s).replace(/[&<>]/g, (ch) => (ch === '&' ? '&amp;' : ch === '<' ? '&lt;' : '&gt;'));
   if (b.action === 'send_back') {
     const note = text(b.note, 400);
     need(note, 'Say what should be revised.');
-    await closeCards(c, id, '↩️ <b>Sent back by ' + e(who.name) + '</b>: ' + e(note));
+    await closeCards(c, id, '↩️ <b>Sent back by ' + esc(who.name) + '</b>: ' + esc(note));
     await c.query(`UPDATE st_orders SET status = 'sent_back', decided_by = $2, decided_at = now(), sent_back_note = $3 WHERE id = $1`, [id, who.id, note]);
-    await c.query('DELETE FROM st_tg_messages WHERE order_id = $1', [id]);
     await log(c, who, 'order.send_back', 'order', id, o.code, { status: 'awaiting' }, { status: 'sent_back' }, note);
     await notify(c, [o.created_by], o.code + ' sent back for revision', note, '#/orders/' + id);
     return { status: 'sent_back', line: o.code + ' sent back.' };
   }
   need(b.action === 'approve', 'Choose to approve or to send back.');
-  const q = await one<any>(c, `SELECT q.*, v.name AS vendor FROM st_quotations q JOIN st_vendors v ON v.id = q.vendor_id WHERE q.id = $1 AND q.order_id = $2 AND q.status = 'open' FOR UPDATE OF q`, [Number(b.quotation_id) || 0, id]);
-  need(q, 'Choose one of the quotations.');
+  const q = await one<any>(c, `SELECT q.*, v.name AS vendor FROM st_quotations q JOIN st_vendors v ON v.id = q.vendor_id WHERE q.id = $1 AND q.status = 'open' FOR UPDATE OF q`, [Number(b.quotation_id) || 0]);
+  if (q && q.order_id !== id) {
+    /* Its items were approved a moment ago and left as an order of their own. */
+    const now = await one<any>(c, 'SELECT o.code, p.name AS by FROM st_orders o LEFT JOIN st_people p ON p.id = o.decided_by WHERE o.id = $1', [q.order_id]);
+    throw new StockError(409, 'That quotation was already decided' + (now && now.by ? ' by ' + now.by : '') + '.');
+  }
+  if (!q) {
+    const was = await one<any>(c, `SELECT q.status, o.code, p.name AS by FROM st_quotations q JOIN st_orders o ON o.id = q.order_id LEFT JOIN st_people p ON p.id = o.decided_by WHERE q.id = $1`, [Number(b.quotation_id) || 0]);
+    throw new StockError(was ? 409 : 400, was && was.status !== 'withdrawn' ? 'That quotation was already decided' + (was.by ? ' by ' + was.by : '') + '.' : 'Choose one of the quotations.');
+  }
   const lines = await openLines(c, id);
   const rates = new Map((await all<any>(c, 'SELECT order_line_id, rate::float8 AS rate FROM st_quotation_lines WHERE quotation_id = $1', [q.id])).map((x) => [x.order_line_id, x.rate]));
-  need(lines.every((l) => rates.has(l.id)), 'That quotation has no rate for some items. Send it back for revision.', 409);
-  await closeCards(c, id, '✅ <b>Approved by ' + e(who.name) + '</b>: ' + e(q.vendor));
-  /* Quotations first: once the order is approved they can no longer be touched. */
-  await c.query(`UPDATE st_quotations SET status = CASE WHEN id = $2 THEN 'selected' ELSE 'passed' END, updated_at = now() WHERE order_id = $1 AND status = 'open'`, [id, q.id]);
-  for (const l of lines) await c.query('UPDATE st_order_lines SET rate = $2 WHERE id = $1', [l.id, rates.get(l.id)]);
-  await c.query(`UPDATE st_orders SET status = 'approved', vendor_id = $2, quotation_id = $3, decided_by = $4, decided_at = now() WHERE id = $1`, [id, q.vendor_id, q.id, who.id]);
-  await recordPrices(c, o, { id: q.vendor_id, name: q.vendor }, who.name);
-  await log(c, who, 'order.approve', 'order', id, o.code, { status: 'awaiting' }, { status: 'approved', quotation_id: q.id, vendor: q.vendor, rates: Object.fromEntries(rates) });
-  await notify(c, [o.created_by], o.code + ' approved: ' + q.vendor, 'By ' + who.name + '. Enter the dispatch details when it is sent.', '#/orders/' + id);
-  return { status: 'approved', line: o.code + ' approved: ' + q.vendor + '.' };
+  const mine = lines.filter((l) => rates.has(l.id));
+  need(mine.length > 0, 'That quotation has no rate for any item of the order. Send it back for revision.', 409);
+  const whole = mine.length === lines.length;
+  const bought = Object.fromEntries(mine.map((l) => [l.id, landed(rates.get(l.id)!, q.gst_mode, q.gst_pct)]));
+  const gst = q.gst_mode === 'excl' ? 'without GST, ' + Number(q.gst_pct) + '%' : 'GST included';
+
+  if (whole) {
+    await closeCards(c, id, '✅ <b>Approved by ' + esc(who.name) + '</b>: ' + esc(q.vendor));
+    /* Quotations first: once the order is approved they can no longer be touched. */
+    await c.query(`UPDATE st_quotations SET status = CASE WHEN id = $2 THEN 'selected' ELSE 'passed' END, updated_at = now() WHERE order_id = $1 AND status = 'open'`, [id, q.id]);
+    for (const l of mine) await c.query('UPDATE st_order_lines SET rate = $2 WHERE id = $1', [l.id, bought[l.id]]);
+    await c.query(`UPDATE st_orders SET status = 'approved', vendor_id = $2, quotation_id = $3, decided_by = $4, decided_at = now() WHERE id = $1`, [id, q.vendor_id, q.id, who.id]);
+    await recordPrices(c, o, { id: q.vendor_id, name: q.vendor }, who.name);
+    await log(c, who, 'order.approve', 'order', id, o.code, { status: 'awaiting' }, { status: 'approved', quotation_id: q.id, vendor: q.vendor, gst, rates: Object.fromEntries(rates), bought });
+    await notify(c, [o.created_by], o.code + ' approved: ' + q.vendor, 'By ' + who.name + '. Enter the dispatch details when it is sent.', '#/orders/' + id);
+    return { status: 'approved', line: o.code + ' approved: ' + q.vendor + '.' };
+  }
+
+  /* Only some of the items: they become an order of their own for this vendor. */
+  const code = await nextCode(c, 'PO');
+  const part = (await one<{ id: number }>(c,
+    `INSERT INTO st_orders(code, created_by, created_at, needs_approval, status, parent_id) VALUES ($1,$2,$3,true,'awaiting',$4) RETURNING id`, [code, o.created_by, o.created_at, id]))!.id;
+  const ids = mine.map((l) => l.id);
+  await closeCards(c, id, '✅ <b>' + esc(who.name) + ' approved ' + esc(q.vendor) + '</b> for ' + mine.map((l) => esc(l.name)).join(', ') + ' (now ' + esc(code) + ').');
+  /* The other quotations lose these items; one left with nothing was not chosen. */
+  await c.query(`DELETE FROM st_quotation_lines WHERE order_line_id = ANY($1::int[]) AND quotation_id <> $2`, [ids, q.id]);
+  await c.query(`UPDATE st_quotations x SET status = 'passed', updated_at = now()
+                  WHERE x.order_id = $1 AND x.status = 'open' AND x.id <> $2 AND NOT EXISTS (SELECT 1 FROM st_quotation_lines l WHERE l.quotation_id = x.id)`, [id, q.id]);
+  await c.query('UPDATE st_order_lines SET order_id = $2 WHERE id = ANY($1::int[])', [ids, part]);
+  await c.query(`UPDATE st_quotations SET order_id = $2, status = 'selected', updated_at = now() WHERE id = $1`, [q.id, part]);
+  for (const l of mine) await c.query('UPDATE st_order_lines SET rate = $2 WHERE id = $1', [l.id, bought[l.id]]);
+  await c.query(`UPDATE st_orders SET status = 'approved', vendor_id = $2, quotation_id = $3, decided_by = $4, decided_at = now() WHERE id = $1`, [part, q.vendor_id, q.id, who.id]);
+  await recordPrices(c, { id: part, code }, { id: q.vendor_id, name: q.vendor }, who.name);
+  await log(c, who, 'order.approve_part', 'order', part, code, { part_of: o.code, status: 'awaiting' },
+    { status: 'approved', quotation_id: q.id, vendor: q.vendor, gst, items: mine.map((l) => l.item_no), rates: Object.fromEntries(rates), bought });
+  await log(c, who, 'order.part_left', 'order', id, o.code, { items: lines.map((l) => l.item_no) }, { items: lines.filter((l) => !rates.has(l.id)).map((l) => l.item_no), went_to: code });
+  await notify(c, [o.created_by], code + ' approved: ' + q.vendor, 'Part of ' + o.code + ', by ' + who.name + '. Enter the dispatch details when it is sent.', '#/orders/' + part);
+  /* What is left: its quotations go to the approvers again, or, with none left, it is back with purchase. */
+  if (await one(c, `SELECT 1 FROM st_quotations WHERE order_id = $1 AND status = 'open' LIMIT 1`, [id])) await announce(c, id, true);
+  else {
+    await c.query(`UPDATE st_orders SET status = 'draft' WHERE id = $1`, [id]);
+    await notify(c, [o.created_by], o.code + ': some items still need a quotation', 'The rest was approved as ' + code + '.', '#/orders/' + id);
+  }
+  return { status: 'approved', line: code + ' approved: ' + q.vendor + ' (part of ' + o.code + ').', part: { id: part, code } };
 }
 
 /** The order is on its way: when, from where, on which vehicle, and how much of each item is actually being sent. */

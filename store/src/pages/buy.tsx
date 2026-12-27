@@ -1,6 +1,6 @@
 /* Buying: the lists waiting to be ordered, orders with their quotations,
    approval and dispatch, and the vendors. */
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { api, when, day, num, money, isoDay, type Uploaded } from '../api';
 import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemSearch, FilePick, Files, Tabs, KV,
@@ -144,7 +144,8 @@ export function Orders() {
   const options: [string, string][] = approving ? [['approve', 'To approve'], ['decided', 'Decided']]
     : buying ? [['hand', 'In hand'], ['way', 'On the way'], ['done', 'Done']] : [['way', 'On the way'], ['done', 'Done']];
   const [tab, setTab] = useState<string>(options[0][0]);
-  const st = useLoad<{ orders: any[] }>('/orders?status=' + GROUPS[tab], [s.unread]);
+  /* read again when alerts arrive, and when the count of orders waiting on this person moves (one was just sent or decided) */
+  const st = useLoad<{ orders: any[] }>('/orders?status=' + GROUPS[tab], [s.unread, (s.badges || {}).orders]);
   const list = st.data?.orders || [];
   const wide = useWide();
   const nothing = tab === 'approve' ? 'Nothing is waiting for your approval.' : tab === 'hand' ? 'No orders in hand.' : 'Nothing here.';
@@ -188,6 +189,19 @@ export function OrderView(p: { id: number }) {
   const [closing, setClosing] = useState<any>(null);
   const o = st.data?.order;
   const done = () => { st.reload(); s.refresh(); };
+  /* Quotations go for approval by themselves when the purchase person leaves this page (or closes the tab). `auto`
+     holds the order while it has quotations that have not gone out; the server sends any that slip through. */
+  const auto = useRef<{ id: number; code: string } | null>(null);
+  useEffect(() => {
+    const send = () => {
+      const a = auto.current;
+      if (!a) return;
+      auto.current = null;
+      api.post(`/orders/${a.id}/submit`, {}).then(() => toast(a.code + ' sent for approval'), () => undefined);
+    };
+    window.addEventListener('pagehide', send);
+    return () => { window.removeEventListener('pagehide', send); send(); };
+  }, []);
   if (!o) return <Page title="Order" back><Loading state={st} /></Page>;
 
   const buyer = can('purchase');
@@ -200,7 +214,13 @@ export function OrderView(p: { id: number }) {
   const own = o.created_by_id === s.me.id && !can('control');
   const deciding = can('approver') && o.status === 'awaiting';
   const canCancel = buyer && !['received', 'cancelled'].includes(o.status) && !o.lines.some((l: any) => l.received > 0);
-  const lowest = open.length > 1 ? Math.min(...open.map((q) => q.total)) : -1;
+  /* "Lowest total" only means something among quotations for the same items. */
+  const cover = (q: any) => Object.keys(q.rates || {}).map(Number).sort((a, b) => a - b).join(',');
+  const lowestOf = (q: any) => { const same = open.filter((x) => cover(x) === cover(q)); return same.length > 1 && q.total === Math.min(...same.map((x) => x.total)); };
+  const covered = (q: any) => live.filter((l) => q.rates && q.rates[l.id] != null);
+  const unsent = buyer && o.needs_approval && open.length > 0
+    && (o.status === 'draft' || (o.status === 'sent_back' && open.some((q) => new Date(q.updated_at).getTime() > new Date(o.decided_at).getTime())));
+  auto.current = unsent ? { id: o.id, code: o.code } : null;
   const approving = open.find((q) => q.id === approveId);
   const closable = (l: any) => buyer && o.status === 'dispatched' && l.status === 'open' && l.revised_qty - l.received > 0;
   const lineState = (l: any) => (l.status === 'received' ? 'Received' : l.status === 'cancelled' ? (l.received > 0 ? 'Balance closed' : 'Not coming') : '');
@@ -232,13 +252,17 @@ export function OrderView(p: { id: number }) {
       { head: 'Quantity', num: true, val: (l) => Number(l.qty) || 0, cell: (l) => <>{num(l.qty)} <span className="mute">{l.unit}</span></> },
       { head: 'Last rate', num: true, hide: !lastRates, val: (l) => (l.last_rate != null ? Number(l.last_rate) : null), cell: (l) => (l.last_rate != null ? money(l.last_rate) : none) },
       { head: 'Rate', num: true, val: (l) => (rate(l) != null ? Number(rate(l)) : null),
-        cell: (l) => { const r = rate(l); return r == null ? <span className="neg">no rate</span> : <><span className="fig">{money(r)}</span>{l.last_rate != null && r > l.last_rate ? <div className="small neg">above last rate</div> : null}</>; } }
+        cell: (l) => { const r = rate(l); return r == null ? <span className="neg">no rate</span> : <><span className="fig">{money(r)}</span>{l.last_rate != null && r > l.last_rate ? <div className="small neg">above last rate</div> : null}</>; } },
+      { head: 'Amount', num: true, val: (l) => (rate(l) != null ? Number(rate(l)) * l.qty : null), cell: (l) => (rate(l) != null ? money(Number(rate(l)) * l.qty) : none) }
     ];
   };
-  const submit = () => act.run(() => api.post(`/orders/${o.id}/submit`, {}), 'Sent for approval').then(done);
+  const submit = () => { auto.current = null; return act.run(() => api.post(`/orders/${o.id}/submit`, {}), 'Sent for approval').then(done); };
   const remove = (q: any) => act.run(() => api.post(`/orders/${o.id}/quotation`, { id: q.id, withdraw: true }), 'Quotation removed').then(() => { setRemoving(0); done(); });
   /* Someone else may have decided in the meantime: the message is shown, and the page shows how it stands. */
-  const approve = () => act.run(() => api.post(`/orders/${o.id}/decide`, { action: 'approve', quotation_id: approveId }), o.code + ' approved').then(() => { setApproveId(0); done(); });
+  const approve = () => act.run(async () => {
+    const r = await api.post<{ line: string }>(`/orders/${o.id}/decide`, { action: 'approve', quotation_id: approveId });
+    toast(r.line);
+  }).then(() => { setApproveId(0); done(); });
 
   return (
     <Page title={o.code} sub={o.vendor ? place(o) : 'No vendor yet'} back>
@@ -257,6 +281,7 @@ export function OrderView(p: { id: number }) {
         </KV>
         <KV k="Made by">{o.created_by}, {when(o.created_at)}</KV>
         {o.total > 0 ? <KV k="Total">{money(o.total)}</KV> : null}
+        {o.parent ? <KV k="Part of"><button className="link" onClick={() => go('#/orders/' + o.parent.id)}>{o.parent.code}</button></KV> : null}
         {locked && o.decided_by ? <KV k="Approved by">{o.decided_by}, {when(o.decided_at)}</KV> : null}
         {o.expected_on ? (
           <>
@@ -295,10 +320,23 @@ export function OrderView(p: { id: number }) {
 
       {buyer && o.status === 'draft' && !o.needs_approval ? <PlaceForm order={o} lines={live} onDone={done} /> : null}
 
+      {(o.parts || []).length ? (
+        <Card title="Parts already approved" sub="Each approved quotation became an order of its own for its vendor">
+          <Grid rows={o.parts} rowKey={(x: any) => x.id} onOpen={(x: any) => go('#/orders/' + x.id)}
+            cols={[
+              { head: 'Order', cell: (x: any) => <span className="code">{x.code}</span>, nowrap: true },
+              { head: 'Vendor', cell: (x: any) => <b>{x.vendor || none}</b> },
+              { head: 'Status', cell: (x: any) => <Badge tone={statusTone(x.status)}>{statusWord(x.status)}</Badge>, nowrap: true }
+            ]}
+            phone={(x: any) => <Row onClick={() => go('#/orders/' + x.id)} title={<><span className="code">{x.code}</span> {x.vendor}</>} right={<Badge tone={statusTone(x.status)}>{statusWord(x.status)}</Badge>} />} />
+        </Card>
+      ) : null}
+
       {o.needs_approval && o.quotations ? (
         <Card title="Quotations">
-          {o.status === 'awaiting' && (buyer || !deciding || own) ? <div className="alert warn">Waiting for approval.{buyer ? ' You can still change the quotations; the approvers are shown the new figures.' : ''}</div> : null}
-          {deciding && !own && !buyer ? <div className="alert">Approve one quotation, or send the order back for revision.</div> : null}
+          {unsent ? <div className="alert">{o.status === 'sent_back' ? 'These quotations go for approval again' : 'These quotations go for approval'} by themselves when you leave this page. Add the others first if there are more.</div> : null}
+          {o.status === 'awaiting' && (buyer || !deciding || own) ? <div className="alert warn">Waiting for approval.{buyer ? ' You can still add or change quotations until one is approved; each change sends all of them to the approvers again.' : ''}</div> : null}
+          {deciding && !own && !buyer ? <div className="alert">Approve a quotation, or send the order back for revision. A quotation for only some of the items settles those items; the rest stays here for its own approval.</div> : null}
           {locked ? <div className="alert ok">{o.decided_by ? 'Approved by ' + o.decided_by + '. ' : ''}The quotations are locked.</div> : null}
           {deciding && own ? <div className="alert">You made this order, so someone else has to approve it.</div> : null}
           {quotes.map((q) => (
@@ -310,11 +348,12 @@ export function OrderView(p: { id: number }) {
                 </div>
                 <div style={{ textAlign: 'right', flex: 'none' }}>
                   <div className="fig" style={{ fontSize: 20 }}>{money(q.total)}</div>
-                  {q.status === 'selected' ? <Badge tone="ok">Approved</Badge> : q.status === 'passed' ? <Badge>Not chosen</Badge> : q.total === lowest ? <Badge tone="info">Lowest total</Badge> : null}
+                  <div className="mute small">{q.gst_mode === 'excl' ? money(q.amount) + ' + GST ' + num(q.gst_pct) + '% ' + money(q.gst) : 'GST included'}</div>
+                  {q.status === 'selected' ? <Badge tone="ok">Approved</Badge> : q.status === 'passed' ? <Badge>Not chosen</Badge> : lowestOf(q) ? <Badge tone="info">Lowest total</Badge> : null}
                 </div>
               </div>
-              <Grid rows={o.lines.filter((l: any) => (q.rates && q.rates[l.id] != null) || l.status !== 'cancelled')} rowKey={(l) => l.id} cols={rateCols(q)}
-                tone={(l) => (q.rates && q.rates[l.id] != null ? undefined : 'red')}
+              {q.status === 'open' && covered(q).length < live.length ? <div className="mute small">For {covered(q).length} of the order's {live.length} items. Approving it settles these; the rest stays for another quotation.</div> : null}
+              <Grid rows={o.lines.filter((l: any) => q.rates && q.rates[l.id] != null)} rowKey={(l) => l.id} cols={rateCols(q)}
                 phone={(l) => {
                 const r = q.rates ? q.rates[l.id] : undefined;
                 if (r == null) return <div className="small neg">{l.name}: no rate</div>;
@@ -349,7 +388,7 @@ export function OrderView(p: { id: number }) {
       ) : null}
 
       {buyer && o.needs_approval && (o.status === 'draft' || o.status === 'sent_back')
-        ? <Btn big block kind="primary" busy={act.busy} disabled={!open.length} onClick={submit}>{o.status === 'sent_back' ? 'Send for approval again' : 'Send for approval'}</Btn> : null}
+        ? <Btn big block kind="primary" busy={act.busy} disabled={!open.length} onClick={submit}>{o.status === 'sent_back' ? 'Send for approval again now' : 'Send for approval now'}</Btn> : null}
       {deciding && !own ? <Btn big block kind="ghost" onClick={() => setSheet('send_back')}>Send back for revision</Btn> : null}
 
       {buyer && o.status === 'approved' ? <DispatchForm order={o} lines={live} onDone={done} /> : null}
@@ -359,7 +398,10 @@ export function OrderView(p: { id: number }) {
       {approving ? (
         <Sheet title="Approve this quotation?" onClose={() => setApproveId(0)}
           foot={<Btn big block kind="ok" busy={act.busy} onClick={approve}>Yes, approve {approving.vendor}</Btn>}>
-          <div className="alert">{o.code}: {approving.vendor} at {money(approving.total)}. Once approved, it cannot be changed.</div>
+          <div className="alert">{o.code}: {approving.vendor} at {money(approving.total)}{approving.gst_mode === 'excl' ? ' (with GST ' + num(approving.gst_pct) + '%)' : ' (GST included)'}. Once approved, it cannot be changed.</div>
+          {covered(approving).length < live.length ? (
+            <div className="alert warn">This quotation is for {covered(approving).map((l) => l.name).join(', ')} only. These items become an order of their own for {approving.vendor}, with the next order number; the rest of {o.code} stays here, waiting for its own approval.</div>
+          ) : null}
         </Sheet>
       ) : null}
       {sheet === 'send_back' && deciding ? (
@@ -401,7 +443,7 @@ function VendorSelect(p: { value: number; onChange: (id: number) => void }) {
 }
 
 /** A rate for every item of the order. On a page (`grid`) the items are lines with the box at the right; in a pop-up they stay cards. */
-function Rates(p: { lines: any[]; value: Record<number, string>; onChange: (v: Record<number, string>) => void; grid?: boolean }) {
+function Rates(p: { lines: any[]; value: Record<number, string>; onChange: (v: Record<number, string>) => void; grid?: boolean; some?: boolean }) {
   const card = (l: any) => {
         const v = p.value[l.id] || '';
         return (
@@ -410,7 +452,7 @@ function Rates(p: { lines: any[]; value: Record<number, string>; onChange: (v: R
               <div className="line-n">{l.name}</div>
               <div className="fig" style={{ flex: 'none' }}>{num(l.qty)} <small className="mute">{l.unit}</small></div>
             </div>
-            <Field label={'Rate per ' + l.unit}
+            <Field label={'Rate per ' + l.unit + (p.some ? ' (leave empty if not quoted)' : '')}
               hint={l.last_rate != null ? <>Last bought at {money(l.last_rate)}{okRate(v) && Number(v) > l.last_rate ? <span className="neg"> · above last rate</span> : null}</> : undefined}>
               <Qty value={v} onChange={(x) => p.onChange({ ...p.value, [l.id]: x })} decimals unit="₹" placeholder="0.00" />
             </Field>
@@ -455,6 +497,18 @@ function PlaceForm(p: { order: any; lines: any[]; onDone: () => void }) {
   );
 }
 
+const SLABS = [0, 5, 12, 18, 28];
+/** What a quotation comes to: its rates times the quantities, GST on top when the rates are without it. */
+const quoteSum = (lines: any[], rates: Record<number, string>, mode: string, pct: number) => {
+  const amount = sum(lines, rates), gst = mode === 'excl' ? Math.round(amount * pct) / 100 : 0;
+  return { amount, gst, total: amount + gst };
+};
+
+/**
+ * One vendor's quotation: rates for all of the order's items or only for some
+ * (an item whose rate is left empty is not part of it), with GST included in
+ * the rates or added on top at a slab.
+ */
 function QuoteSheet(p: { order: any; lines: any[]; q: any; onClose: () => void; onDone: () => void }) {
   const q = p.q;
   const [vendor, setVendor] = useState<number>(q.vendor_id || 0);
@@ -463,22 +517,55 @@ function QuoteSheet(p: { order: any; lines: any[]; q: any; onClose: () => void; 
     for (const l of p.lines) { const r = q.rates ? q.rates[l.id] : undefined; if (r != null) out[l.id] = String(r); }
     return out;
   });
+  const [mode, setMode] = useState<'incl' | 'excl'>(q.gst_mode === 'excl' ? 'excl' : 'incl');
+  const [pct, setPct] = useState<number>(q.gst_mode === 'excl' ? Number(q.gst_pct) : 18);
   const [note, setNote] = useState<string>(q.note || '');
   const [files, setFiles] = useState<Uploaded[]>([]);
   const act = useAct();
-  const ready = vendor > 0 && p.lines.every((l) => okRate(rates[l.id]));
-  const save = () => act.run(() => api.post(`/orders/${p.order.id}/quotation`, { id: q.id, vendor_id: vendor, rates, note, files: files.map((f) => f.id) }), 'Quotation saved')
-    .then((ok) => { if (ok) p.onDone(); });
+  const typed = p.lines.filter((l) => (rates[l.id] || '').trim() !== '');
+  const ready = vendor > 0 && typed.length > 0 && typed.every((l) => okRate(rates[l.id]));
+  const sums = quoteSum(typed, rates, mode, pct);
+  const save = () => act.run(() => api.post(`/orders/${p.order.id}/quotation`, {
+    id: q.id, vendor_id: vendor, rates: Object.fromEntries(typed.map((l) => [l.id, rates[l.id]])), gst_mode: mode, gst_pct: mode === 'excl' ? pct : 0, note, files: files.map((f) => f.id)
+  }), 'Quotation saved').then((ok) => { if (ok) p.onDone(); });
   return (
-    <Sheet title={q.id ? 'Change the quotation' : 'Add a quotation'} onClose={p.onClose}
-      foot={<Btn big block kind="primary" busy={act.busy} disabled={!ready} onClick={save}>Save the quotation{ready ? ' · ' + money(sum(p.lines, rates)) : ''}</Btn>}>
+    <Sheet wide title={q.id ? 'Change the quotation' : 'Add a quotation'} onClose={p.onClose}
+      foot={<Btn big block kind="primary" busy={act.busy} disabled={!ready} onClick={save}>Save the quotation{ready ? ' · ' + money(sums.total) : ''}</Btn>}>
       <VendorSelect value={vendor} onChange={setVendor} />
-      <Rates lines={p.lines} value={rates} onChange={setRates} />
+      {p.lines.length > 1 ? <div className="mute small">Type a rate for each item this vendor quoted. An item left empty is not part of this quotation; another quotation can cover it.</div> : null}
+      <Rates grid some={p.lines.length > 1} lines={p.lines} value={rates} onChange={setRates} />
+      <div className="fld">
+        <span>GST</span>
+        <div className="secttiles">
+          <button type="button" className={'sect' + (mode === 'incl' ? ' on' : '')} onClick={() => setMode('incl')}>Rates include GST</button>
+          <button type="button" className={'sect' + (mode === 'excl' ? ' on' : '')} onClick={() => setMode('excl')}>Rates are without GST</button>
+        </div>
+      </div>
+      {mode === 'excl' ? (
+        <div className="fld">
+          <span>GST slab</span>
+          <div className="secttiles">
+            {SLABS.map((x) => <button type="button" key={x} className={'sect' + (pct === x ? ' on' : '')} onClick={() => setPct(x)}>{x}%</button>)}
+          </div>
+        </div>
+      ) : null}
+      {typed.length ? (
+        <div className="sumbox" role="status">
+          {mode === 'excl' ? (
+            <>
+              <div><span>Amount without GST</span><b>{money(sums.amount)}</b></div>
+              <div><span>GST {pct}%</span><b>{money(sums.gst)}</b></div>
+            </>
+          ) : <div><span>GST</span><b>included in the rates</b></div>}
+          <div className="tot"><span>Total to pay{typed.length < p.lines.length ? ' for ' + typed.length + ' of ' + p.lines.length + ' items' : ''}</span><b>{money(sums.total)}</b></div>
+        </div>
+      ) : null}
       <Field label="Note (optional)"><input className="inp" value={note} maxLength={400} onChange={(e) => setNote(e.target.value)} placeholder="Delivery time, payment terms" /></Field>
       <div className="fld">
         <span className="fld-l">Photos of the quotation</span>
         {q.files && q.files.length ? <Files files={q.files} /> : null}
         <FilePick kind="quotation" files={files} onChange={setFiles} />
+        <small className="hint">The first photo goes to the approvers with the quotation.</small>
       </div>
     </Sheet>
   );

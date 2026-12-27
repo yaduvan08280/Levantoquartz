@@ -32,7 +32,9 @@ async function call(method: 'GET' | 'POST', path: string, body?: unknown, rid?: 
   const send = () => fetch('/api/store' + path, {
     method,
     headers: { Authorization: 'Bearer ' + token(), ...(method === 'POST' ? { 'Content-Type': 'application/json', 'X-Request-Id': rid! } : {}) },
-    body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined
+    body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+    /* a small save still leaves when the tab is being closed (the browser allows this up to 64 KB) */
+    keepalive: method === 'POST' && JSON.stringify(body ?? {}).length < 50000
   });
   let res: Response;
   try { res = await send(); } catch { throw new ApiError(0, 'No connection. Check the network and try again.'); }
