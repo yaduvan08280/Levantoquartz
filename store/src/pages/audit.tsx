@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api, when, day, num, money } from '../api';
 import {
-  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, Qty, Tabs, KV, ItemSearch,
+  Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, Qty, Tabs, KV, ItemSearch, UNITS,
   useLoad, useAct, useCan, go, toast
 } from '../ui';
 import { Grid, useWide } from '../grid';
@@ -603,7 +603,7 @@ function Opening(p: { scrap: any; onClose: () => void; onDone: () => void }) {
 
 function AddScrap(p: { onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState('');
-  const [unit, setUnit] = useState('');
+  const [unit, setUnit] = useState('pcs');
   const [opening, setOpening] = useState('');
   const act = useAct();
   const save = () => act.run(() => api.post('/scrap', { name: name.trim(), unit: unit.trim(), opening: Number(opening) > 0 ? opening : undefined }), 'Scrap item added').then((ok) => { if (ok) p.onDone(); });
@@ -611,7 +611,11 @@ function AddScrap(p: { onClose: () => void; onDone: () => void }) {
     <Sheet title="Add a scrap item" onClose={p.onClose}
       foot={<Btn big block kind="primary" busy={act.busy} disabled={!name.trim()} onClick={save}>Add the scrap item</Btn>}>
       <Field label="Name"><input className="inp" placeholder="e.g. Empty can" value={name} onChange={(e) => setName(e.target.value)} autoFocus /></Field>
-      <Field label="Counted in" hint="Leave empty for pieces (pcs)."><input className="inp" placeholder="pcs" value={unit} onChange={(e) => setUnit(e.target.value)} /></Field>
+      <Field label="Counted in" hint="What the scrap is counted and sold in.">
+        <select className="inp" value={unit} onChange={(e) => setUnit(e.target.value)}>
+          {UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
+        </select>
+      </Field>
       <Field label="In the yard now (optional)" hint="The opening quantity. It can be set only once."><Qty value={opening} onChange={setOpening} unit={unit.trim() || 'pcs'} decimals /></Field>
     </Sheet>
   );

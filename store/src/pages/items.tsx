@@ -4,12 +4,10 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, when, day, num, money } from '../api';
 import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, Tabs, KV,
-  useLoad, useAct, useCan, go, query, toast
-} from '../ui';
+  useLoad, useAct, useCan, go, query, toast, UNITS } from '../ui';
 import { QR } from '../scan';
 import { Grid, useWide, type Col } from '../grid';
 
-const UNITS = ['pcs', 'kg', 'litre', 'metre', 'box', 'set', 'pair', 'roll', 'bag', 'can'];
 const MOVE: Record<string, string> = { opening: 'Opening', issue: 'Issue', return: 'Return', receipt: 'Receipt', manual: 'Manual adjustment', audit: 'Audit adjustment' };
 const r3 = (n: number) => Math.round(n * 1000) / 1000;
 const digits = (v: string, decimals = false) => v.replace(decimals ? /[^0-9.]/g : /[^0-9]/g, '');

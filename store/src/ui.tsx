@@ -193,6 +193,8 @@ export function ReasonSheet(p: { title: string; label?: string; button: string; 
 }
 
 /* ------------------------------------------------------ quantities -- */
+/** What things are counted in, for stock items and scrap items alike. Chosen from a list, so the same unit is always spelled the same way. */
+export const UNITS = ['pcs', 'kg', 'gram', 'tonne', 'litre', 'ml', 'metre', 'feet', 'pair', 'set', 'dozen', 'box', 'packet', 'bag', 'bundle', 'roll', 'sheet', 'can', 'drum', 'bottle'];
 export function Qty(p: { value: string; onChange: (v: string) => void; unit?: string; decimals?: boolean; max?: number; autoFocus?: boolean; placeholder?: string }) {
   return (
     <div className="qty">
