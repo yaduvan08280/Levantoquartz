@@ -55,15 +55,17 @@ function Frame(p: { here: string; children: ReactNode }) {
           {mine.map((i) => <button key={i.key} className={'nav-item' + (p.here === i.key ? ' on' : '')} onClick={(e) => { e.currentTarget.blur(); go('#/' + i.key); }}>{i.icon}{i.label}{badge(i.key)}</button>)}
         </nav>
         <div className="side-foot">
-          <div className="me" onClick={() => go('#/profile')} role="button">
-            <div className="avatar">{(s.me.name || '?').charAt(0)}</div>
-            <div style={{ minWidth: 0 }}><b>{s.me.name}</b>{s.me.role.charAt(0).toUpperCase() + s.me.role.slice(1)}</div>
+          <div className="me-row">
+            <div className="me" onClick={() => go('#/profile')} role="button">
+              <div className="avatar">{(s.me.name || '?').charAt(0)}</div>
+              <div style={{ minWidth: 0 }}><b>{s.me.name}</b>{s.me.role.charAt(0).toUpperCase() + s.me.role.slice(1)}</div>
+            </div>
+            {others.length ? (
+              <button type="button" className="fold" aria-expanded={!appsHidden} title={appsHidden ? 'Show the other apps' : 'Hide the other apps'} aria-label={appsHidden ? 'Show the other apps' : 'Hide the other apps'} onClick={foldApps}>
+                {appsHidden ? <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M6 15l6-6 6 6" /></svg> : <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>}
+              </button>
+            ) : null}
           </div>
-          {others.length ? (
-            <button type="button" className="applink fold" aria-expanded={!appsHidden} onClick={foldApps}>
-              <span>{appsHidden ? '▴' : '▾'}</span> {appsHidden ? 'Show other apps' : 'Hide other apps'}
-            </button>
-          ) : null}
           {!appsHidden ? others.map((a) => <button key={a} className="applink" onClick={() => { location.href = APPS[a][0]; }}><span>{APPS[a][2]}</span> {APPS[a][1]}</button>) : null}
           <div className="src-pill" onClick={() => s.refresh()} title="Refresh now"><span className="src-dot live" /><span>Live</span></div>
         </div>

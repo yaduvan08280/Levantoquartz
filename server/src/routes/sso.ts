@@ -160,12 +160,16 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
   /* The links fold away behind one line, to leave room for the app's own menu. The choice is kept, and is the same in every app. */
   var shown = [];
   function hidden() { try { return localStorage.getItem('lev.apps.hidden') === '1'; } catch (e) { return false; } }
-  function fold(cls, html, css) {
+  var BTN = 'flex:0 0 auto;width:26px;height:26px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:none;color:#C9C5B7;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;margin:0';
+  var ARROW = { down: 'M6 9l6 6 6-6', up: 'M6 15l6-6 6 6' };
+  /* The button beside the person's name, as the admin panel has it: it folds the links to the other apps away and brings them back. */
+  function fold(css) {
     var off = hidden();
     var n = document.createElement('button');
-    n.type = 'button'; n.className = cls; n.setAttribute('data-lev-switch', '1'); n.setAttribute('aria-expanded', off ? 'false' : 'true');
-    n.innerHTML = html(off ? '▴' : '▾', off ? 'Show other apps' : 'Hide other apps');
-    if (css) n.style.cssText = css;
+    n.type = 'button'; n.setAttribute('data-lev-switch', '1'); n.setAttribute('aria-expanded', off ? 'false' : 'true');
+    n.title = off ? 'Show the other apps' : 'Hide the other apps'; n.setAttribute('aria-label', n.title);
+    n.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="' + (off ? ARROW.up : ARROW.down) + '"/></svg>';
+    n.style.cssText = BTN + (css || '');
     n.addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
       try { localStorage.setItem('lev.apps.hidden', off ? '0' : '1'); } catch (x) {}
@@ -182,7 +186,9 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     if (here === 'forms') {
       var foot = document.querySelector('.sidebar .foot'), before = document.getElementById('notifyBtnD');
       var sheet = document.querySelector('#menuSheet .sheet-body'), out = document.getElementById('mLogout');
-      if (foot) foot.insertBefore(fold('navitem', function (ic, label) { return '<span class="chip">' + ic + '</span>' + label; }), before);
+      /* beside the name: the name's own block is made to hold it at its right */
+      var who = foot && foot.querySelector('.who');
+      if (who) { who.style.position = 'relative'; who.appendChild(fold(';position:absolute;right:8px;top:50%;transform:translateY(-50%)')); }
       list.forEach(function (a) {
         var x = APPS[a];
         if (foot && !off) foot.insertBefore(make('button', 'navitem', '<span class="chip">' + x.chip + '</span>' + x.label, x.url), before);
@@ -191,8 +197,13 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
     } else if (here === 'mkt' || here === 'trk') {
       var mfoot = document.querySelector('.side-foot'), pill = mfoot && mfoot.querySelector('.src-pill');
       if (!mfoot) return;
-      mfoot.insertBefore(fold('', function (ic, label) { return '<span style="width:18px;text-align:center;opacity:.8">' + ic + '</span> ' + label; },
-        'display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;color:#85816F;font:inherit;font-size:11.5px;padding:8px 4px 4px;margin-top:4px;cursor:pointer;text-align:left'), pill);
+      /* beside the name: the name's block is put in a row of its own, once, with the button at its right */
+      var meBox = document.getElementById('meBox'), row = document.getElementById('levMeRow');
+      if (meBox && !row) {
+        row = document.createElement('div'); row.id = 'levMeRow'; row.style.cssText = 'display:flex;align-items:center;gap:8px';
+        meBox.parentNode.insertBefore(row, meBox); row.appendChild(meBox); meBox.style.flex = '1'; meBox.style.minWidth = '0';
+      }
+      if (row) row.appendChild(fold());
       if (off) return;
       list.forEach(function (a) {
         var x = APPS[a];
@@ -206,7 +217,11 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
       var dfoot = document.querySelector('.side-foot'), user = document.getElementById('sideUser');
       if (!dfoot) return;
       var after = user && user.parentNode === dfoot ? user.nextSibling : dfoot.firstChild;
-      dfoot.insertBefore(fold('nav-item', function (ic, label) { return '<span class="ic">' + ic + '</span> ' + label; }), after);
+      /* beside the name, before Log out */
+      var lo = document.getElementById('logoutBtn');
+      if (lo) lo.style.whiteSpace = 'nowrap';                      // "Log out" stays on one line beside the new button
+      if (user && !user.hidden) user.insertBefore(fold(';margin-left:auto;margin-right:2px'), lo);
+      else dfoot.insertBefore(fold(';margin:0 0 6px 6px'), after);
       if (off) return;
       list.forEach(function (a) {
         var x = APPS[a];
@@ -214,9 +229,13 @@ export function switcherSnippet(here: 'forms' | 'dash' | 'mkt' | 'trk'): string 
       });
     }
   }
+  var nameShown = null;
   function check() {
     var c = creds(), sig = c.token + '|' + c.key + '|' + c.mkt + '|' + c.trk + '|' + c.st;
-    if (sig === last) return;
+    /* The Dashboard shows the person's name a moment after it opens; the button moves beside it then. */
+    var u = document.getElementById('sideUser'), named = !!(u && !u.hidden);
+    if (sig === last) { if (named !== nameShown) { nameShown = named; render(shown); } return; }
+    nameShown = named;
     last = sig;
     if (!c.token && !c.key && !c.mkt && !c.trk && !c.st) { clear(); return; }
     var x = new XMLHttpRequest();
