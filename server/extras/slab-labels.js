@@ -72,7 +72,7 @@
       '.l{width:' + MM_W + 'mm;height:' + MM_H + 'mm;overflow:hidden;break-after:page;break-inside:avoid}.l:last-child{break-after:auto}.l svg{display:block}</style></head><body>' + one.join('') + '</body></html>';
   }
 
-  /** Phones print a page of its own, and only open one from a tap. */
+  /** A phone cannot reach the label printer: its labels go through the queue. */
   function isPhone() {
     return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   }
@@ -80,19 +80,14 @@
   /** Opens the print window. Resolves once the labels have been handed over; what the person does there cannot be known. */
   function print(slabs, copies) {
     return new Promise(function (ok, bad) {
-      var html = page(slabs, copies), w;                  // throws here, before anything opens, if a number cannot be printed
-      if (isPhone()) {
-        w = window.open('', '_blank');
-        if (!w) { bad(new Error('This browser blocked the print page. Allow pop-ups for this site and try again.')); return; }
-      } else {
-        var old = document.getElementById('slabPrint');
-        if (old) old.parentNode.removeChild(old);
-        var f = document.createElement('iframe');
-        f.id = 'slabPrint'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1;
-        f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
-        document.body.appendChild(f);
-        w = f.contentWindow;
-      }
+      var html = page(slabs, copies);                     // throws here, before anything opens, if a number cannot be printed
+      var old = document.getElementById('slabPrint');
+      if (old) old.parentNode.removeChild(old);
+      var f = document.createElement('iframe');
+      f.id = 'slabPrint'; f.setAttribute('aria-hidden', 'true'); f.tabIndex = -1;
+      f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+      document.body.appendChild(f);
+      var w = f.contentWindow;
       w.document.open(); w.document.write(html); w.document.close();
       setTimeout(function () { try { w.focus(); w.print(); ok(); } catch (e) { bad(e); } }, 150);
     });

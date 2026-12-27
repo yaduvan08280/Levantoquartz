@@ -332,13 +332,24 @@ person has is ticked on the admin panel's **Users** page; admins have all of the
   stays as its own Q.C. row and the latest one counts, on the dashboard too. The rules
   are in `server/legacy/FormsRepolish.gs`.
 - **Labels**: a saved Q.C. entry prints three labels, 75 × 15 mm, Code 128 with the slab
-  number under it (`server/extras/slab-labels.js`, `qc-labels.js`). This screen prints
-  them again, and for stock made before there were labels.
+  number under it (`server/extras/slab-labels.js`). This screen prints them again, for
+  stock made before there were labels, and chooses the label printer's computer.
 
-Printing goes through the browser, on the computer the label printer is connected to:
-choose that printer once, with paper 75 × 15 mm, no margins, scale 100%. Chrome started
-with `--kiosk-printing` prints to the default printer without asking. On a phone the
-person taps **Print 3 labels**, and the phone needs a printer it can reach.
+Q.C. is filled on phones, so labels go through a queue
+(`server/src/dispatch/labelqueue.ts`) to the one computer the label printer is connected
+to. On that computer, once: open **Dispatch → Labels** and choose **Use this computer**.
+Its page, `/label-station`, then stays open and prints whatever comes. It has a key of its
+own, so it goes on after the sign-in has ended. While it is closed, labels wait. A label
+counts as printed once it was handed to the browser's print window; the page and the
+Labels screen can print it again.
+
+To print without that window asking each time, make the label printer the default printer
+(paper 75 × 15 mm) and open the page from a shortcut, with a profile of its own because
+Chrome ignores the option when it is already running:
+
+```
+"C:\Program Files\Google\Chrome\Application\chrome.exe" --user-data-dir="%LOCALAPPDATA%\LevantoLabels" --kiosk-printing --app=https://YOUR-ADDRESS/label-station
+```
 
 A scanner must be in keyboard mode (the usual setting) and read Code 128.
 

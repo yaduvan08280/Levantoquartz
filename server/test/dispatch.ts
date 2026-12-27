@@ -45,6 +45,7 @@ await commit(() => {
   for (const t of [b, q, d]) for (let r = 2; r <= t.rows.length; r++) t.set(r, t === q ? 2 : 1, t.get(r, t === q ? 2 : 1), STAMP);
   wb.kvSet('test', 'seeded', 'dispatch');
   wb.kvDelete('dispatchaccess', 'ravi');
+  for (const k of ['labelqueue', 'labelstation']) for (const x of Object.keys(wb.kvAll(k))) wb.kvDelete(k, x);
 });
 rt.cache.clearData();
 rt.call('setFormsPassword', ['admin', 'test1234']);
@@ -132,9 +133,34 @@ assert.equal((await as('GET', '/api/dispatch/stock')).status, 403);
 await http('PATCH', '/api/admin/users/ravi', { dispatch: ['stock'] });
 assert.deepEqual((await http('GET', '/api/admin/users')).users.find((x: any) => x.username === 'ravi').dispatch, ['stock']); ok('each person only the screens ticked for them, at once');
 
+/* ---- the label printer ---- */
+const L = '/api/dispatch/labels', labels = () => http('GET', L);
+let l = await labels(); assert.deepEqual([l.printer.set, l.printer.on], [false, false]);
+/* Everything Q.C. saved above waits, repolish included, and nothing that was refused. */
+const repeat = l.waiting.filter((x: any) => x.slab === S).length; assert.equal(repeat, 3); assert.equal(l.waiting.length, 4); assert.equal(l.waiting[0].copies, 3);
+const e1 = [tok, 'qc', { slab: slab(152), quality: 'Perfect', grade: 'A' }, 'SAME'];
+const r1 = (await http('POST', '/api/run/api_submit', e1)).result, r2 = (await http('POST', '/api/run/api_submit', e1)).result;
+assert.deepEqual([r1.ok, r2.ok, r1.labels.printer, (await labels()).waiting.length], [true, true, 'none', 5]); ok('labels wait with no printer; an entry the phone sent twice has them once');
+const pull = async (key: string, page: string, done: string[] = [], opened = false) => (await app.inject({ method: 'POST', url: '/api/label-station', payload: { key, page, done, opened } })).json() as any;
+assert.match((await pull('wrong', 'p')).stop, /not set/);
+assert.equal((await as('POST', L + '/station', {})).status, 403);
+const key1 = (await http('POST', L + '/station', {})).key;
+const j1 = await pull(key1, 'w1', [], true); assert.equal(j1.jobs.length, 5); assert.equal((await labels()).printer.on, true);
+assert.equal((await pull(key1, 'w1', [j1.jobs[0].id])).jobs.length, 4); ok('the computer takes them, and again those it has not said are printed');
+const held = pull(key1, 'w1', j1.jobs.map((x: any) => x.id)), t0 = Date.now(); await new Promise((r) => setTimeout(r, 300));
+const r3 = (await http('POST', '/api/run/api_submit', [tok, 'qc', { slab: slab(153), quality: 'Perfect', grade: 'A' }, 'N1'])).result; assert.equal(r3.labels.printer, 'on');
+const j2 = await held; assert.deepEqual(j2.jobs.map((x: any) => x.slab), [slab(153)]); assert.ok(Date.now() - t0 < 3000); ok('a phone\'s entry reaches the waiting computer at once');
+const h1 = pull(key1, 'w1', [j2.jobs[0].id]); await new Promise((r) => setTimeout(r, 200)); const h2 = pull(key1, 'w2', [], true); assert.match((await h1).stop, /another window/);
+const key2 = (await http('POST', L + '/station', {})).key; assert.match((await h2).stop, /not set/); assert.match((await pull(key1, 'w1')).stop, /not set/); ok('two windows or two computers never both print');
+assert.equal((await http('POST', L + '/print', { slabs: [slab(60), 'NOPE1'] })).ok, false); assert.equal((await http('POST', L + '/print', { slabs: [slab(60)], copies: 2 })).ok, true);
+await wb.load(); rt.cache.clearData();
+const j3 = await pull(key2, 'w3', [], true); assert.deepEqual(j3.jobs.map((x: any) => [x.slab, x.copies]), [[slab(60), 2]]); ok('a reprint waits its turn, and survives a restart');
+await http('POST', L + '/clear', {}); assert.equal((await labels()).waiting.length, 0);
+await http('POST', L + '/station/off', {}); assert.equal((await labels()).printer.set, false); assert.match((await pull(key2, 'w3')).stop, /not set/);
+
 /* ---- stock verification ---- */
 const st = await http('GET', '/api/dispatch/stock');
-assert.equal(st.stock.total, 129); assert.equal(st.stock.repolish, 1); assert.equal(st.stock.groups.reduce((a: number, g: any) => a + g.total, 0), 129);
+assert.equal(st.stock.total, 131); assert.equal(st.stock.repolish, 1); assert.equal(st.stock.groups.reduce((a: number, g: any) => a + g.total, 0), 131);
 const id = (await http('POST', '/api/dispatch/stock/start', {})).check.id;
 assert.match((await as('POST', '/api/dispatch/stock/start', {})).error, /already running/);
 const scan = async (s: string, who = http) => (await who('POST', '/api/dispatch/stock/' + id + '/scan', { slab: s })).scan;
@@ -142,21 +168,21 @@ assert.equal((await scan(slab(60))).kind, 'found'); assert.equal((await scan(sla
 assert.equal((await scan(slab(151))).note, 'Marked Repolish Required.');
 assert.match((await scan(slab(3))).note, /dispatched in OLDU/); assert.equal((await scan(slab(156))).kind, 'extra'); assert.equal((await scan('XX9999999')).kind, 'extra');
 let v = await http('GET', '/api/dispatch/stock/' + id);
-assert.deepEqual([v.total, v.found, v.extras.length, v.recent.length], [129, 2, 3, 5]); ok('scans counted; repeats not counted; extras set apart');
+assert.deepEqual([v.total, v.found, v.extras.length, v.recent.length], [131, 2, 3, 5]); ok('scans counted; repeats not counted; extras set apart');
 await send([{ slab: slab(60), grade: 'A' }, { slab: slab(61), grade: 'A' }], 'MIDWAY'); await qc(slab(156), 'A'); await scan(slab(62));
 v = await http('GET', '/api/dispatch/stock/' + id);
-assert.deepEqual([v.total, v.found, v.extras.length], [129, 4, 2]); ok('a slab loaded meanwhile is not missing; one graded meanwhile is not extra');
+assert.deepEqual([v.total, v.found, v.extras.length], [131, 4, 2]); ok('a slab loaded meanwhile is not missing; one graded meanwhile is not extra');
 const g = v.groups.find((x: any) => x.found); const nums = await http('GET', '/api/dispatch/stock/' + id + '/slabs?show=missing&design=' + encodeURIComponent(g.design) + '&size=' + encodeURIComponent(g.size));
 assert.equal(nums.slabs.length, g.total - g.found);
 const fin = (await http('POST', '/api/dispatch/stock/' + id + '/finish', {})).check;
-assert.deepEqual([fin.expected, fin.found, fin.missing, fin.extra], [129, 4, 125, 2]);
+assert.deepEqual([fin.expected, fin.found, fin.missing, fin.extra], [131, 4, 127, 2]);
 assert.match((await http('POST', '/api/dispatch/stock/' + id + '/scan', { slab: slab(70) })).error, /finished/);
-v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found], [129, 4]);
+v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found], [131, 4]);
 const recent = await http('GET', '/api/dispatch/stock?from=' + day(3).toISOString().slice(0, 10)); assert.ok(recent.stock.total > 0 && recent.stock.total < 60); ok('finished: totals and missing kept; a "from" day narrows the stock');
 
 /* ---- everything survives a restart ---- */
 await wb.load(); rt.cache.clearData();
-v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found, v.extras.length], [129, 4, 2]);
+v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found, v.extras.length], [131, 4, 2]);
 assert.equal((await http('GET', '/api/dispatch/repolish')).waiting.length, 1); ok('the same after reading it all back from the database');
 console.log('ALL OK');
 await app.close(); await pool.end(); process.exit(0);

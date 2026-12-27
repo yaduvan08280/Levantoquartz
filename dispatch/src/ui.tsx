@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { api } from './api';
 
 export type ScreenKey = 'dispatch' | 'stock' | 'repolish' | 'labels';
-export interface Session { me: { name: string; username: string; role: string }; screens: ScreenKey[]; waiting: number; verifying: boolean; refresh: () => void }
+export interface Session { me: { name: string; username: string; role: string }; screens: ScreenKey[]; waiting: number; unprinted: number; verifying: boolean; refresh: () => void }
 export const SessionCtx = createContext<Session>(null as any);
 export const useSession = () => useContext(SessionCtx);
 

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#F4F1E9">
+<title>Label printer · Levanto</title>
+<link rel="icon" type="image/png" href="/icons/icon-192.png">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<!-- Open on the computer with the label printer. It takes the labels asked for
+     by phones (server/src/dispatch/labelqueue.ts) and prints them. -->
+<style>
+*{box-sizing:border-box}body{margin:0;background:#F4F1E9;color:#1B1A17;font:500 14px/1.5 Inter,system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:26px 20px 40px}
+h1{font-size:26px;font-weight:800;letter-spacing:-.02em;margin:0}p{margin:4px 0 0}.mute{color:#77736A;font-size:13px}
+.card{background:#FCFBF6;border:1px solid #E7E2D5;border-radius:22px;padding:20px;margin-top:16px;box-shadow:0 2px 10px rgba(40,34,20,.05)}
+.card h2{font-size:15px;margin:0 0 10px}
+.state{display:flex;gap:14px;align-items:center;border-radius:22px;padding:20px;margin-top:18px;background:#232220;color:#F4F0E5}
+.state b{display:block;font-size:19px}.state span{color:#BDB8AA;font-size:13px}
+.dot{flex:none;width:14px;height:14px;border-radius:50%;background:#77736A}.on .dot{background:#3FBF7F;box-shadow:0 0 0 6px rgba(63,191,127,.2)}
+.bad{background:#CF4F33;color:#fff}.bad span{color:#FFE4DC}.bad .dot{background:#fff}
+.btn{display:inline-block;border:1px solid #E0DACB;background:#fff;color:#1B1A17;border-radius:22px;min-height:44px;padding:0 20px;font:600 13.5px/42px Inter,system-ui,sans-serif;cursor:pointer;text-decoration:none}
+.btn.main{background:#F2C14E;border-color:#F2C14E}
+ul{list-style:none;margin:0;padding:0}li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #EDE8DC}li:first-child{border:0}
+li b{font-family:'JetBrains Mono',monospace}code{display:block;background:#fff;border:1px solid #E7E2D5;border-radius:12px;padding:12px;margin:8px 0;font:600 12px/1.6 'JetBrains Mono',monospace;overflow-wrap:anywhere;user-select:all}
+summary{font-weight:700;cursor:pointer}ol{margin:10px 0 0;padding-left:20px}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Label printer</h1>
+  <p class="mute">Keep this page open on the computer with the label printer. Labels from Q.C. phones print here.</p>
+  <div class="state" id="state" role="status"><i class="dot"></i><div><b id="head">Connecting…</b><span id="line"></span></div></div>
+  <p id="act" style="margin-top:14px" hidden><a class="btn main" id="fix" href="/dispatch#/labels"></a></p>
+  <div class="card"><h2>Sent to the printer</h2><ul id="list"></ul><div class="mute" id="none">Nothing yet since this page was opened.</div>
+    <p style="margin-top:12px"><button class="btn" id="test" type="button">Print a test label</button></p></div>
+  <details class="card"><summary>Print without a window asking each time</summary>
+    <ol class="mute">
+      <li style="display:list-item;border:0;padding:4px 0">In Windows, make the label printer the default printer, with paper 75 × 15 mm.</li>
+      <li style="display:list-item;border:0;padding:4px 0">Make a new shortcut on the desktop with this as its location:<code id="cmd"></code></li>
+      <li style="display:list-item;border:0;padding:4px 0">Open it, sign in there once, and choose “Use this computer” on the Labels screen. Put the shortcut in the Startup folder so it opens when the computer starts.</li>
+    </ol></details>
+  <p class="mute" style="margin-top:16px">The computer must be awake: turn its sleep setting off. If it is off, labels wait and print when this page is open again.</p>
+</main>
+<script src="/slab-labels.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var get = function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  var put = function (k, v) { try { localStorage.setItem(k, v); } catch (e) { /* only for this visit then */ } };
+  var key = get('lev_station') || '', me = Math.random().toString(36).slice(2) + Date.now().toString(36), opened = true;
+  /* Printed here but not yet told to the server. Kept over a reload, so that no label prints twice. */
+  var told = []; try { told = JSON.parse(get('lev_station_done') || '[]'); } catch (e) { told = []; }
+  function say(kind, head, line) { $('state').className = 'state ' + kind; $('head').textContent = head; $('line').textContent = line || ''; }
+  function stop(why, fix, href) { say('bad', 'Not printing', why); $('act').hidden = false; $('fix').textContent = fix; $('fix').href = href; }
+  function time(t) { return new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+
+  $('cmd').textContent = '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --user-data-dir="%LOCALAPPDATA%\\LevantoLabels" --kiosk-printing --app=' + location.origin + '/label-station';
+  function row(slab, line, again) {
+    var li = document.createElement('li'), a = document.createElement('div'), b = document.createElement('b'), s = document.createElement('div'), r = document.createElement('button');
+    b.textContent = slab; s.className = 'mute'; s.textContent = line; a.appendChild(b); a.appendChild(s);
+    r.className = 'btn'; r.type = 'button'; r.textContent = 'Print again'; r.onclick = again;
+    li.appendChild(a); li.appendChild(r); $('list').insertBefore(li, $('list').firstChild); $('none').hidden = true;
+    while ($('list').children.length > 30) $('list').removeChild($('list').lastChild);
+  }
+  /* One print at a time: a second would take the page of the first away. */
+  var line = Promise.resolve();
+  function print(slabs, copies) { var p = line.then(function () { return SlabLabels.print(slabs, copies); }); line = p.catch(function () {}); return p; }
+  $('test').onclick = function () { print(['TEST12345'], 1).catch(function (e) { alert('Could not print: ' + e.message); }); };
+
+  async function work(jobs) {
+    jobs = jobs.filter(function (j) { return told.indexOf(j.id) === -1; });
+    /* Slabs wanting the same number of labels go to the printer together. */
+    while (jobs.length) {
+      var n = jobs[0].copies, now = jobs.filter(function (j) { return j.copies === n; });
+      jobs = jobs.filter(function (j) { return j.copies !== n; });
+      say('on', 'Printing ' + now.map(function (j) { return j.slab; }).join(', '), 'If a print window is open, press Print in it.');
+      await print(now.map(function (j) { return j.slab; }), n);
+      told = told.concat(now.map(function (j) { return j.id; })); put('lev_station_done', JSON.stringify(told));
+      now.forEach(function (j) { row(j.slab, j.copies + (j.copies === 1 ? ' label' : ' labels') + ' · asked by ' + j.by + ', ' + time(j.at), function () { print([j.slab], j.copies); }); });
+    }
+  }
+  async function run() {
+    if (!key) { stop('This computer has not been set as the label printer yet.', 'Set it up', '/dispatch#/labels'); return; }
+    for (;;) {
+      try {
+        var sent = told.slice();
+        var r = await fetch('/api/label-station', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: key, page: me, opened: opened, done: sent }) });
+        var j = await r.json();
+        if (!j.ok) throw new Error(j.error || 'The server gave an unreadable answer.');
+        if (j.stop) { var two = /another window/.test(j.stop); stop(j.stop, two ? 'Print from this window' : 'Set it up', two ? '/label-station' : '/dispatch#/labels'); return; }
+        opened = false;
+        told = told.filter(function (id) { return sent.indexOf(id) === -1; }); put('lev_station_done', JSON.stringify(told));
+        if (j.jobs.length) await work(j.jobs);
+        say('on', 'Ready', 'Labels print by themselves when Q.C. saves a slab.');
+      } catch (e) {
+        say('bad', 'Cannot reach the server', 'Trying again. Labels wait until it is back.');
+        await new Promise(function (ok) { setTimeout(ok, 3000); });
+      }
+    }
+  }
+  /* The screen stays on while this page is in view. */
+  function awake() { if (navigator.wakeLock && document.visibilityState === 'visible') navigator.wakeLock.request('screen').catch(function () {}); }
+  document.addEventListener('visibilitychange', awake); awake();
+  run();
+})();
+</script>
+</body>
+</html>

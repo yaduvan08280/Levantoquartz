@@ -39,7 +39,7 @@ function useOtherApps(): string[] {
 
 function Frame(p: { here: string; children: ReactNode }) {
   const s = useSession(), others = useOtherApps(), mine = NAV.filter((i) => s.screens.includes(i.key));
-  const badge = (k: ScreenKey) => (k === 'repolish' && s.waiting ? <span className="nb">{s.waiting}</span> : null);
+  const badge = (k: ScreenKey) => { const n = k === 'repolish' ? s.waiting : k === 'labels' ? s.unprinted : 0; return n ? <span className="nb">{n}</span> : null; };
   return (
     <div className="app">
       <aside className="side" id="side">

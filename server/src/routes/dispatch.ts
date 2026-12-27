@@ -16,6 +16,7 @@ import { SCREENS, screensOf } from '../dispatch/access.js';
 import { dispatchGrades, find, items, slabKey, type Item } from '../dispatch/model.js';
 import * as stock from '../dispatch/stock.js';
 import { Refusal } from '../dispatch/stock.js';
+import * as queue from '../dispatch/labelqueue.js';
 import { col, tabBy, toDate } from '../reports/data.js';
 
 interface Me { username: string; display: string; role: string; screens: string[] }
@@ -105,10 +106,19 @@ export async function dispatchRoutes(app: FastifyInstance): Promise<void> {
     const type = name.endsWith('.js') ? 'application/javascript; charset=utf-8' : name.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/octet-stream';
     return reply.header('Cache-Control', 'public, max-age=31536000, immutable').type(type).send(fs.readFileSync(file));
   });
-  /* The label itself, shared by this app and the forms' Q.C. entry; and what offers it after that entry. */
+  /* The label itself, shared by this app and the forms' Q.C. entry; and what tells the phone about it after that entry. */
   for (const f of ['slab-labels.js', 'qc-labels.js']) {
     app.get('/' + f, async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('application/javascript; charset=utf-8').send(fs.readFileSync(path.join(config.root, 'extras', f))));
   }
+
+  /* The page left open on the computer with the label printer. No sign-in: it has a key of its own. */
+  app.get('/label-station', async (_req, reply) => reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(fs.readFileSync(path.join(config.root, 'extras', 'label-station.html'))));
+  app.post('/api/label-station', async (req, reply) => {
+    const b: any = req.body && typeof req.body === 'object' ? req.body : {};
+    reply.header('Cache-Control', 'no-store');
+    const done = (Array.isArray(b.done) ? b.done : []).slice(0, 500).map(String);
+    return { ok: true, ...(await queue.next(String(b.key || ''), String(b.page || ''), b.opened === true, done, (f) => { reply.raw.on('close', f); })) };
+  });
 
   /* ------------------------------------------------------- the calls -- */
   await app.register(async (s) => {
@@ -124,7 +134,8 @@ export async function dispatchRoutes(app: FastifyInstance): Promise<void> {
       const me = await whoIs(req);
       let waiting = 0;
       if (me.screens.indexOf('repolish') !== -1) for (const it of items().values()) if (it.status === 'repolish' && !it.ready) waiting++;
-      return { ok: true, me: { name: me.display, username: me.username, role: me.role }, screens: SCREENS.filter((x) => me.screens.indexOf(x.key) !== -1).map((x) => x.key), waiting, verifying: !!stock.running() };
+      return { ok: true, me: { name: me.display, username: me.username, role: me.role }, screens: SCREENS.filter((x) => me.screens.indexOf(x.key) !== -1).map((x) => x.key), waiting, verifying: !!stock.running(),
+        unprinted: me.screens.indexOf('labels') !== -1 && !queue.printer().on ? queue.waiting().length : 0 };
     });
 
     /* dispatch */
@@ -226,8 +237,18 @@ export async function dispatchRoutes(app: FastifyInstance): Promise<void> {
       await whoIs(req, 'labels');
       const list = [...items().values()].filter((it) => it.qcRows && it.status !== 'dispatched')
         .sort((a, b) => b.qcRow - a.qcRow).slice(0, 40).map((it) => ({ ...view(it), at: it.qcAt, by: it.qcBy }));
-      return { ok: true, latest: list };
+      return { ok: true, latest: list, printer: queue.printer(), waiting: queue.waiting().map((j) => ({ slab: j.slab, copies: j.copies, by: j.by, at: new Date(j.at) })) };
     });
+    s.post('/api/dispatch/labels/print', async (req) => {
+      const me = await whoIs(req, 'labels'), b = body(req);
+      const slabs = (Array.isArray(b.slabs) ? b.slabs : []).slice(0, 200).map((x: unknown) => { const it = find(x); if (!it) throw new Refusal(slabKey(x) + ' is not in the records.'); return it.slab; });
+      await queue.add(slabs.map((slab: string) => ({ slab, copies: b.copies })), me.username);
+      return { ok: true, printer: queue.printer() };
+    });
+    s.post('/api/dispatch/labels/clear', async (req) => { await whoIs(req, 'labels'); return { ok: true, count: await queue.clear() }; });
+    /** This computer becomes the label printer; the one before it stops. */
+    s.post('/api/dispatch/labels/station', async (req) => { const me = await whoIs(req, 'labels'); return { ok: true, key: await queue.setUp(me.username) }; });
+    s.post('/api/dispatch/labels/station/off', async (req) => { await whoIs(req, 'labels'); await queue.turnOff(); return { ok: true }; });
     /** Look numbers up before their labels are made: a label with a mistyped number is worse than none. */
     s.post('/api/dispatch/labels', async (req) => {
       await whoIs(req, 'labels');
