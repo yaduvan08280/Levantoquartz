@@ -325,6 +325,29 @@ function norm_(key, v) {
 function same_(a, b) { return String(a === undefined ? '' : a) === String(b === undefined ? '' : b); }
 function label_(c) { return c.containerNo || ('#' + c.seq + ' of ' + (c.numContainers || '?') + ' · ' + (c.bookingNo || '')); }
 
+/**
+ * The highest booking and container numbers already on the Containers tab.
+ *
+ * The next ids come from two counters (SEQ_B, SEQ_C) kept beside the data, not
+ * in it. When the tab arrives without them — the sheet imported into a fresh
+ * server, a backup of the tab restored — the counters start again from zero
+ * and every new booking is handed an id an older container already has. Each
+ * lookup by id then finds the OLDER container: a step saved on the new one
+ * lands on the old one, or is refused as "This step is not open" when the old
+ * one is finished. So a new id is always taken past both the counter and
+ * whatever the tab already holds.
+ */
+function seqFloor_(list) {
+  var b = 0, c = 0;
+  (list || []).forEach(function (o) {
+    var m = /^CT0*(\d+)$/.exec(String(o.id || ''));
+    if (m && Number(m[1]) > c) c = Number(m[1]);
+    m = /^B0*(\d+)$/.exec(String(o.bookingId || ''));
+    if (m && Number(m[1]) > b) b = Number(m[1]);
+  });
+  return { b: b, c: c };
+}
+
 function createBooking(token, d, force) {
   var u = auth_(token);
   need_(can_(u, 'S1'), 'Only users assigned to “Booking Details” can create bookings.');
@@ -337,8 +360,8 @@ function createBooking(token, d, force) {
       var dup = list.filter(function (c) { return c.bookingNo === vals.bookingNo && c.status !== 'CANCELLED'; });
       if (dup.length) return { confirm: 'Booking ' + vals.bookingNo + ' already exists with ' + dup.length + ' container(s). Create another booking with the same number?' };
     }
-    var now = Date.now(), P = PropertiesService.getScriptProperties();
-    var bSeq = Number(P.getProperty('SEQ_B') || 0) + 1, cSeq = Number(P.getProperty('SEQ_C') || 0);
+    var now = Date.now(), P = PropertiesService.getScriptProperties(), floor = seqFloor_(list);
+    var bSeq = Math.max(Number(P.getProperty('SEQ_B') || 0), floor.b) + 1, cSeq = Math.max(Number(P.getProperty('SEQ_C') || 0), floor.c);
     var bookingId = 'B' + ('00000' + bSeq).slice(-5), made = [];
     for (var i = 1; i <= vals.numContainers; i++) {
       cSeq++;
@@ -378,7 +401,8 @@ function addContainer(token, bookingId) {
   return withLock_(function () {
     var list = loadContainers_(), sib = list.filter(function (c) { return c.bookingId === bookingId; });
     need_(sib.length, 'Booking not found.');
-    var P = PropertiesService.getScriptProperties(), cSeq = Number(P.getProperty('SEQ_C') || 0) + 1, now = Date.now();
+    var P = PropertiesService.getScriptProperties(), now = Date.now();
+    var cSeq = Math.max(Number(P.getProperty('SEQ_C') || 0), seqFloor_(loadContainers_()).c) + 1;
     var src = sib[0], n = sib.length + 1;
     var c = { id: 'CT' + ('000000' + cSeq).slice(-6), bookingId: bookingId, seq: n, status: 'ACTIVE', createdAt: now, createdBy: u.name, s1_at: now, s1_by: u.name };
     DEF.byN[1].fields.forEach(function (k) { if (src[k] !== undefined) c[k] = src[k]; });
