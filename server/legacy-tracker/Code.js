@@ -348,6 +348,98 @@ function seqFloor_(list) {
   return { b: b, c: c };
 }
 
+/**
+ * Give every container an id of its own, and every booking a booking id of
+ * its own. For the rows that came to share one while the counters were behind
+ * the data (see seqFloor_).
+ *
+ * The EARLIER row keeps the id: it is the older container, the one links,
+ * messages and the history already point at. Each later row with the same
+ * Container ID is given the next free one. Rows that share a Booking ID but
+ * not a booking number are two bookings: the later booking is given the next
+ * free booking id, all its containers together.
+ *
+ * Only those two cells of those rows are written, straight to their row —
+ * not through saveContainers_, which finds a row by its id and so cannot
+ * tell two rows with one id apart. History, follow-ups and approvals that
+ * carry the later booking's own number move to the new id with it; anything
+ * else stays with the older container, which is what it was really done to.
+ *
+ * Safe to run at any time and as often as wanted: with nothing shared, it
+ * reads the tab and changes nothing.
+ */
+function fixDuplicateIds_() {
+  return withLock_(function () {
+    var sh = sheet_(SH.C);
+    if (!sh || sh.getLastRow() < 2) return { containers: [], bookings: [] };
+    cacheDrop_('C'); _list = null;                       // the sheet itself, not a copy
+    var list = loadContainers_(), hdr = headerKeys_(sh), idCol = 0, bCol = 0;
+    hdr.forEach(function (c, i) { if (c && c[0] === 'id') idCol = i + 1; if (c && c[0] === 'bookingId') bCol = i + 1; });
+    if (!idCol || !bCol) return { containers: [], bookings: [] };
+    var P = PropertiesService.getScriptProperties(), floor = seqFloor_(list);
+    var bSeq = Math.max(Number(P.getProperty('SEQ_B') || 0), floor.b), cSeq = Math.max(Number(P.getProperty('SEQ_C') || 0), floor.c);
+    var movedC = [], movedB = [];
+
+    var byBooking = {}, order = [];
+    list.forEach(function (o) {
+      if (!o.bookingId) return;
+      if (!byBooking[o.bookingId]) { byBooking[o.bookingId] = []; order.push(o.bookingId); }
+      byBooking[o.bookingId].push(o);
+    });
+    order.forEach(function (bid) {
+      var rows = byBooking[bid], first = String(rows[0].bookingNo || ''), given = {};
+      rows.forEach(function (o) {
+        var no = String(o.bookingNo || '');
+        if (no === first || !no) return;
+        if (!given[no]) { bSeq++; given[no] = 'B' + ('00000' + bSeq).slice(-5); movedB.push({ from: bid, to: given[no], bookingNo: no }); }
+        o.bookingId = given[no];
+        sh.getRange(o._r, bCol).setValue(o.bookingId);
+      });
+    });
+
+    var seen = {};
+    list.forEach(function (o) {
+      var id = String(o.id || '');
+      if (!id) return;
+      if (!seen[id]) { seen[id] = o; return; }
+      cSeq++;
+      var to = 'CT' + ('000000' + cSeq).slice(-6);
+      movedC.push({ from: id, to: to, bookingNo: String(o.bookingNo || ''), other: String(seen[id].bookingNo || ''), since: Number(o.createdAt) || 0 });
+      o.id = to;
+      sh.getRange(o._r, idCol).setValue(to);
+      log_('EDIT', o, null, 'Container ID changed from ' + id + ' to ' + to + ': an older container (booking ' + (seen[id].bookingNo || '?') + ') already had ' + id);
+    });
+
+    if (movedC.length) {
+      /* What was written about the later container under the shared id: the
+         rows that carry ITS booking number, from its creation on. */
+      var relink = function (name, idAt, noAt, whenAt) {
+        var t = sheet_(name);
+        if (!t || t.getLastRow() < 2) return;
+        var rows = t.getRange(2, 1, t.getLastRow() - 1, Math.max(idAt, noAt, whenAt)).getValues();
+        rows.forEach(function (row, i) {
+          var id = String(row[idAt - 1] || ''), no = String(row[noAt - 1] || '');
+          if (!id || !no) return;
+          var w = row[whenAt - 1], when = w instanceof Date ? w.getTime() : Number(w) || 0;
+          movedC.forEach(function (m) {
+            if (m.from === id && m.bookingNo && m.bookingNo === no && m.bookingNo !== m.other && (!when || when >= m.since - 60000)) {
+              t.getRange(i + 2, idAt).setValue(m.to);
+            }
+          });
+        });
+      };
+      relink(SH.L, LOG_COLS.indexOf('Container ID') + 1, LOG_COLS.indexOf('Booking No') + 1, LOG_COLS.indexOf('Timestamp') + 1);
+      relink(SH.A, APPR_COLS.indexOf('containerId') + 1, APPR_COLS.indexOf('bookingNo') + 1, APPR_COLS.indexOf('createdAt') + 1);
+      relink(SH.F, FU_COLS.indexOf('containerId') + 1, FU_COLS.indexOf('bookingNo') + 1, FU_COLS.indexOf('createdAt') + 1);
+    }
+    if (movedC.length || movedB.length || bSeq !== Number(P.getProperty('SEQ_B') || 0) || cSeq !== Number(P.getProperty('SEQ_C') || 0)) {
+      P.setProperties({ SEQ_B: String(bSeq), SEQ_C: String(cSeq) });
+    }
+    if (movedC.length || movedB.length) reloadAll_();    // every phone takes a full fresh copy
+    return { containers: movedC, bookings: movedB };
+  });
+}
+
 function createBooking(token, d, force) {
   var u = auth_(token);
   need_(can_(u, 'S1'), 'Only users assigned to “Booking Details” can create bookings.');

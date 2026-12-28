@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import ExcelJS from 'exceljs';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
-import { rt, wb, run, commit, bridge, apps, runApp, masters, ensureBundleColumns } from '../app.js';
+import { rt, wb, run, commit, bridge, apps, runApp, masters, ensureBundleColumns, settleApps } from '../app.js';
 import { MasterError } from '../masters.js';
 import { refreshAll, installComputed } from '../store/computed.js';
 
@@ -686,6 +686,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     /* Open dashboards must drop what they hold and load the new data. */
     try { if (rt.has('noteFullChange_')) await run('noteFullChange_', []); } catch { /* next rebuild catches up */ }
     if (owner && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
+    await settleApps();                 // ids that only clash once the data and the app's counters meet
     await audit(me.username, 'import', { detail: { file: file.filename, book, tabs: parsed.summary } });
     return { ok: true, tabs: parsed.summary };
   });
@@ -720,6 +721,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     bridge.reloadAll();
     try { if (rt.has('noteFullChange_')) await run('noteFullChange_', []); } catch { /* next rebuild catches up */ }
     if (owner && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
+    await settleApps();                 // ids that only clash once the data and the app's counters meet
     await audit(me.username, 'addrows', { detail: { file: file.filename, book, tabs: report.map((r) => ({ tab: r.tab, rows: r.rows, placed: r.placed })) } });
     return { ok: true, tabs: report };
   });
@@ -746,6 +748,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       bridge.reloadAll();
       try { if (rt.has('noteFullChange_')) await run('noteFullChange_', []); } catch { /* next rebuild catches up */ }
       if (owner && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
+      await settleApps();                 // ids that only clash once the data and the app's counters meet
       /* Every cell's old text goes in the log, so any one can be put back by hand. */
       await audit(me.username, 'textdates', { detail: { book, fixed, columns: plan.filter((c) => c.reading && c.fix).map((c) => ({
         tab: c.tab, column: c.column, reading: c.reading, rows: c.changes.map((x) => [x.row, x.was])
@@ -1033,6 +1036,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     bridge.reloadAll();
     try { if (rt.has('noteFullChange_')) await run('noteFullChange_', []); } catch { /* next rebuild catches up */ }
     for (const a of apps) if (a.installed && a.has('reloadAll_') && wb.tabsOf(a.id).length) { try { await runApp(a, 'reloadAll_', []); } catch { /* it reloads on next use */ } }
+    await settleApps();                 // ids that only clash once the data and the app's counters meet
     await audit(me.username, 'restore', { detail: { file: file.filename, madeAt: dump.madeAt, ...done } });
     return { ok: true, madeAt: dump.madeAt, ...done };
   });
