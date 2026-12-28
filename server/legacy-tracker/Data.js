@@ -153,9 +153,14 @@ function rowOf_(o, hdr) {
 function fixRows_(sh, objs) {
   objs = objs.filter(function (o) { return o._r; });
   if (!objs.length) return;
-  var last = sh.getLastRow(), at = {};
-  if (last >= 2) sh.getRange(2, 1, last - 1, 1).getValues().forEach(function (r, i) { if (r[0] !== '') at[String(r[0])] = i + 2; });
+  var last = sh.getLastRow(), at = {}, col = [];
+  if (last >= 2) {
+    col = sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return r[0] === '' ? '' : String(r[0]); });
+    /* The first row with an id is the record: it is the one a lookup by id finds. */
+    col.forEach(function (id, i) { if (id !== '' && !at[id]) at[id] = i + 2; });
+  }
   objs.forEach(function (o) {
+    if (col[o._r - 2] === String(o.id)) return;            // still where it was
     if (at[o.id]) { o._r = at[o.id]; return; }
     reloadAll_();
     throw new Error('“' + (o.containerNo || o.id) + '” was removed from the sheet. The app is reloading its data — refresh and try again.');

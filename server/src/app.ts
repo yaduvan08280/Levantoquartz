@@ -36,9 +36,30 @@ export async function boot(): Promise<void> {
   rt.load();
   ensureBundleColumns();
   for (const a of apps) { a.load(); bridge.titles[a.id] = a.opts.title; }
+  await settleApps();
   await firstRun();
   await ensureJobs();
   bridge.settle();
+}
+
+/**
+ * After an app's data arrived from outside (the server starting on it, an
+ * import, a restore): let the app put right what only shows once the data
+ * and its own counters are side by side. Today that is the Container Tracker
+ * giving containers that share an id an id each.
+ */
+export async function settleApps(): Promise<void> {
+  for (const a of apps) {
+    if (!a.installed || !a.has('fixDuplicateIds_') || !wb.tabsOf(a.id).length) continue;
+    try {
+      const done: any = await runApp(a, 'fixDuplicateIds_', []);
+      const n = (done && done.containers && done.containers.length) || 0, m = (done && done.bookings && done.bookings.length) || 0;
+      if (n || m) console.log(a.opts.title + ': ' + n + ' container(s) and ' + m + ' booking(s) that shared an id were given their own: ' +
+        (done.containers || []).map((x: any) => x.from + ' -> ' + x.to + ' (booking ' + x.bookingNo + ')').join(', '));
+    } catch (e: any) {
+      console.warn(a.opts.title + ': could not check for shared ids: ' + ((e && e.message) || e));
+    }
+  }
 }
 
 /**
