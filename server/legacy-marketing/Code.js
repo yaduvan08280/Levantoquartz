@@ -516,7 +516,7 @@ function saveCustomer(token, d) {
     if (isNew) {
       var consumer = c.type === DEF.consumerCat;
       need_(boss || consumer || (c.lat !== undefined && c.lat !== ''), 'Mark the customer on the map.');
-      c.nextFollow = consumer && !Number(d.nextFollow) ? '' : planDate_(d.nextFollow, 'first visit date');
+      c.nextFollow = consumer && !Number(d.nextFollow) ? '' : planDate_(d.nextFollow, consumer ? 'next follow-up date' : 'first visit date');
     }
 
     if (boss) {
@@ -544,7 +544,7 @@ function saveCustomer(token, d) {
 
     if (isNew) c.id = nextId_('C', 'C', 5);
     save_('cust', [c]);
-    log_(isNew ? 'NEW CUSTOMER' : 'CUSTOMER', c.id, u, c.shop + ' · ' + c.type + (isNew && c.nextFollow ? ' · first visit ' + fmtDay_(c.nextFollow) : ''));
+    log_(isNew ? 'NEW CUSTOMER' : 'CUSTOMER', c.id, u, c.shop + ' · ' + c.type + (isNew && c.nextFollow ? (consumer ? ' · next follow-up ' : ' · first visit ') + fmtDay_(c.nextFollow) : ''));
     return { cust: c };
   });
 }
