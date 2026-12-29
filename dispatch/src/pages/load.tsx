@@ -83,11 +83,13 @@ export function Load() {
         <Card title="Slabs in this container" sub={ready.data ? num(ready.data.ready - d.rows.length) + ' still available' : ''}>
           <Loading state={ready} />
           <div className="irows">
-            {d.rows.length ? <div className="irow irow-head"><span /><span>Slab number</span><span>Grade</span><span /></div> : null}
+            {d.rows.length ? <div className="irow irow-head"><span /><span>Slab number</span><span className="qc-h">Q.C. grade</span><span>Dispatch grade</span><span /></div> : null}
             {d.rows.map((r, i) => (
-              <div key={r.slab} className={'irow' + (r.pick ? '' : ' ask')}>
+              <div key={r.slab} className={'irow slab' + (r.pick ? '' : ' ask')}>
                 <span className="irow-n">{i + 1}</span>
-                <div className="scanfield"><b>{r.slab}</b><span>{designOf(r.design, r.designName)} · {r.size || 'no size'}{r.pick && r.pick !== r.grade ? ' · Q.C. said ' + (r.grade || 'nothing') : ''}</span></div>
+                <div className="scanfield"><b>{r.slab}</b><span>{designOf(r.design, r.designName)} · {r.size || 'no size'}</span></div>
+                {/* What Q.C. gave it, whatever is chosen beside it: marked when the two are not the same. */}
+                <span className={'qcg' + (r.pick === r.grade ? '' : ' diff')} title="The grade given on the Q.C. form"><small>Q.C.</small><b>{r.grade || 'None'}</b></span>
                 <select className="inp" aria-label={'Grade of ' + r.slab} value={r.pick} onChange={(e) => { setRow(i, e.target.value); e.currentTarget.blur(); }}>
                   {r.pick ? null : <option value="">Choose…</option>}
                   {grades.concat(r.pick && !grades.includes(r.pick) ? [r.pick] : []).map((g) => <option key={g}>{g}</option>)}
@@ -97,7 +99,7 @@ export function Load() {
             ))}
             <div className="irow" ref={end}>
               <span className="irow-n">{d.rows.length + 1}</span>
-              <div className={'scanfield ' + (scanning.on ? 'wait' : 'off')} style={{ gridColumn: 'span 3' }}>{checking ? 'Checking ' + checking + '…' : scanning.on ? 'Ready: scan the next slab' : 'The scanner is off. Activate it to add slabs.'}</div>
+              <div className={'scanfield wide ' + (scanning.on ? 'wait' : 'off')}>{checking ? 'Checking ' + checking + '…' : scanning.on ? 'Ready: scan the next slab' : 'The scanner is off. Activate it to add slabs.'}</div>
             </div>
           </div>
         </Card>

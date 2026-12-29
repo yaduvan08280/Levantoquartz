@@ -153,7 +153,13 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 @media(max-width:860px){.only-phone{display:inline-flex}}
 
 /* ---------- rows of a load: the slab, its grade ---------- */
-.irow{display:grid;grid-template-columns:24px minmax(0,1fr) 170px 28px;gap:10px;align-items:center}
+.irow{display:grid;grid-template-columns:24px minmax(0,1fr) 104px 170px 28px;gap:10px;align-items:center}
+.scanfield.wide{grid-column:2 / -1}
+/* The grade Q.C. gave, beside the grade being dispatched. */
+.qcg{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:12px;background:var(--surface2);font-size:13.5px;min-width:0}
+.qcg small{display:none;font-size:11px;font-weight:600;color:var(--ink-soft)}
+.qcg b{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qcg.diff{background:var(--warn-wash);border-color:#F1D6AE;color:#9A5A12}
 .irow-head{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-soft);margin-bottom:-2px}
 .irow-n{font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;font-weight:600;color:var(--ink-soft);text-align:right}
 .irow-x{width:28px;height:28px;border-radius:50%;border:1px solid var(--line);background:var(--surface2);color:var(--ink-soft);font-size:16px;line-height:1;display:grid;place-items:center}
@@ -164,11 +170,21 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .scanfield.wait{border-style:dashed;border-color:var(--amber-deep);background:var(--amber-wash);color:#7A5200;font-size:13px;font-weight:600}
 .scanfield.off{border-style:dashed;color:var(--ink-faint);font-size:13px}
 .irow.ask .inp{border-color:var(--bad)}
-.said{border-radius:var(--r-lg);padding:14px 18px;display:flex;flex-direction:column;gap:2px;border:1px solid}
-.said b{font-size:17px;font-weight:800;letter-spacing:-.01em}.said span{font-size:13px}
-.said.ok{background:var(--ok-wash);border-color:#C7E0CD;color:#2F6B44}
-.said.warn{background:var(--warn-wash);border-color:#F1D6AE;color:#9A5A12}
-.said.bad{background:var(--bad);border-color:var(--bad);color:#fff}
+/* Notices hover at the foot of the app, over the page: a list that grows with every scan cannot hide them. */
+.hover-notes{position:fixed;left:calc(50% + 118px);transform:translateX(-50%);bottom:22px;width:min(620px,calc(100vw - 236px - 40px));z-index:95;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.said{border-radius:var(--r-lg);padding:13px 12px 13px 18px;display:flex;align-items:center;gap:12px;color:#fff;box-shadow:0 10px 30px rgba(27,26,23,.28);pointer-events:auto;animation:said-in .18s ease-out}
+.said>div{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+.said b{font-size:17px;font-weight:800;letter-spacing:-.01em}.said span{font-size:13px;opacity:.95}
+.said.small span{font-size:12.5px;font-weight:500}
+.said.ok{background:#2F6B44}
+.said.warn{background:#9A5A12}
+.said.bad{background:var(--bad)}
+.said-x{flex:0 0 auto;width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,.16);color:#fff;font-size:18px;line-height:1;display:grid;place-items:center}
+.said-x:hover{background:rgba(255,255,255,.28)}
+@keyframes said-in{from{opacity:0;transform:translateY(10px)}}
+/* Room under the page for a notice, so the newest row is never under it. */
+.main{padding-bottom:130px}
+.irows>.irow:last-child{scroll-margin-bottom:130px}
 .mono{font-family:'JetBrains Mono',ui-monospace,monospace;font-weight:600}
 .view .kpis,.view .kpi-strip{margin-bottom:0}
 .tbl .grp td{background:var(--surface2);font-weight:700}
@@ -182,7 +198,20 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .preview{background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px;display:flex;justify-content:center}
 .preview svg{width:100%;height:auto;max-width:360px}
 @media(max-width:860px){
-  .irow{grid-template-columns:20px minmax(0,1fr) 96px 28px;gap:8px}
+  .hover-notes{left:50%;width:calc(100vw - 20px);bottom:calc(74px + env(safe-area-inset-bottom))}
+  .main{padding-bottom:120px}
+  .irows>.irow:last-child{scroll-margin-bottom:210px}
+  .irow{grid-template-columns:20px minmax(0,1fr) 104px 28px;gap:8px}
+  .irow-head .qc-h{display:none}
+  /* On a phone the Q.C. grade sits under the grade being dispatched. */
+  .irow.slab{row-gap:2px}
+  .irow.slab .irow-n{grid-column:1;grid-row:1 / span 2}
+  .irow.slab .scanfield{grid-column:2;grid-row:1 / span 2}
+  .irow.slab select{grid-column:3;grid-row:1}
+  .irow.slab .qcg{grid-column:3;grid-row:2;min-height:0;padding:0 4px;border:0;background:none;justify-content:flex-start;font-size:12px}
+  .irow.slab .qcg small{display:inline}
+  .irow.slab .qcg.diff{background:none}
+  .irow.slab .irow-x{grid-column:4;grid-row:1 / span 2}
   .scanfield{flex-direction:column;align-items:flex-start;gap:0;justify-content:center;padding:6px 12px}
   .scanfield span{max-width:100%}
   .tbl th,.tbl td{padding:10px 9px}
@@ -204,6 +233,3 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
 .side-foot .me-row .me{flex:1;min-width:0}
 .side-foot .fold{flex:0 0 auto;width:26px;height:26px;border-radius:8px;border:1px solid rgba(255,255,255,.16);color:#C9C5B7;display:inline-flex;align-items:center;justify-content:center}
 .side-foot .fold:hover{color:#fff;background:rgba(255,255,255,.08)}
-
-/* Keys that looked like a scanner's but were not taken: a line at the foot of the screen. */
-.scan-miss{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);width:min(560px,calc(100vw - 24px));margin:0;z-index:90;box-shadow:0 8px 24px rgba(0,0,0,.18);text-align:left;font-weight:500;white-space:normal}
