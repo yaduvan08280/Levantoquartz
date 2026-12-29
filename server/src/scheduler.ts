@@ -11,6 +11,7 @@ import { customTick } from './assistant/customreports.js';
 import { connectTick } from './reports/connect.js';
 import { refreshPaused } from './reports/pause.js';
 import { storeTick } from './stock/jobs.js';
+import { dispatchSheets } from './dispatch/sheets.js';
 
 const lastRun = new Map<string, number>();
 let timer: NodeJS.Timeout | null = null;
@@ -51,6 +52,7 @@ async function tick(log: { warn: (o: any, m: string) => void }): Promise<void> {
   tgEnsure(log);
   void connectTick(log);          // connect once for all apps (reports/connect.ts)
   void storeTick(log);            // the store module's clockwork (stock/jobs.ts)
+  void dispatchSheets().catch((e) => log.warn({ job: 'dispatchSheets', err: String((e && e.message) || e) }, 'dispatch workbook'));   // the Dispatch workbook in Raw data
 }
 
 export function startScheduler(log: { warn: (o: any, m: string) => void }): void {

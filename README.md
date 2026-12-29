@@ -795,11 +795,54 @@ show it.
   than issued, scrap sold above what should be there, spot-check differences.
   Each links to the full history of its record, and is closed with a note.
 
-The help chatbot does not see the store's tables. Raw data shows one thing
-of the store: a workbook "Store" with a sheet "Store Log", onto which every
-entry of the store's log is copied as it is written (within a minute). That
-sheet is a copy to read, search and filter; changing it changes nothing in
-the store, and the log itself stays where it cannot be edited.
+The help chatbot does not see the store's tables.
+
+### The Store and Dispatch workbooks in Raw data
+
+Raw data (admin panel) shows a workbook **Store** and a workbook
+**Dispatch** beside New Base.
+
+**Store.** The Store keeps its records in the database, where its rules are
+held (stock never below zero, movements and the log only ever added to). The
+workbook shows those records as sheets, drawn again from the database within
+moments of any change, and lets them be edited:
+
+- *One place.* Every fact is kept once. An item's name is on the Items
+  sheet; every sheet that shows it reads it from there. Stock is what the
+  movements add up to.
+- *Plain columns can be typed in*: Items (number, name, what it is called,
+  unit, minimum, maximum, lead days, shelf, quotation needed, the scrap it
+  leaves and how much, in use, and the stock figure), Shelves, Sections,
+  Vendors, Scrap items, Settings, and on Indent lines the quantity to give
+  and the remark. A row typed under the last one adds a record (an item
+  needs its number and name; a vendor its name and category).
+- *An edit goes through the Store's own code*, in the name of whoever typed
+  it, so the same rules apply and the same log entry is written. A new stock
+  figure is not written over the old one: the difference is recorded as a
+  stock adjustment, and a new figure for scrap in the yard is recorded as a
+  count.
+- *Hatched columns are worked out* (stock, totals, names looked up) and
+  cannot be typed in. Whole sheets of what has happened are hatched: stock movements,
+  indents, issues, purchase lists, orders, quotations, gate entries,
+  receipts, scrap sales, flags. A sheet that only grows shows its newest
+  20,000 rows.
+- *What the rules refuse is put back*, and the sheet "Sheet edits" says what
+  was saved and what was refused, and why.
+- "Store Log" is a copy of the log's entries to read, search and filter; the
+  log itself stays where it cannot be edited.
+
+Only the top administrators reach Raw data, and the sheet layer checks that
+again for every edit.
+
+**Dispatch.** Its own sheets (the stock verifications, their scans, what was
+missing) are ordinary sheets of this workbook: what is typed there is what
+the app reads next. They are moved here from New Base the first time the
+server runs with this version. "Slabs" lists every slab and where it stands
+(in stock, waiting for repolish, dispatched), worked out from the forms'
+sheets in New Base; a slab's grade or dispatch is corrected once, on its
+form's sheet there, and Slabs follows within a minute. The Dispatch Form and
+Repolish Scans sheets stay in New Base, because the forms themselves write
+to them.
 
 ### Setting it up
 

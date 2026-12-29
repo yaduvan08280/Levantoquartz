@@ -15,6 +15,7 @@ import { config } from '../config.js';
 import { pool } from '../db.js';
 import { rt, run, commit, bridge, apps, runApp } from '../app.js';
 import { BridgeError, MAIN_BOOK, type Change } from '../mono/bridge.js';
+import { sheetEdit as storeSheetEdit } from '../stock/sheets.js';
 import { isSuper } from '../super.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { prepare, settle } from '../passwords.js';
@@ -302,6 +303,12 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
     const version = bridge.version(id);
     await audit(who.username, changes);
     const owner = apps.find((a) => a.id === id && a.installed);
+    if (id === 'store') {
+      /* The Store's workbook: what was typed is carried out by the Store's own code, or put back if its rules refuse it. */
+      const r = await storeSheetEdit(changes, who.username);
+      return { ok: true, version: bridge.version(id), saved: r.saved, refused: r.refused };
+    }
+    if (id === 'dispatch') return { ok: true, version };       // the Dispatch app reads its sheets afresh whenever they change
     if (owner) {
       /* That app caches its tables; a hand edit means it must read them again. */
       if (changes.length && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* next sync */ } }

@@ -3,8 +3,9 @@
  * they scan is set against what the records say is standing there.
  *
  * One verification runs at a time and any number of scanners can be on it.
- * It is kept on tabs of New Base, made the first time they are needed, so it
- * survives a restart and can be looked up later like any other record.
+ * It is kept on sheets of the Dispatch app's own workbook ("Dispatch" in Raw
+ * data), made the first time they are needed, so it survives a restart and
+ * can be looked up, and corrected, like any other record.
  */
 import { wb } from '../app.js';
 import type { Tab } from '../store/workbook.js';
@@ -22,10 +23,15 @@ const STAMP = 'dd/MM/yyyy HH:mm:ss';
 
 export class Refusal extends Error { constructor(message: string, public status = 409) { super(message); } }
 
+/** The Dispatch app's own workbook in Raw data. */
+export const DISPATCH_BOOK = 'dispatch';
+export const VERIFY_TABS = [T.checks, T.scans, T.missing];
+/** One of this app's sheets. They were first kept in New Base: one still there is read from there until it has been moved (sheets.ts). */
+const own = (name: string): Tab | null => wb.rawTab(name, DISPATCH_BOOK) || wb.rawTab(name);
 function sheet(name: string): Tab {
-  let t = wb.rawTab(name);
+  let t = own(name);
   if (!t) {
-    t = wb.createTab(name);
+    t = wb.createTab(name, DISPATCH_BOOK);
     HEADS[name].forEach((h, i) => t!.set(1, i + 1, h));
     t.frozenRows = 1; t.dirtyMeta = true;
   }
@@ -40,7 +46,7 @@ const n = (t: Tab, r: number, c: number) => Number(t.get(r, c)) || 0;
 
 export interface Check { id: string; row: number; startedAt: Date | null; startedBy: string; from: string; finishedAt: Date | null; finishedBy: string; expected: number; found: number; missing: number; extra: number }
 export function checks(): Check[] {
-  const t = wb.rawTab(T.checks), out: Check[] = [];
+  const t = own(T.checks), out: Check[] = [];
   if (!t) return out;
   for (let r = t.lastRow(); r >= 2; r--) {
     if (!s(t, r, 1)) continue;
@@ -62,7 +68,7 @@ export interface Scan { row: number; at: Date | null; by: string; slab: string; 
 let memo: { sig: string; id: string; map: Map<string, Scan> } | null = null;
 /** What has been scanned on one verification, by slab. */
 export function scansOf(id: string): Map<string, Scan> {
-  const t = wb.rawTab(T.scans);
+  const t = own(T.scans);
   const sig = t ? t.version + '.' + t.structVersion + '.' + wb.loadedAt : '-';
   if (memo && memo.id === id && memo.sig === sig) return memo.map;
   const map = new Map<string, Scan>();
@@ -87,7 +93,7 @@ export function lines(c: Check): Line[] {
     seen.add(k); out.push({ slab: x.slab, design: x.design, size: x.size, grade: x.grade, found: true });
   }
   if (c.finishedAt) {
-    const t = wb.rawTab(T.missing);
+    const t = own(T.missing);
     if (t) for (let r = 2; r <= t.lastRow(); r++) if (s(t, r, 1) === c.id) out.push({ slab: s(t, r, 2), design: s(t, r, 3), size: s(t, r, 4), grade: s(t, r, 5), found: false });
     return out;
   }

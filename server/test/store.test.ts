@@ -38,6 +38,7 @@ const indents = await import(R + 'stock/indents.js');
 const gate = await import(R + 'stock/gate.js');
 const control = await import(R + 'stock/control.js');
 const purchase = await import(R + 'stock/purchase.js');
+const sheets = await import(R + 'stock/sheets.js');
 const { setPassword } = await import(R + 'passwords.js');
 
 /* ---- a stand-in for Telegram ---- */
@@ -1072,6 +1073,84 @@ test('nothing a staff member can read names the top level', async () => {
   }
   const hit = /.{0,60}(super.?admin|owner|top level).{0,60}/i.exec(texts.join('\n'));
   assert.equal(hit && hit[0], null);
+});
+
+test('the Store workbook in Raw data: kept in one place, edited through the rules, worked out live', async () => {
+  const it = await newItem('SH-1', 'Sheet item', 10);
+  await sheets.refreshSheets();
+  const tab = (name: string) => wb.tab(name, 'store')!;
+  const colOf = (name: string, head: string) => { const t = tab(name); for (let c = 1; c <= t.lastCol(); c++) if (String(t.get(1, c)) === head) return c; throw new Error('no column ' + head + ' on ' + name); };
+  const rowOf = (name: string, head: string, value: unknown) => { const t = tab(name), c = colOf(name, head); for (let r = 2; r <= t.rows.length; r++) if (String(t.get(r, c)) === String(value)) return r; return 0; };
+  const cell = (name: string, row: number, head: string) => tab(name).get(row, colOf(name, head));
+  /* What Raw data does when someone types: the cell is changed, and the Store is told. */
+  const type = async (name: string, row: number, head: string, value: string | number, who = 'admin') => {
+    const t = tab(name), c = colOf(name, head), old = t.get(row, c);
+    await commit(() => t.set(row, c, value));
+    return sheets.sheetEdit([{ tab: name, row, col: c, old: old === null || old === undefined ? '' : String(old), neu: String(value) }], who);
+  };
+  const items = tab('Items');
+  let row = rowOf('Items', 'Item no.', 'SH-1');
+  assert.ok(row > 1);
+  assert.deepEqual([cell('Items', row, 'Item name'), cell('Items', row, 'In stock'), cell('Items', row, 'Available')], ['Sheet item', 10, 10]);
+  /* The columns that are worked out cannot be typed in; the others can. */
+  assert.equal(items.isComputed(row, colOf('Items', 'Item ID')), true);
+  assert.equal(items.isComputed(row, colOf('Items', 'Available')), true);
+  assert.equal(items.isComputed(row, colOf('Items', 'Item name')), false);
+  assert.equal(tab('Stock movements').isComputed(2, 1), true, 'what has happened is not open to typing at all');
+
+  /* One place: the name is changed on the Items sheet, and every other sheet and the app show the new name. */
+  assert.deepEqual(await type('Items', row, 'Item name', 'Sheet item renamed'), { saved: 1, refused: [] });
+  assert.equal((await ok('mgr1', 'GET', '/items/' + it.id)).item.name, 'Sheet item renamed');
+  assert.ok(rowOf('Stock movements', 'Item', 'Sheet item renamed') > 1 && !rowOf('Stock movements', 'Item', 'Sheet item'));
+  assert.equal((await pool.query(`SELECT actor FROM st_log WHERE action = 'item.update' AND entity_id = $1 ORDER BY id DESC LIMIT 1`, [String(it.id)])).rows[0].actor, 'Administrator');
+
+  /* Stock is not typed over: a new figure records the difference as an adjustment, and everything worked out follows. */
+  await type('Items', row, 'Minimum', 8);
+  assert.equal(cell('Items', row, 'Low'), '');
+  await type('Items', row, 'In stock', 6);
+  assert.equal((await stockOf(it.id)).on_hand, 6);
+  const mv = (await pool.query(`SELECT kind, qty::float8 AS qty, reason FROM st_movements WHERE item_id = $1 ORDER BY id DESC LIMIT 1`, [it.id])).rows[0];
+  assert.deepEqual([mv.kind, mv.qty], ['manual', -4]);
+  assert.match(mv.reason, /Raw data/);
+  assert.deepEqual([cell('Items', row, 'In stock'), cell('Items', row, 'Available'), cell('Items', row, 'Low')], [6, 6, 'Low']);
+  /* The same change made in the app shows on the sheet. */
+  await ok('mgr1', 'POST', `/items/${it.id}/adjust`, { qty: 3, reason: 'Found' });
+  await sheets.refreshSheets();
+  assert.deepEqual([cell('Items', row, 'In stock'), cell('Items', row, 'Low')], [9, '']);
+
+  /* What the rules refuse is put back, and the reason is written down. */
+  const neg = await type('Items', row, 'In stock', -5);
+  assert.equal(neg.saved, 0);
+  assert.equal(neg.refused.length, 1);
+  assert.equal(cell('Items', row, 'In stock'), 9);
+  assert.equal((await stockOf(it.id)).on_hand, 9);
+  const dup = await type('Items', row, 'Item no.', 'GLV-01');
+  assert.match(dup.refused[0], /already in use/);
+  assert.equal(cell('Items', row, 'Item no.'), 'SH-1');
+  const edits = tab('Sheet edits');
+  assert.match(String(edits.get(edits.rows.length, 6)), /Refused and put back/);
+  /* Someone without the right is refused too, whoever reaches the sheet. */
+  assert.equal((await type('Items', row, 'Item name', 'Hacked', 'store1')).saved, 0);
+  assert.equal(cell('Items', row, 'Item name'), 'Sheet item renamed');
+  /* A shelf that does not exist cannot be named; one that does is set. */
+  assert.match((await type('Items', row, 'Shelf', 'ZZ-99')).refused[0], /no shelf/);
+
+  /* A row typed under the last one becomes a record once enough is typed. */
+  const fresh = items.rows.length + 1;
+  assert.deepEqual(await type('Items', fresh, 'Item no.', 'SH-2'), { saved: 0, refused: [] });
+  assert.equal(cell('Items', fresh, 'Item no.'), 'SH-2', 'the row waits while it is being typed');
+  assert.deepEqual(await type('Items', fresh, 'Item name', 'Typed in the sheet'), { saved: 1, refused: [] });
+  const made = (await ok('mgr1', 'GET', '/items?q=SH-2')).items[0];
+  assert.deepEqual([made.name, made.unit], ['Typed in the sheet', 'pcs']);
+  row = rowOf('Items', 'Item no.', 'SH-2');
+  assert.equal(cell('Items', row, 'Item ID'), made.id);
+
+  /* The settings are the same ones the admin panel shows. */
+  const sr = rowOf('Settings', 'Rule', 'Days an indent stays open for returns');
+  await type('Settings', sr, 'Value', 7);
+  assert.equal((await ok('admin', 'GET', '/control/settings')).values.returnDays, 7);
+  assert.match((await type('Settings', sr, 'Value', 999)).refused[0], /out of range/);
+  await type('Settings', sr, 'Value', 5);
 });
 
 test('the menu shows how much is waiting behind each entry, for the roles a person holds', async () => {

@@ -162,8 +162,14 @@ part has failed.
    missing, deliveries not received, audit reports. Open a flag, read its
    history, close it with a note.
 3. Admin panel > Store settings > Self-check: both lines are green.
-4. Admin panel > Raw data: a workbook "Store" with the sheet "Store Log"
-   holds the log's entries (they appear within a minute).
+4. Admin panel > Raw data: a workbook "Store". On Items, change a name in
+   a plain (not hatched) column: the Store app shows the new name, and so does the Stock
+   movements sheet. Change "In stock" to another figure: the item's page
+   shows a stock adjustment for the difference. Type a figure below zero:
+   it is put back, and "Sheet edits" says why. Type a new item number and
+   name under the last row: the item exists in the app.
+5. Raw data also has a workbook "Dispatch": the stock verification sheets,
+   and "Slabs" with where every slab stands.
 
 ## Before going live
 

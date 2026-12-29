@@ -426,6 +426,17 @@ export class Workbook {
     this.byName.set(key(tab.book, name), tab);
   }
 
+  /** Move a tab to another workbook (it goes to the end of that workbook's tabs). */
+  moveTab(tab: Tab, book: string): void {
+    if (tab.book === book) return;
+    if (this.byName.has(key(book, tab.name))) throw new Error('A tab named "' + tab.name + '" already exists there.');
+    this.byName.delete(key(tab.book, tab.name));
+    tab.position = this.tabsOf(book).reduce((m, x) => Math.max(m, x.position), -1) + 1;
+    tab.book = book;
+    tab.dirtyMeta = true;
+    this.byName.set(key(book, tab.name), tab);
+  }
+
   deleteTab(tab: Tab): void {
     this.tabs = this.tabs.filter((t) => t !== tab);
     this.byName.delete(key(tab.book, tab.name));
@@ -620,9 +631,9 @@ export class Workbook {
         } else if (w.meta) {
           await client.query(
             `UPDATE tabs SET name=$2, position=$3, hidden=$4, frozen_rows=$5, frozen_cols=$6,
-                    max_cols=$7, col_formats=$8, col_widths=$9, meta=$10, updated_at=now() WHERE id=$1`,
+                    max_cols=$7, col_formats=$8, col_widths=$9, meta=$10, book=$11, updated_at=now() WHERE id=$1`,
             [t.id, t.name, t.position, t.hidden, t.frozenRows, t.frozenCols, t.maxCols,
-             safeJson(t.colFmt), JSON.stringify(t.colWidths), safeJson({ headerBg: t.headerBg, mono: t.mono })]);
+             safeJson(t.colFmt), JSON.stringify(t.colWidths), safeJson({ headerBg: t.headerBg, mono: t.mono }), t.book]);
         }
         if (w.all) await client.query('DELETE FROM tab_rows WHERE tab_id = $1', [t.id]);
         if (w.deletes.length) {

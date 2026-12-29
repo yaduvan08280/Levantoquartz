@@ -34,6 +34,7 @@ import { SIDES, type Side, type SideUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
 import { hasHistory, endSessionsOf, tx as storeTx, allRoles, setRoles, checkRoles, ROLES, ROLE_LABEL, CLASH, StockError, whoByUsername, all as storeAll, type Db as StoreDb, type Who as StoreWho } from '../stock/core.js';
+import { refreshSheetsSoon } from '../stock/sheets.js';
 import { archive as storeArchive, getSettings as storeGetSettings, saveSettings as storeSaveSettings, health as storeHealth } from '../stock/control.js';
 import { saveSection as storeSaveSection } from '../stock/stock.js';
 import * as StoreTg from '../stock/telegram.js';
@@ -1068,7 +1069,10 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     await storeDo((c) => storeSaveSettings(c, who, b));
     const page = await storeSettingsPage(who);
     const changed = Object.fromEntries(Object.keys(page.values).filter((k) => page.values[k] !== was[k]).map((k) => [k, { was: was[k], now: page.values[k] }]));
-    if (Object.keys(changed).length) await audit(me.username, 'store.settings', { detail: { rules: changed } });
+    if (Object.keys(changed).length) {
+      refreshSheetsSoon();                           // the Store workbook in Raw data follows
+      await audit(me.username, 'store.settings', { detail: { rules: changed } });
+    }
     return page;
   });
 
@@ -1077,6 +1081,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const who = await storeWho(me);
     const b = (req.body && typeof req.body === 'object' ? req.body : {}) as any;
     const saved = await storeDo((c) => storeSaveSection(c, who, { id: b.id, name: b.name, active: b.active }));
+    refreshSheetsSoon();                             // the Store workbook in Raw data follows
     await audit(me.username, 'store.settings', { detail: { section: saved.name, ...(b.id ? { changed: true, active: saved.active } : { added: true }) } });
     return storeSettingsPage(who);
   });

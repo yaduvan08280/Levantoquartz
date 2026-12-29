@@ -6,6 +6,7 @@
  */
 import { autoSubmit } from './purchase.js';
 import { mirrorLog } from './mirror.js';
+import { refreshSheets } from './sheets.js';
 import { pool } from '../db.js';
 import { tx } from './core.js';
 import { closeOldIndents, flagUnconfirmed } from './indents.js';
@@ -46,6 +47,7 @@ export async function storeTick(log: Log): Promise<void> {
       await tx((c) => spotClock(c));
       await tx((c) => autoSubmit(c));                 // quotations that were added and left go for approval
       await mirrorLog();                              // the log, copied onto its sheet in Raw data
+      await refreshSheets();                          // the Store workbook follows what the clocks above did
     });
     await every('usage', 6 * 3600000, log, () => tx(usageClock));
     await every('nightly', 24 * 3600000, log, async () => {

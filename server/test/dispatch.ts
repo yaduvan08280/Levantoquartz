@@ -27,7 +27,7 @@ const day = (n: number, h = 10) => { const d = new Date(); d.setDate(d.getDate()
 const STAMP = 'dd/MM/yyyy HH:mm:ss';
 await commit(() => {
   for (const n of ['Batching Form', 'Q.C. Final Form', 'Dispatch Form', 'unique codes', 'Repolish Scans', 'Stock Verifications', 'Stock Verification Scans', 'Stock Verification Missing', 'App Submission Log']) {
-    const t = wb.rawTab(n); if (t) wb.deleteTab(t);
+    for (const t of [wb.rawTab(n), wb.rawTab(n, 'dispatch')]) if (t) wb.deleteTab(t);
   }
   const b = wb.createTab('Batching Form'), u = wb.createTab('unique codes'), q = wb.createTab('Q.C. Final Form'), d = wb.createTab('Dispatch Form');
   const head = ['Timestamp', 'Email address', 'Slab Numbers', 'Design Code', 'Size']; while (head.length < 25) head.push('x' + head.length);
@@ -199,5 +199,30 @@ const recent = await http('GET', '/api/dispatch/stock?from=' + day(3).toISOStrin
 await wb.load(); rt.cache.clearData();
 v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found, v.extras.length], [131, 4, 2]);
 assert.equal((await http('GET', '/api/dispatch/repolish')).waiting.length, 1); ok('the same after reading it all back from the database');
+
+/* ---- the Dispatch workbook in Raw data ---- */
+const { dispatchSheets } = await import('../src/dispatch/sheets.js');
+/* A verification kept in New Base, as before this workbook existed, is moved across once. */
+const mainBook = 'newbase';
+await commit(() => { for (const n of ['Stock Verifications', 'Stock Verification Scans', 'Stock Verification Missing']) { const t = wb.rawTab(n, 'dispatch'); if (t) wb.moveTab(t, mainBook); } });
+assert.ok(wb.rawTab('Stock Verifications', mainBook) && !wb.rawTab('Stock Verifications', 'dispatch'));
+v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found], [131, 4]);     // still read from where it is
+await dispatchSheets();
+assert.ok(!wb.rawTab('Stock Verifications', mainBook), 'no longer in New Base');
+assert.deepEqual(wb.tabsOf('dispatch').map((t: any) => t.name).sort(), ['Slabs', 'Stock Verification Missing', 'Stock Verification Scans', 'Stock Verifications']);
+v = await http('GET', '/api/dispatch/stock/' + id); assert.deepEqual([v.total, v.found, v.extras.length], [131, 4, 2]);
+ok('its own sheets are moved into a workbook "Dispatch", and the app reads them there');
+/* Slabs: every slab and where it stands, worked out from the forms' sheets; nothing on it can be typed. */
+const sl = wb.tab('Slabs', 'dispatch')!;
+const stands = (num: string) => { for (let r = 2; r <= sl.rows.length; r++) if (String(sl.get(r, 1)) === num) return String(sl.get(r, 5)); return ''; };
+assert.equal(sl.rows.length - 1, (await import('../src/dispatch/model.js')).items().size);
+assert.deepEqual([stands(slab(3)), stands(slab(62)), sl.isComputed(2, 1), sl.isComputed(40, 5)], ['Dispatched', 'In stock', true, true]);
+/* One edit in one place: a dispatch row removed from the form's sheet in New Base puts the slab back in stock here. */
+await commit(() => { const d = wb.tab('Dispatch Form')!; for (let r = d.rows.length; r >= 2; r--) if (d.rows[r - 1].map(String).includes(slab(3))) { d.deleteRows(r, 1); break; } });
+await dispatchSheets();
+assert.equal(stands(slab(3)), 'In stock'); ok('Slabs is worked out live from the forms\' sheets');
+/* A scan corrected on the sheet is what the app counts next. */
+await commit(() => { const t = wb.tab('Stock Verification Scans', 'dispatch')!; for (let r = t.rows.length; r >= 2; r--) if (String(t.get(r, 1)) === id && String(t.get(r, 5)) === 'Found') { t.deleteRows(r, 1); break; } });
+v = await http('GET', '/api/dispatch/stock/' + id); assert.equal(v.found, 3); ok('a verification sheet edited by hand is read at once');
 console.log('ALL OK');
 await app.close(); await pool.end(); process.exit(0);

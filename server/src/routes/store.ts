@@ -21,6 +21,7 @@ import * as P from '../stock/purchase.js';
 import * as G from '../stock/gate.js';
 import * as A from '../stock/audit.js';
 import * as C from '../stock/control.js';
+import { refreshSheetsSoon } from '../stock/sheets.js';
 import * as T from '../stock/telegram.js';
 import { saveFile, openFile } from '../stock/files.js';
 
@@ -87,6 +88,7 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
       try {
         const out = { ok: true, ...((await h({ who, body: (req.body && typeof req.body === 'object' ? req.body : {}), params: req.params || {}, query: req.query || {}, req })) || {}) };
         if (rid) await pool.query('UPDATE st_requests SET status = 200, body = $2 WHERE id = $1', [rid, JSON.stringify(out)]);
+        refreshSheetsSoon();                         // the Store workbook in Raw data follows every change
         return out;
       } catch (e) {
         if (rid) await pool.query('DELETE FROM st_requests WHERE id = $1', [rid]).catch(() => undefined);
