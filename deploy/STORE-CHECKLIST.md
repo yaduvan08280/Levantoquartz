@@ -185,3 +185,18 @@ part has failed.
   `deploy/BACKUP.md`.
 - Nobody sees the Store app until you tick a role for them on their user in
   the admin panel.
+
+## A handheld scanner paired to a phone (Bluetooth)
+
+The scanner must be paired as a keyboard (HID mode). In the Store or Dispatch
+app, switch the scanner on ("Scanner activated") and scan a label:
+
+- it is taken even though Bluetooth sends the keys far slower than a cable
+  does (up to a quarter of a second a key), as long as what arrives is one
+  of the app's own labels;
+- if nothing happens, read the red line at the foot of the screen. "Too
+  slowly": set the scanner's sending speed to fast. "Not one of this app's
+  labels" with characters missing: set the sending speed one step slower.
+  No line at all: the phone is not receiving keys from the scanner; check
+  the pairing by scanning into any note-taking app.
+

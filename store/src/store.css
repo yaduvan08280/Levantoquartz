@@ -382,3 +382,6 @@ table.grid{font-size:12.5px}
 .side-foot .me-row .me{flex:1;min-width:0}
 .side-foot .fold{flex:0 0 auto;width:26px;height:26px;border-radius:8px;border:1px solid rgba(255,255,255,.16);color:#C9C5B7;display:inline-flex;align-items:center;justify-content:center}
 .side-foot .fold:hover{color:#fff;background:rgba(255,255,255,.08)}
+
+/* Keys that looked like a scanner's but were not taken: a line at the foot of the screen. */
+.scan-miss{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);width:min(560px,calc(100vw - 24px));margin:0;z-index:90;box-shadow:0 8px 24px rgba(0,0,0,.18);text-align:left;font-weight:500;white-space:normal}

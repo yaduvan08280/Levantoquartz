@@ -8,16 +8,23 @@
    The code on a label is a long random string, not the item number, so there
    is nothing a person could usefully type in any case. */
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ScanKeys, PAUSE, missText, type ScanRules } from './scankeys';
 import qrcode from 'qrcode-generator';
 import { Sheet, Btn } from './ui';
 
-/** Calls back with each code a handheld scanner sends while `on`. */
+/* A label of the Store: LQI (an item) or LQS (a shelf) and twelve capitals and digits. A scanner "types" with Shift, so with Caps Lock on they arrive small. */
+const RULES: ScanRules = { min: 8, label: /^LQ[IS][A-Z0-9]{12}$/, clean: (s) => s.trim().toUpperCase() };
+const onPhone = () => { try { return window.matchMedia('(pointer: coarse)').matches; } catch { return false; } };
+
+/** Calls back with each code a handheld scanner sends while `on`. What counts as a scan is in scankeys.ts. */
 export function useScanner(on: boolean, onCode: (code: string) => void): void {
   const cb = useRef(onCode);
   cb.current = onCode;
   useEffect(() => {
     if (!on) return;
-    let buf = '', first = 0, last = 0, done = 0, idle = 0;
+    const r = new ScanKeys(RULES, onPhone);
+    let idle = 0;
     /* The scanner types into whatever box has the cursor. What that box held before the code began is kept, and put back once the keys turn out to be a scan. */
     let held: { el: HTMLInputElement | HTMLTextAreaElement; value: string } | null = null;
     const putBack = () => {
@@ -27,39 +34,64 @@ export function useScanner(on: boolean, onCode: (code: string) => void): void {
       Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(h.el, h.value);
       h.el.dispatchEvent(new Event('input', { bubbles: true }));
     };
-    /* A scanner sends a dozen characters in well under a second; nobody types that fast. */
-    const take = (now: number): boolean => {
-      const code = buf; buf = '';
+    const finish = (now: number): boolean => {
       clearTimeout(idle);
-      if (code.length < 8 || (now - first) / code.length >= 60) return false;
-      done = now;
-      putBack();
-      /* The codes are capitals and digits. A scanner "types" with Shift, so with Caps Lock on they arrive in small letters. */
-      cb.current(code.toUpperCase());
-      return true;
+      const out = r.end(now);
+      if (out.code) { putBack(); tellMiss(''); cb.current(out.code); return true; }
+      /* A whole label that came too slowly is still the scanner's: it does not stay in the box it was typed into. */
+      if (out.miss) { if (out.miss.why === 'slow') putBack(); tellMiss(missText(out.miss)); }
+      return false;
     };
     const key = (e: KeyboardEvent) => {
       const now = performance.now();
-      if (now - last > 120) {
-        buf = ''; first = now;
+      if (r.begins(now)) {
         const a = document.activeElement;
         held = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ? { el: a, value: a.value } : null;
       }
-      last = now;
       if (e.key === 'Enter' || e.key === 'Tab') {
         /* The key a scanner ends its code with must not press whatever button happens to be in focus. */
-        if (take(now) || now - done < 250) { e.preventDefault(); e.stopPropagation(); }
+        if (finish(now) || r.justScanned(now)) { e.preventDefault(); e.stopPropagation(); }
         return;
       }
-      if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
-      buf += e.key;
+      /* Some phones pass a Bluetooth keyboard through the on-screen one: the key does not say what it is, and the text turns up in the box. */
+      const blind = e.key === 'Unidentified' || e.key === 'Process' || e.keyCode === 229;
+      if (!blind && (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey)) return;
+      r.add(blind ? '' : e.key, now);
       /* A scanner set to send no Enter after the code: the code is taken once the keys stop. */
       clearTimeout(idle);
-      idle = window.setTimeout(() => take(last), 110);
+      idle = window.setTimeout(() => finish(performance.now()), PAUSE);
     };
+    const typed = (e: Event) => {
+      const i = e as InputEvent;
+      if (i.inputType === 'insertCompositionText') r.text(i.data || '', 'compose');
+      else if (i.inputType === 'insertText' && i.data) r.text(i.data, 'add');
+    };
+    const composed = () => r.text('', 'commit');
     window.addEventListener('keydown', key, true);
-    return () => { clearTimeout(idle); window.removeEventListener('keydown', key, true); };
+    window.addEventListener('beforeinput', typed, true);
+    window.addEventListener('compositionend', composed, true);
+    return () => {
+      clearTimeout(idle);
+      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('beforeinput', typed, true);
+      window.removeEventListener('compositionend', composed, true);
+    };
   }, [on]);
+}
+
+/* Keys that looked like a scanner's but were not taken: said in a line at the foot of the screen, so that a
+   scanner that does nothing is never a mystery. It goes with the next good scan, or by itself. */
+let missSay: ((text: string) => void)[] = [];
+const tellMiss = (text: string) => missSay.forEach((f) => f(text));
+function ScanMiss() {
+  const [text, setText] = useState('');
+  useEffect(() => {
+    let timer = 0;
+    const say = (t: string) => { setText(t); clearTimeout(timer); if (t) timer = window.setTimeout(() => setText(''), 9000); };
+    missSay.push(say);
+    return () => { clearTimeout(timer); missSay = missSay.filter((f) => f !== say); };
+  }, []);
+  return text ? createPortal(<div className="alert bad scan-miss" role="status">{text}</div>, document.body) : null;
 }
 
 /** Whether the handheld scanner is being listened to. The choice is kept on this computer for next time. */
@@ -71,7 +103,7 @@ export function useScanSwitch(startOn: boolean): [boolean, (on: boolean) => void
 export function ScanSwitch(p: { on: boolean; onChange: (on: boolean) => void; block?: boolean }) {
   return (
     <button type="button" className={'btn scanpill' + (p.on ? ' on' : ' btn-dark') + (p.block ? ' blk' : '')} aria-pressed={p.on} onClick={(e) => { p.onChange(!p.on); e.currentTarget.blur(); }}>
-      <span className="scan-dot" />{p.on ? 'Scanner activated' : 'Scan'}
+      <span className="scan-dot" />{p.on ? 'Scanner activated' : 'Scan'}{p.on ? <ScanMiss /> : null}
     </button>
   );
 }
@@ -138,6 +170,7 @@ export function Scanner(p: { title: string; hint?: string; onCode: (code: string
       {p.error ? <div className="alert bad" role="alert">{p.error}</div> : null}
       {camError ? <div className="alert bad">{camError}</div> : null}
       {p.busy ? <div className="alert">Checking…</div> : null}
+      {camera ? null : <ScanMiss />}
       <Btn block kind="ghost" onClick={() => { setCamError(''); setCamera(!camera); }}>{camera ? 'Use the handheld scanner' : 'Use this phone\'s camera'}</Btn>
     </Sheet>
   );
