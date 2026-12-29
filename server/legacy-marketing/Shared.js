@@ -84,7 +84,7 @@ var DEF = {
   callStatus: ['Not received', 'Received'],
   callDir: ['Outgoing', 'Incoming'],
   entryType: { GPS: 'Field visit (GPS)', OFFICE: 'Office entry (no location)' },
-  // End consumers (home owners): added without a map pin, and the first visit date is optional.
+  // End consumers (home owners): added without a map pin, and the next follow-up date is optional.
   // Always offered in the category list, even after admin has edited it.
   consumerCat: 'Consumer',
 
