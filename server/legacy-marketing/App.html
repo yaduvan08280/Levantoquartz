@@ -411,7 +411,32 @@ function planDue(days, all) {
   S.C.forEach(c => { if (c.nextFollow && c.nextFollow < end && c._st !== 'DEAD' && (all ? isBoss() : mineC(c))) out.push(c); });
   return out.sort((a, b) => a.nextFollow - b.nextFollow);
 }
+/* ================================================================ notifications (bell) */
+/** The follow-ups the morning Telegram work list holds for me: visits and calls due today or overdue.
+ *  Shown in the app as well, so people without Telegram see them too. */
+function bellItems() { return { visits: planDue(1), calls: callDue(1) }; }
+function paintBell() {
+  const n = $('#bellN'), b = $('#bellBtn'); if (!n || !b) return;
+  const it = bellItems(), k = it.visits.length + it.calls.length;
+  n.hidden = !k; n.textContent = k > 99 ? '99+' : String(k);
+  b.title = k ? k + ' follow-up' + (k > 1 ? 's' : '') + ' due' : 'Notifications — nothing due';
+}
+function bellModal() {
+  const it = bellItems();
+  const row = (c, txt) => '<button type="button" class="bell-row" data-act="bellGo" data-id="' + esc(c.id) + '"><span class="bell-t"><b>' + esc(c.shop) + '</b><small>' +
+    esc([c.type, c.area || c.city].filter(Boolean).join(' · ')) + (c.mobile ? ' · ' + esc(c.mobile) : '') + '</small></span>' + txt + '</button>';
+  const sec = (title, list, f) => list.length ? '<div class="fsec">' + title + ' (' + list.length + ')</div>' + list.map(f).join('') : '';
+  const body = sec('📅 Follow-up visits', it.visits, c => row(c, planTxt(c))) + sec('📞 Follow-up calls', it.calls, c => row(c, callTxt(c)));
+  modal('<h2>Notifications</h2><p class="msub">Your follow-ups due today or overdue — the same as the morning work list on Telegram.</p>' +
+    (body || '<div class="empty"><b>All clear</b><br>No follow-up visits or calls due today.</div>') +
+    '<div id="bellTg"></div><div class="modal-foot"><button type="button" class="btn btn-ghost" data-act="mCancel">Close</button></div>');
+  api('tgStatus', S.token, false).then(t => {
+    const el = $('#bellTg'); if (!el || !t || !t.ready || t.linked) return;
+    el.innerHTML = '<div class="hint" style="margin-top:12px">Want these on your phone every morning? <button type="button" class="btn btn-amber btn-sm" data-act="bellTg">Connect Telegram</button></div>';
+  }).catch(() => {});
+}
 function renderNav() {
+  paintBell();
   const badge = { audit: isBoss() ? reviewCount() : 0, stands: isBoss() ? recCount() : 0, dash: (isBoss() ? 0 : planDue(1).length) + callDue(1).length + myStands().length, orders: myOrderSteps().filter(o => !o.due || o.due < sod(Date.now()) + DAY).length };
   let h = '<div class="nav-label">Field work</div>';
   ['dash', 'cust', 'visits', 'calls', 'stands', 'orders', 'prod'].forEach(k => h += navItem(k, badge[k]));
@@ -2322,6 +2347,9 @@ const ACT = {
   logout: () => logout(),
   pw: () => pwModal(false),
   mCancel: () => closeModal(true),
+  bellOpen: () => bellModal(),
+  bellGo: el => { closeModal(true); openDrawer('cust', el.dataset.id); },
+  bellTg: () => { closeModal(true); profileModal(); loadTg(false); },
   mOk: () => resolveModal(true),
   clearQ: () => { $('#q').value = ''; onSearch(); },
   syncNow: () => doSync(true),
