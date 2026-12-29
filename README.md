@@ -821,11 +821,23 @@ moments of any change, and lets them be edited:
   figure is not written over the old one: the difference is recorded as a
   stock adjustment, and a new figure for scrap in the yard is recorded as a
   count.
-- *Hatched columns are worked out* (stock, totals, names looked up) and
-  cannot be typed in. Whole sheets of what has happened are hatched: stock movements,
-  indents, issues, purchase lists, orders, quotations, gate entries,
-  receipts, scrap sales, flags. A sheet that only grows shows its newest
-  20,000 rows.
+- *An entry already made can be corrected* in the same way: the quantity of
+  a stock movement (typed as it is kept: below zero for what went out), of an
+  issue, a return or a receipt line; the reason on a movement; the rate on an
+  order line; a scrap sale's buyer, quantity and rate; the invoice number and
+  vehicle on a gate entry. One edit, and everything that hangs on the figure
+  follows in the same step: the stock, the balance after every later movement
+  of that item, the scrap it left, the indent line or order line it belongs
+  to, the price history. Each correction is written to the log with who made
+  it and what the figure was before.
+- *What a correction may not do*: remove an entry, change which item or what
+  kind of movement it was, leave stock below zero at any point of its
+  history or below what is held for breakdowns, or touch the log. The
+  database refuses a change made any other way than through this code.
+- *Hatched columns are worked out* (stock, totals, names looked up, dates,
+  who did it) and cannot be typed in. Indents, purchase lists, orders,
+  quotations, receipts and flags are shown to read. A sheet that only grows
+  shows its newest 20,000 rows.
 - *What the rules refuse is put back*, and the sheet "Sheet edits" says what
   was saved and what was refused, and why.
 - "Store Log" is a copy of the log's entries to read, search and filter; the

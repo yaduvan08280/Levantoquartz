@@ -168,6 +168,11 @@ part has failed.
    shows a stock adjustment for the difference. Type a figure below zero:
    it is put back, and "Sheet edits" says why. Type a new item number and
    name under the last row: the item exists in the app.
+4a. On the Issues sheet, change the quantity of an issue: the item's stock,
+   the movement and the indent line all show the new figure, and the log
+   has a "correction" entry with the old one. On Stock movements, lower an
+   opening quantity below what was later given out: it is put back, and
+   "Sheet edits" says stock cannot have been below zero.
 5. Raw data also has a workbook "Dispatch": the stock verification sheets,
    and "Slabs" with where every slab stands.
 

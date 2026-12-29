@@ -17,9 +17,14 @@
  *                 in the name of the person who typed it. Typing a new stock
  *                 figure records the difference as a stock adjustment.
  *                 A row typed under the last one adds a record.
- *   worked out    the hatched columns are worked out (totals, stock, names
- *                 looked up) and cannot be typed in. So are whole sheets of
- *                 what has happened: movements, issues, orders, the gate.
+ *   corrected     an entry already made can be put right as well: the
+ *                 quantity of a stock movement, an issue, a return or a
+ *                 receipt line, the rate on an order line, a scrap sale, the
+ *                 invoice number and vehicle a guard wrote. One edit, and
+ *                 everything that hangs on the figure follows (correct.ts).
+ *   worked out    the other columns are worked out (totals, stock, names
+ *                 looked up) and cannot be typed in; the sheet editor shows
+ *                 them hatched.
  *   live          after anything changes, in the app or in a sheet, the
  *                 sheets are drawn again from the database within moments.
  *
@@ -37,6 +42,7 @@ import * as P from './purchase.js';
 import * as A from './audit.js';
 import * as I from './indents.js';
 import * as C from './control.js';
+import * as X from './correct.js';
 
 const BOOK = 'store';
 const EDITS = 'Sheet edits';
@@ -270,9 +276,21 @@ const SPECS: Spec[] = [
       FROM st_issues x JOIN st_indents i ON i.id = x.indent_id JOIN st_items it ON it.id = x.item_id JOIN st_people p ON p.id = x.issued_by`, 'x.id'),
     cols: [
       { head: 'Issue ID', get: (r) => r.id, w: 80 }, { head: 'Indent', get: (r) => txt(r.code), w: 100 }, { head: 'Item no.', get: (r) => txt(r.item_no), w: 110 }, { head: 'Item', get: (r) => txt(r.item), w: 220 },
-      { head: 'Quantity', get: (r) => num(r.qty), w: 80 }, { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Given by', get: (r) => txt(r.by), w: 150 }, { head: 'Given at', get: (r) => day(r.issued_at), w: 150 },
+      { head: 'Quantity', get: (r) => num(r.qty), edit: 'qty', w: 80 }, { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Given by', get: (r) => txt(r.by), w: 150 }, { head: 'Given at', get: (r) => day(r.issued_at), w: 150 },
       { head: 'Confirmed at', get: (r) => day(r.confirmed_at), w: 150 }, { head: 'Received', get: (r) => num(r.got), w: 80 }, { head: 'Note', get: (r) => txt(r.got_note), w: 220 }
-    ]
+    ],
+    save: async (c, who, r, p) => { await X.correctIssue(c, who, r.id, figure(p.qty, 'The quantity given')); }
+  },
+  {
+    name: 'Returns',
+    load: newest(`SELECT x.id, i.code, it.item_no, it.name AS item, it.unit, x.qty::float8 AS qty, x.reason, p.name AS by, x.at
+      FROM st_returns x JOIN st_indents i ON i.id = x.indent_id JOIN st_items it ON it.id = x.item_id JOIN st_people p ON p.id = x.taken_by`, 'x.id'),
+    cols: [
+      { head: 'Return ID', get: (r) => r.id, w: 80 }, { head: 'Indent', get: (r) => txt(r.code), w: 100 }, { head: 'Item no.', get: (r) => txt(r.item_no), w: 110 }, { head: 'Item', get: (r) => txt(r.item), w: 220 },
+      { head: 'Quantity', get: (r) => num(r.qty), edit: 'qty', w: 80 }, { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Reason', get: (r) => txt(r.reason), w: 240 },
+      { head: 'Taken by', get: (r) => txt(r.by), w: 150 }, { head: 'Taken at', get: (r) => day(r.at), w: 150 }
+    ],
+    save: async (c, who, r, p) => { await X.correctReturn(c, who, r.id, figure(p.qty, 'The quantity returned')); }
   },
   {
     name: 'Stock movements',
@@ -281,10 +299,14 @@ const SPECS: Spec[] = [
       FROM st_movements m JOIN st_items i ON i.id = m.item_id LEFT JOIN st_sections s ON s.id = m.section_id LEFT JOIN st_people p ON p.id = m.person_id LEFT JOIN st_scrap_items sc ON sc.id = m.scrap_item_id`, 'm.id'),
     cols: [
       { head: 'Entry', get: (r) => Number(r.id), w: 70 }, { head: 'When', get: (r) => day(r.at), w: 150 }, { head: 'Item no.', get: (r) => txt(r.item_no), w: 110 }, { head: 'Item', get: (r) => txt(r.item), w: 220 },
-      { head: 'What', get: (r) => txt(r.kind), w: 90 }, { head: 'Quantity', get: (r) => num(r.qty), w: 80 }, { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Stock after', get: (r) => num(r.balance), w: 90 },
-      { head: 'Reference', get: (r) => txt(r.ref), w: 110 }, { head: 'Section', get: (r) => txt(r.section), w: 120 }, { head: 'By', get: (r) => txt(r.by), w: 150 }, { head: 'Reason', get: (r) => txt(r.reason), w: 240 },
+      { head: 'What', get: (r) => txt(r.kind), w: 90 }, { head: 'Quantity', get: (r) => num(r.qty), edit: 'qty', w: 80 }, { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Stock after', get: (r) => num(r.balance), w: 90 },
+      { head: 'Reference', get: (r) => txt(r.ref), w: 110 }, { head: 'Section', get: (r) => txt(r.section), w: 120 }, { head: 'By', get: (r) => txt(r.by), w: 150 }, { head: 'Reason', get: (r) => txt(r.reason), edit: 'reason', w: 240 },
       { head: 'Scrap', get: (r) => txt(r.scrap), w: 130 }, { head: 'Scrap left', get: (r) => num(r.scrap_qty), w: 90 }
-    ]
+    ],
+    /* The quantity is typed as it is kept: below zero for what went out, above for what came in. */
+    save: async (c, who, r, p) => {
+      await X.correctMovement(c, who, Number(r.id), { qty: has(p, 'qty') ? figure(p.qty, 'The quantity') : undefined, reason: has(p, 'reason') ? typed(p, 'reason') : undefined });
+    }
   },
   {
     name: 'Purchase lists',
@@ -315,10 +337,11 @@ const SPECS: Spec[] = [
       FROM st_order_lines l JOIN st_orders o ON o.id = l.order_id LEFT JOIN st_vendors v ON v.id = o.vendor_id JOIN st_items it ON it.id = l.item_id`, 'l.id'),
     cols: [
       { head: 'Order', get: (r) => txt(r.code), w: 100 }, { head: 'Vendor', get: (r) => txt(r.vendor), w: 200 }, { head: 'Item no.', get: (r) => txt(r.item_no), w: 110 }, { head: 'Item', get: (r) => txt(r.item), w: 220 },
-      { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Quantity', get: (r) => num(r.qty), w: 80 }, { head: 'Rate (with GST)', get: (r) => num(r.rate), w: 120 },
+      { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Quantity', get: (r) => num(r.qty), w: 80 }, { head: 'Rate (with GST)', get: (r) => num(r.rate), edit: 'rate', w: 120 },
       { head: 'Amount', get: (r) => (r.rate === null ? '' : Math.round(r.rate * (r.sent === null ? r.qty : r.sent) * 100) / 100), w: 100 },
       { head: 'Being sent', get: (r) => num(r.sent), w: 90 }, { head: 'Received', get: (r) => num(r.received), w: 90 }, { head: 'Line', get: (r) => txt(r.status), w: 80 }
-    ]
+    ],
+    save: async (c, who, r, p) => { await X.correctRate(c, who, r.id, figure(p.rate, 'The rate')); }
   },
   {
     name: 'Quotations',
@@ -340,10 +363,13 @@ const SPECS: Spec[] = [
     cols: [
       { head: 'Gate pass', get: (r) => txt(r.code), w: 100 }, { head: 'Came in', get: (r) => day(r.at), w: 150 }, { head: 'Guard', get: (r) => txt(r.guard), w: 150 },
       { head: 'For', get: (r) => (r.kind === 'store' ? 'The store' : 'Something else'), w: 110 }, { head: 'Dealer', get: (r) => txt(r.dealer), w: 200 },
-      { head: 'Material as the guard wrote it', get: (r) => txt(r.material), w: 300 }, { head: 'Invoice number', get: (r) => txt(r.invoice_no), w: 130 },
-      { head: 'Came without invoice', get: (r) => yn(r.no_invoice), w: 150 }, { head: 'Vehicle', get: (r) => txt(r.vehicle_no), w: 110 },
+      { head: 'Material as the guard wrote it', get: (r) => txt(r.material), w: 300 }, { head: 'Invoice number', get: (r) => txt(r.invoice_no), edit: 'invoice_no', w: 130 },
+      { head: 'Came without invoice', get: (r) => yn(r.no_invoice), w: 150 }, { head: 'Vehicle', get: (r) => txt(r.vehicle_no), edit: 'vehicle_no', w: 110 },
       { head: 'Receipt', get: (r) => txt(r.receipt), w: 100 }, { head: 'Closed at', get: (r) => day(r.closed_at), w: 150 }, { head: 'Note', get: (r) => txt(r.note), w: 200 }
-    ]
+    ],
+    save: async (c, who, r, p) => {
+      await X.correctGate(c, who, r.id, { invoice_no: has(p, 'invoice_no') ? typed(p, 'invoice_no') : undefined, vehicle_no: has(p, 'vehicle_no') ? typed(p, 'vehicle_no') : undefined });
+    }
   },
   {
     name: 'Receipts',
@@ -357,14 +383,29 @@ const SPECS: Spec[] = [
     ]
   },
   {
+    name: 'Receipt lines',
+    load: newest(`SELECT l.id, r.code, o.code AS order_code, it.item_no, it.name AS item, it.unit, l.qty::float8 AS qty, p.name AS by, r.at
+      FROM st_receipt_lines l JOIN st_receipts r ON r.id = l.receipt_id JOIN st_orders o ON o.id = r.order_id JOIN st_items it ON it.id = l.item_id JOIN st_people p ON p.id = r.received_by`, 'l.id'),
+    cols: [
+      { head: 'Line ID', get: (r) => r.id, w: 70 }, { head: 'Receipt', get: (r) => txt(r.code), w: 100 }, { head: 'Order', get: (r) => txt(r.order_code), w: 100 },
+      { head: 'Item no.', get: (r) => txt(r.item_no), w: 110 }, { head: 'Item', get: (r) => txt(r.item), w: 220 },
+      { head: 'Quantity received', get: (r) => num(r.qty), edit: 'qty', w: 130 }, { head: 'Unit', get: (r) => txt(r.unit), w: 60 },
+      { head: 'Received by', get: (r) => txt(r.by), w: 150 }, { head: 'Received at', get: (r) => day(r.at), w: 150 }
+    ],
+    save: async (c, who, r, p) => { await X.correctReceiptLine(c, who, r.id, figure(p.qty, 'The quantity received')); }
+  },
+  {
     name: 'Scrap sales',
     load: newest(`SELECT x.id, x.code, s.name AS scrap, s.unit, x.buyer, x.qty::float8 AS qty, x.rate::float8 AS rate, x.total::float8 AS total, p.name AS guard, x.at
       FROM st_scrap_sales x JOIN st_scrap_items s ON s.id = x.scrap_item_id JOIN st_people p ON p.id = x.guard_id`, 'x.id'),
     cols: [
-      { head: 'Sale', get: (r) => txt(r.code), w: 100 }, { head: 'Scrap', get: (r) => txt(r.scrap), w: 180 }, { head: 'Buyer', get: (r) => txt(r.buyer), w: 180 }, { head: 'Quantity', get: (r) => num(r.qty), w: 80 },
-      { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Rate', get: (r) => num(r.rate), w: 80 }, { head: 'Total', get: (r) => num(r.total), w: 100 },
-      { head: 'Sold by', get: (r) => txt(r.guard), w: 150 }, { head: 'Sold at', get: (r) => day(r.at), w: 150 }
-    ]
+      { head: 'Sale', get: (r) => txt(r.code), w: 100 }, { head: 'Scrap', get: (r) => txt(r.scrap), w: 180 }, { head: 'Buyer', get: (r) => txt(r.buyer), edit: 'buyer', w: 180 },
+      { head: 'Quantity', get: (r) => num(r.qty), edit: 'qty', w: 80 }, { head: 'Unit', get: (r) => txt(r.unit), w: 60 }, { head: 'Rate', get: (r) => num(r.rate), edit: 'rate', w: 80 },
+      { head: 'Total', get: (r) => num(r.total), w: 100 }, { head: 'Sold by', get: (r) => txt(r.guard), w: 150 }, { head: 'Sold at', get: (r) => day(r.at), w: 150 }
+    ],
+    save: async (c, who, r, p) => {
+      await X.correctScrapSale(c, who, r.id, { buyer: has(p, 'buyer') ? typed(p, 'buyer') : undefined, qty: has(p, 'qty') ? figure(p.qty, 'The quantity sold') : undefined, rate: has(p, 'rate') ? figure(p.rate, 'The rate') : undefined });
+    }
   },
   {
     name: 'Flags',

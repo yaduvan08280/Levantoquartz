@@ -1025,11 +1025,13 @@ test('consumption alert: a section using well above its normal week', async () =
   const person = (await pool.query(`SELECT id FROM st_people WHERE username = 'store1'`)).rows[0].id;
   /* Four ordinary weeks of 10, then 40 this week. Movements cannot be back-dated through the app, so the clock is moved for the test. */
   await pool.query('ALTER TABLE st_movements DISABLE TRIGGER st_movements_keep');
+  await pool.query('ALTER TABLE st_movements DISABLE TRIGGER st_movement_correct');
   for (let w = 1; w <= 4; w++) {
     const r = await pool.query(`INSERT INTO st_movements(item_id, kind, qty, person_id, section_id) VALUES ($1,'issue',-10,$2,$3) RETURNING id`, [it.id, person, sections.Calibration]);
     await pool.query(`UPDATE st_movements SET at = now() - make_interval(days => $2) WHERE id = $1`, [r.rows[0].id, w * 7 + 2]);
   }
   await pool.query('ALTER TABLE st_movements ENABLE TRIGGER st_movements_keep');
+  await pool.query('ALTER TABLE st_movements ENABLE TRIGGER st_movement_correct');
   await pool.query(`INSERT INTO st_movements(item_id, kind, qty, person_id, section_id) VALUES ($1,'issue',-15,$2,$3)`, [it.id, person, sections.Calibration]);
   assert.equal(await core.tx(control.usageClock), 0, '15 against a normal 10 is not "well above"');
   await pool.query(`INSERT INTO st_movements(item_id, kind, qty, person_id, section_id) VALUES ($1,'issue',-25,$2,$3)`, [it.id, person, sections.Calibration]);
@@ -1075,19 +1077,21 @@ test('nothing a staff member can read names the top level', async () => {
   assert.equal(hit && hit[0], null);
 });
 
+/* ---- the Store workbook in Raw data: reading a sheet, and typing in it ---- */
+const tab = (name: string) => wb.tab(name, 'store')!;
+const colOf = (name: string, head: string) => { const t = tab(name); for (let c = 1; c <= t.lastCol(); c++) if (String(t.get(1, c)) === head) return c; throw new Error('no column ' + head + ' on ' + name); };
+const rowOf = (name: string, head: string, value: unknown) => { const t = tab(name), c = colOf(name, head); for (let r = 2; r <= t.rows.length; r++) if (String(t.get(r, c)) === String(value)) return r; return 0; };
+const cell = (name: string, row: number, head: string) => tab(name).get(row, colOf(name, head));
+/* What Raw data does when someone types: the cell is changed, and the Store is told. */
+const type = async (name: string, row: number, head: string, value: string | number, who = 'admin') => {
+  const t = tab(name), c = colOf(name, head), old = t.get(row, c);
+  await commit(() => t.set(row, c, value));
+  return sheets.sheetEdit([{ tab: name, row, col: c, old: old === null || old === undefined ? '' : String(old), neu: String(value) }], who);
+};
+
 test('the Store workbook in Raw data: kept in one place, edited through the rules, worked out live', async () => {
   const it = await newItem('SH-1', 'Sheet item', 10);
   await sheets.refreshSheets();
-  const tab = (name: string) => wb.tab(name, 'store')!;
-  const colOf = (name: string, head: string) => { const t = tab(name); for (let c = 1; c <= t.lastCol(); c++) if (String(t.get(1, c)) === head) return c; throw new Error('no column ' + head + ' on ' + name); };
-  const rowOf = (name: string, head: string, value: unknown) => { const t = tab(name), c = colOf(name, head); for (let r = 2; r <= t.rows.length; r++) if (String(t.get(r, c)) === String(value)) return r; return 0; };
-  const cell = (name: string, row: number, head: string) => tab(name).get(row, colOf(name, head));
-  /* What Raw data does when someone types: the cell is changed, and the Store is told. */
-  const type = async (name: string, row: number, head: string, value: string | number, who = 'admin') => {
-    const t = tab(name), c = colOf(name, head), old = t.get(row, c);
-    await commit(() => t.set(row, c, value));
-    return sheets.sheetEdit([{ tab: name, row, col: c, old: old === null || old === undefined ? '' : String(old), neu: String(value) }], who);
-  };
   const items = tab('Items');
   let row = rowOf('Items', 'Item no.', 'SH-1');
   assert.ok(row > 1);
@@ -1096,7 +1100,7 @@ test('the Store workbook in Raw data: kept in one place, edited through the rule
   assert.equal(items.isComputed(row, colOf('Items', 'Item ID')), true);
   assert.equal(items.isComputed(row, colOf('Items', 'Available')), true);
   assert.equal(items.isComputed(row, colOf('Items', 'Item name')), false);
-  assert.equal(tab('Stock movements').isComputed(2, 1), true, 'what has happened is not open to typing at all');
+  assert.equal(tab('Stock movements').isComputed(2, 1), true, 'an entry keeps its number, its item and its date');
 
   /* One place: the name is changed on the Items sheet, and every other sheet and the app show the new name. */
   assert.deepEqual(await type('Items', row, 'Item name', 'Sheet item renamed'), { saved: 1, refused: [] });
@@ -1153,6 +1157,94 @@ test('the Store workbook in Raw data: kept in one place, edited through the rule
   await type('Settings', sr, 'Value', 5);
 });
 
+test('an entry already made is corrected in the workbook: one edit, and everything that hangs on it follows', async () => {
+  const it = await newItem('CR-1', 'Correction item', 20);
+  const ind = await greenSlip('sup1', [{ item_id: it.id, qty: 10 }], 'Pressing');
+  await ok('store1', 'POST', `/indents/${ind.id}/issue`, { barcode: it.barcode, qty: 6 });
+  const issue = (await pool.query('SELECT id, movement_id FROM st_issues WHERE indent_id = $1', [ind.id])).rows[0];
+  const lineOf = async () => (await ok('store1', 'GET', '/indents/' + ind.id)).indent.lines[0];
+  const moves = async () => (await pool.query('SELECT kind, qty::float8 AS qty, balance::float8 AS balance FROM st_movements WHERE item_id = $1 ORDER BY id', [it.id])).rows.map((m: any) => [m.kind, m.qty, m.balance]);
+  await sheets.refreshSheets();
+  assert.deepEqual(await moves(), [['opening', 20, 20], ['issue', -6, 14]]);
+
+  /* The issue was typed as 6 and was really 4: corrected once, on the Issues sheet. */
+  let row = rowOf('Issues', 'Issue ID', issue.id);
+  assert.deepEqual(await type('Issues', row, 'Quantity', 4), { saved: 1, refused: [] });
+  assert.deepEqual(await moves(), [['opening', 20, 20], ['issue', -4, 16]]);
+  assert.equal((await stockOf(it.id)).on_hand, 16);
+  const l = await lineOf();
+  assert.deepEqual([l.issued, l.qty, l.status], [4, 10, 'open']);
+  assert.equal(cell('Issues', row, 'Quantity'), 4);
+  assert.equal(cell('Items', rowOf('Items', 'Item no.', 'CR-1'), 'In stock'), 16);
+  const mrow = rowOf('Stock movements', 'Entry', issue.movement_id);
+  assert.deepEqual([cell('Stock movements', mrow, 'Quantity'), cell('Stock movements', mrow, 'Stock after')], [-4, 16]);
+  const entry = (await pool.query(`SELECT actor, old_val, new_val, note FROM st_log WHERE action = 'correction.quantity' ORDER BY id DESC LIMIT 1`)).rows[0];
+  assert.deepEqual([entry.actor, entry.old_val.qty, entry.new_val.qty], ['Administrator', -6, -4]);
+  assert.match(entry.note, /Raw data/);
+
+  /* The same from the movement itself; a later balance is written afresh. */
+  const open = (() => { const t = tab('Stock movements'); for (let r = t.rows.length; r >= 2; r--) if (cell('Stock movements', r, 'Item no.') === 'CR-1' && cell('Stock movements', r, 'What') === 'opening') return r; return 0; })();
+  assert.ok(open > 1);
+  await type('Stock movements', open, 'Quantity', 30);
+  assert.deepEqual(await moves(), [['opening', 30, 30], ['issue', -4, 26]]);
+  assert.equal((await stockOf(it.id)).on_hand, 26);
+  /* Stock cannot have been below zero at any point: an opening of 3 would have left the issue of 4 short. */
+  const short = await type('Stock movements', open, 'Quantity', 3);
+  assert.equal(short.saved, 0);
+  assert.match(short.refused[0], /below zero/);
+  assert.deepEqual(await moves(), [['opening', 30, 30], ['issue', -4, 26]]);
+  assert.equal(cell('Stock movements', open, 'Quantity'), 30, 'put back on the sheet');
+  /* An issue takes stock out: it cannot be turned into stock coming in. */
+  assert.match((await type('Stock movements', mrow, 'Quantity', 5)).refused[0], /takes stock out/);
+  await type('Stock movements', open, 'Reason', 'Counted when the store opened');
+  assert.equal((await pool.query('SELECT reason FROM st_movements WHERE item_id = $1 ORDER BY id LIMIT 1', [it.id])).rows[0].reason, 'Counted when the store opened');
+
+  /* A return corrected: the line and the stock follow; more than was given is refused. */
+  await ok('store1', 'POST', `/indents/${ind.id}/return`, { line_id: l.id, qty: 1, reason: 'Unopened' });
+  await sheets.refreshSheets();
+  const ret = (await pool.query('SELECT id FROM st_returns WHERE indent_id = $1', [ind.id])).rows[0];
+  row = rowOf('Returns', 'Return ID', ret.id);
+  await type('Returns', row, 'Quantity', 2);
+  assert.deepEqual([(await lineOf()).returned, (await stockOf(it.id)).on_hand], [2, 28]);
+  assert.match((await type('Returns', row, 'Quantity', 9)).refused[0], /more than was given/);
+
+  /* A scrap sale and a rate. */
+  const sale = (await pool.query('SELECT s.id, s.code, s.qty::float8 AS qty, e.expected::float8 AS expected FROM st_scrap_sales s JOIN st_scrap_expected e ON e.scrap_item_id = s.scrap_item_id ORDER BY s.id LIMIT 1')).rows[0];
+  await type('Scrap sales', rowOf('Scrap sales', 'Sale', sale.code), 'Quantity', sale.qty - 2);
+  const after = (await pool.query('SELECT s.qty::float8 AS qty, s.total::float8 AS total, s.rate::float8 AS rate, e.expected::float8 AS expected FROM st_scrap_sales s JOIN st_scrap_expected e ON e.scrap_item_id = s.scrap_item_id WHERE s.id = $1', [sale.id])).rows[0];
+  assert.deepEqual([after.qty, after.total, after.expected], [sale.qty - 2, (sale.qty - 2) * after.rate, sale.expected + 2]);
+  const ol = (await pool.query(`SELECT l.id, l.order_id, l.item_id FROM st_order_lines l JOIN st_orders o ON o.id = l.order_id WHERE o.status IN ('approved','dispatched','received') AND l.rate IS NOT NULL ORDER BY l.id LIMIT 1`)).rows[0];
+  const lines = (await pool.query('SELECT id FROM st_order_lines ORDER BY id')).rows.map((r: any) => r.id);
+  await type('Order lines', lines.indexOf(ol.id) + 2, 'Rate (with GST)', 77.5);
+  assert.equal((await pool.query('SELECT rate::float8 AS rate FROM st_order_lines WHERE id = $1', [ol.id])).rows[0].rate, 77.5);
+  assert.equal((await pool.query('SELECT rate::float8 AS rate FROM st_prices WHERE order_id = $1 AND item_id = $2', [ol.order_id, ol.item_id])).rows[0].rate, 77.5);
+
+  /* A receipt line: one less than was typed reopens its order line and its order; put back, they close again. */
+  const rl = (await pool.query(`SELECT l.id, l.qty::float8 AS qty, l.item_id, l.order_line_id, ol.order_id, ol.received::float8 AS received, ol.revised_qty::float8 AS sent
+      FROM st_receipt_lines l JOIN st_order_lines ol ON ol.id = l.order_line_id WHERE l.qty > 1 AND ol.received = ol.revised_qty ORDER BY l.id LIMIT 1`)).rows[0];
+  if (rl) {
+    const had = (await stockOf(rl.item_id)).on_hand;
+    const rr = rowOf('Receipt lines', 'Line ID', rl.id);
+    assert.deepEqual(await type('Receipt lines', rr, 'Quantity received', rl.qty - 1), { saved: 1, refused: [] });
+    let now = (await pool.query('SELECT ol.received::float8 AS received, ol.status, o.status AS order_status FROM st_order_lines ol JOIN st_orders o ON o.id = ol.order_id WHERE ol.id = $1', [rl.order_line_id])).rows[0];
+    assert.deepEqual([now.received, now.status, now.order_status, (await stockOf(rl.item_id)).on_hand], [rl.received - 1, 'open', 'dispatched', had - 1]);
+    assert.match((await type('Receipt lines', rr, 'Quantity received', rl.qty + 5)).refused[0], /more than was sent/);
+    await type('Receipt lines', rr, 'Quantity received', rl.qty);
+    now = (await pool.query('SELECT ol.received::float8 AS received, ol.status, o.status AS order_status FROM st_order_lines ol JOIN st_orders o ON o.id = ol.order_id WHERE ol.id = $1', [rl.order_line_id])).rows[0];
+    assert.deepEqual([now.received, now.status, (await stockOf(rl.item_id)).on_hand], [rl.received, 'received', had]);
+  }
+
+  /* The database still refuses a change made any other way, never lets a row go, and never lets the log be touched. */
+  await assert.rejects(pool.query('UPDATE st_movements SET qty = 1 WHERE item_id = $1', [it.id]), /not allowed/);
+  await assert.rejects(core.tx(async (c: any) => { await c.query(`SET LOCAL st.correcting = 'on'`); await c.query('DELETE FROM st_movements WHERE item_id = $1', [it.id]); }), /cannot be changed|not allowed/);
+  await assert.rejects(core.tx(async (c: any) => { await c.query(`SET LOCAL st.correcting = 'on'`); await c.query(`UPDATE st_log SET note = 'x' WHERE action = 'correction.quantity'`); }), /cannot be changed|not allowed/);
+  await assert.rejects(core.tx(async (c: any) => { await c.query(`SET LOCAL st.correcting = 'on'`); await c.query('UPDATE st_movements SET item_id = $2 WHERE item_id = $1', [it.id, items['GLV-01'].id]); }), /cannot be changed|keeps its item/);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM st_movements WHERE item_id = $1', [it.id])).rows[0].n, 3, 'nothing was removed or moved');
+  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM st_log WHERE action = 'correction.quantity' AND note = 'x'`)).rows[0].n, 0);
+  /* And stock still equals the sum of its movements, for every item. */
+  assert.equal((await ok('admin', 'GET', '/control/settings')).health.stock_adds_up, true);
+});
+
 test('the menu shows how much is waiting behind each entry, for the roles a person holds', async () => {
   const of = async (user: string) => (await ok(user, 'GET', '/me')).badges as Record<string, number>;
   /* A spot check is open: the store manager's menu says so; the store person is not told. */
@@ -1188,7 +1280,7 @@ test('the background tick runs clean, and the schema can be undone and put back'
     if (!lastOne || !/store/.test(lastOne.name)) break;
     names.push((await migrateDown())!);
   }
-  assert.equal(names.filter((n) => /store/.test(n)).length, 11);
+  assert.equal(names.filter((n) => /store/.test(n)).length, 12);
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name LIKE 'st\\_%'`)).rows[0].n, 0, 'every store table is gone');
   assert.ok((await pool.query(`SELECT count(*)::int AS n FROM tabs`)).rows[0].n >= 1, 'the rest of the app is untouched');
 });
