@@ -131,13 +131,14 @@ A very long cell (over 500 characters) is cut short when Claude reads a sheet,
 and says so. To correct one, Claude reads it in full first. In the preview of
 a long value you see the part that changes and how long the whole value is.
 
-### Two things an undo does not put back exactly
+### Columns the app works out
 
-- A timestamp comes back to the second. The fraction of a second a form
-  recorded is lost, as it is when the cell is retyped in the sheet editor.
-- Columns the app fills in from another column are not undone with it. If a
-  change to "Defects" in Q.C. Final filled "Defect 1" to "Defect 6", undoing
-  the change to "Defects" leaves those as they are.
+Columns the app works out from other columns follow a change made through
+Claude exactly as they follow any other change, and they follow an undo too.
+Calculated columns are recalculated, and in Q.C. Final "Defect 1" to
+"Defect 6" are worked out again from "Defects" whenever "Defects" of a row is
+changed. An undo puts back the very values that were there, timestamps to the
+fraction of a second.
 
 ### Very large sheets
 

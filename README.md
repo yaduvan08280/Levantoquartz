@@ -81,8 +81,19 @@ that ran when Google Forms delivered a row. They are now filled by the store
 itself just before every commit (`server/src/store/defects.ts`), so a row is
 saved already split however it arrived: the form, rows added from a file, an
 import, a restore, or a cell typed in Raw data. Rows that were there before are
-filled when the server next starts. Only rows whose "Defect N" cells are all
-empty are touched; anything already in those columns is left as it is. A
+filled when the server next starts.
+
+They also **follow "Defects" when it is changed**. Whenever the "Defects" cell
+of a row is given another value (corrected in Raw data, changed through the
+Claude connector, put back by an undo, emptied), that row's "Defect N" columns
+are worked out again from it, like a formula would: defects no longer ticked
+are emptied, and whatever those columns held is replaced. `test/defects.ts`
+checks it.
+
+What is left alone: a row whose "Defects" was not changed and whose "Defect N"
+columns hold anything (older rows carry free text there; a row that arrives
+with its own text in them keeps it), and rows that only move in a sort or when
+a row is inserted or deleted. A
 dropdown option of a tick-several list cannot contain a comma, since the ticks
 are saved with commas between them.
 

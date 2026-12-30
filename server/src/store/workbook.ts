@@ -142,6 +142,13 @@ export class Tab {
     }
   }
 
+  /**
+   * Called when a cell is given a different value, before it is stored: for
+   * columns that are worked out from another column and must follow it
+   * (store/defects.ts). Null unless something asked to be told.
+   */
+  static changed: ((tab: Tab, row: number, col: number, old: Cell) => void) | null = null;
+
   /** Store a value exactly as given (no parsing). */
   set(row: number, col: number, v: Cell, fmt?: string): void {
     if (row < 1 || col < 1) throw new Error('Cell out of range');
@@ -149,6 +156,12 @@ export class Tab {
     if (empty && row > this.rows.length && fmt === undefined) return;
     const r = this.rowFor(row);
     while (r.length < col - 1) r.push('');
+    if (Tab.changed) {
+      /* Told only when the cell really holds something else afterwards, with what it held. */
+      const old = r[col - 1] === undefined || r[col - 1] === null ? '' : r[col - 1];
+      const now: Cell = empty ? '' : v;
+      if (!(old === now || (old instanceof Date && now instanceof Date && old.getTime() === now.getTime()))) Tab.changed(this, row, col, old);
+    }
     r[col - 1] = empty ? '' : v;
     this.touched.add(row * 8192 + col);
     if (fmt !== undefined) this.setFormat(row, col, fmt);

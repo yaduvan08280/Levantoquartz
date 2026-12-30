@@ -41,7 +41,7 @@ async function freshTab(): Promise<void> {
     const t = wb.createTab(TAB);
     ['Timestamp', 'Slab Number', 'Code', 'Quality', 'Remark', 'Total', 'API Token', 'Notes'].forEach((h, i) => t.set(1, i + 1, h));
     for (let r = 2; r <= 131; r++) {
-      t.set(r, 1, new Date(2026, 11, 1, 8, r % 60, 0), 'dd/MM/yyyy HH:mm:ss');
+      t.set(r, 1, new Date(2026, 11, 1, 8, r % 60, 0, 123 + r), 'dd/MM/yyyy HH:mm:ss');   // to the millisecond, as a form stamps it
       t.set(r, 2, 'T-' + String(r).padStart(4, '0'));
       t.set(r, 3, '0497');                              // a code kept as text
       t.set(r, 4, r % 3 === 0 ? 'B' : 'A');
@@ -437,7 +437,8 @@ section('Undo');
   const u = await tool(C.access_token, 'undo_batch', { batch_id: a.d.batch_id });
   ok('undo puts the whole batch back', !u.err && u.d.undone === true && u.d.cells_put_back === 4, u.text);
   ok('…a text code is text again, not a number', cell(70, 3) === '0497', cell(70, 3));
-  ok('…the grade, the emptied cell and the timestamp are as they were', cell(70, 4) === 'A' && cell(72, 5) === '' && cell(71, 1) instanceof Date && (cell(71, 1) as Date).getTime() === new Date(2026, 11, 1, 8, 11, 0).getTime(), [cell(70, 4), cell(72, 5), cell(71, 1)]);
+  ok('…the grade and the emptied cell are as they were', cell(70, 4) === 'A' && cell(72, 5) === '', [cell(70, 4), cell(72, 5)]);
+  ok('…the timestamp is the very moment it was, to the millisecond', cell(71, 1) instanceof Date && (cell(71, 1) as Date).getTime() === new Date(2026, 11, 1, 8, 11, 0, 123 + 71).getTime(), cell(71, 1) instanceof Date ? (cell(71, 1) as Date).getTime() : cell(71, 1));
   const log = await auditFor(u.d.undo_recorded_as);
   ok('the undo is in the change log too, under the person\'s name and marked', log.length === 4 && log.every((x) => x.actor === 'admin' && x.detail.via === 'claude-connector'), log);
   const twice = await tool(C.access_token, 'undo_batch', { batch_id: a.d.batch_id });
@@ -461,6 +462,26 @@ section('Undo');
   const redo = await tool(C.access_token, 'undo_batch', { batch_id: u.d.undo_recorded_as });
   ok('an undo can itself be undone', redo.d.undone === true && cell(70, 3) === 1234 && cell(70, 4) === 'C', redo.text);
   ok('an unknown batch is refused', (await tool(C.access_token, 'undo_batch', { batch_id: 'b_000000000000' })).err);
+
+  /* Columns the app works out from another follow a connector change, and its undo, like any other change. */
+  const qcName = String((((rt.global('FORM_DEFS') || {}) as any).qc || {}).tab || 'Q.C. Final Form');
+  const qc = wb.tab(qcName);
+  const tight = (v: unknown) => String(v ?? '').replace(/\s+/g, '').toLowerCase();
+  const col = (h: string) => { for (let c = 1; qc && c <= qc.lastCol(); c++) if (tight(qc.get(1, c)) === h) return c; return 0; };
+  if (qc && col('defects') && col('defect1') && col('defect2') && col('defect3')) {
+    const row = qc.lastRow() + 1;
+    await commit(() => { qc.set(row, 1, 'T-CONN-DEF'); qc.set(row, col('defects'), 'Chipping, Crack, Stain'); });
+    const d = () => [col('defect1'), col('defect2'), col('defect3')].map((c) => String(wb.tab(qcName)!.get(row, c))).join('|');
+    ok('a Q.C. row arrives with its defects spread out', d() === 'Chipping|Crack|Stain', d());
+    const pq = await tool(C.access_token, 'propose_changes', { workbook: 'New Base', sheet: qcName, changes: [{ row, column: 'Defects', value: 'Crack, Pin Hole' }] });
+    ok('the preview says the Defect columns will follow', !pq.err && (pq.d.notes || []).some((n: string) => n.includes('"Defect 1" to "Defect 6"')), pq.text);
+    const aq = await tool(C.access_token, 'apply_proposal', { proposal_id: pq.d.proposal_id });
+    ok('"Defects" changed through the connector: Defect 1 to 6 are worked out again', aq.d.applied === true && d() === 'Crack|Pin Hole|', d());
+    const uq = await tool(C.access_token, 'undo_batch', { batch_id: aq.d.batch_id });
+    ok('undoing it works them out again too: all as before', uq.d && uq.d.undone === true && d() === 'Chipping|Crack|Stain', [uq.text, d()]);
+    await commit(() => wb.tab(qcName)!.deleteRows(row, 1));
+    await pool.query('DELETE FROM connector_batches WHERE tab = $1 AND at > now() - interval \'5 minutes\'', [qcName]);
+  } else console.log('skip the Q.C. Defects check: this database has no such tab');
 }
 
 section('Connections: listed, renewed, ended');

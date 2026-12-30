@@ -24,6 +24,7 @@ import { bridge } from '../app.js';
 import type { Tab } from '../store/workbook.js';
 import { type Cell, editValue, parseEntered, isEmpty, formatDate } from '../store/values.js';
 import { BridgeError, type Change } from '../mono/bridge.js';
+import { isDefectColumn, isDefectSource } from '../store/defects.js';
 import { applyEdit } from '../routes/mono.js';
 import { LIMITS } from './settings.js';
 import { shortId, type Session } from './store.js';
@@ -60,7 +61,9 @@ function typedFor(tab: Tab, row: number, col: number, text: string, kind: Kind):
  * So each row is remembered by what its other filled cells held: where those
  * are no longer the same, the row is not the one that was meant.
  * Cells that were empty then and have been filled in since do not count
- * (work on the record carried on), and calculated cells never do.
+ * (work on the record carried on), and cells the app works out from others
+ * never do: calculated columns, and Q.C. Final's "Defect 1" … "Defect 6",
+ * which follow "Defects" a moment after it is written.
  */
 interface Anchor { mask: string; hash: string }
 function anchorOf(tab: Tab, row: number, skip: Set<number>): Anchor {
@@ -68,7 +71,7 @@ function anchorOf(tab: Tab, row: number, skip: Set<number>): Anchor {
   const bits = Buffer.alloc(Math.ceil(line.length / 8));
   const h = crypto.createHash('sha256');
   for (let c = 1; c <= line.length; c++) {
-    if (skip.has(c) || isEmpty(line[c - 1]) || tab.isComputed(row, c)) continue;
+    if (skip.has(c) || isEmpty(line[c - 1]) || tab.isComputed(row, c) || isDefectColumn(tab, c)) continue;
     bits[(c - 1) >> 3] |= 1 << ((c - 1) & 7);
     h.update(c + '\u0001' + editValue(line[c - 1] as Cell) + '\u0002');
   }
@@ -198,6 +201,7 @@ export function propose(who: Session, a: { workbook?: unknown; sheet?: unknown; 
       notes.push(cellName(row, col.col) + ': "' + shown(raw) + '" will be stored as "' + shown(then) + '", the way typing it into the sheet would. To keep text exactly as written, start the value with an apostrophe (\').');
     }
     if (redact(before) !== before && notes.length < 12) notes.push(cellName(row, col.col) + ': part of what this cell holds now looks like a secret and is shown as (hidden). All of it will be replaced.');
+    if (isDefectSource(tab, col.col) && !notes.some((n) => n.startsWith('"Defect 1"'))) notes.unshift('"Defect 1" to "Defect 6" of each of these rows are worked out again from the new "Defects" when it is applied.');
     cells.push({ row, col: col.col, head: heading(tab, col.col), before, raw, after: then });
   }
   if (!cells.length) {
@@ -229,7 +233,8 @@ export function propose(who: Session, a: { workbook?: unknown; sheet?: unknown; 
 
 /* ---------------------------------------------------------- the write -- */
 
-interface BCell { r: number; c: number; o: string; n: string; k: Kind; h?: string }
+/** One cell of a batch: where, what it held (o), what was written (n), the kind of value it held, its column's heading, and for a date the exact moment it held. */
+interface BCell { r: number; c: number; o: string; n: string; k: Kind; h?: string; x?: number }
 
 /** Why these cells cannot be written now, cell by cell; empty if they can. */
 function stale(tab: Tab, cells: { row: number; col: number; expect: string; head?: string }[], anchors: Map<number, Anchor>): string[] {
@@ -256,7 +261,7 @@ function stale(tab: Tab, cells: { row: number; col: number; expect: string; head
   return out;
 }
 
-async function write(who: Session, bookId: string, sheet: { book: string; name: string }, cells: { row: number; col: number; expect: string; raw: string; head?: string }[],
+async function write(who: Session, bookId: string, sheet: { book: string; name: string }, cells: { row: number; col: number; expect: string; raw: string; head?: string; exact?: Cell }[],
   anchors: Map<number, Anchor>, note: string, undoOf: string | null): Promise<{ batch: string; cells: BCell[]; tab: Tab } | { refused: string[] }> {
   const batch = shortId('b_');
   /* A record begun and never finished (the server stopped in between) holds no cells and is of no use. */
@@ -280,16 +285,27 @@ async function write(who: Session, bookId: string, sheet: { book: string; name: 
       writable(tab);
       refused = stale(tab, cells, anchors);
       if (refused.length) return [];
-      for (const c of cells) kinds.set(c.row + ',' + c.col, kindOf(tab.get(c.row, c.col)));
+      const moments = new Map<string, number>();
+      for (const c of cells) {
+        const held = tab.get(c.row, c.col);
+        kinds.set(c.row + ',' + c.col, kindOf(held));
+        if (held instanceof Date) moments.set(c.row + ',' + c.col, held.getTime());
+      }
       const { patch } = bridge.valuePatch(tab, cells.map((c) => ({ row: c.row, col: c.col, raw: c.raw })));
-      const made = bridge.applyPatch(bookId, patch, bridge.version(bookId), 'connector-' + who.id);
+      /* An undo puts back the very value that was there, not only what its text reads as. */
+      const exact = new Map<string, Cell>();
+      for (const c of cells) if (c.exact !== undefined) exact.set(bridge.exactKey(tab, c.row, c.col), c.exact);
+      let made: Change[];
+      bridge.exact = exact.size ? exact : null;
+      try { made = bridge.applyPatch(bookId, patch, bridge.version(bookId), 'connector-' + who.id); } finally { bridge.exact = null; }
       /* How each row looks at this very moment, for the undo to check against later. */
       const rows = new Map<number, Set<number>>();
       for (const c of made) if (c.row > 0) { let x = rows.get(c.row); if (!x) { x = new Set(); rows.set(c.row, x); } x.add(c.col); }
       for (const [row, cols] of rows) post[row] = anchorOf(tab, row, cols);
       /* What was written, noted here and now: from this point the data has changed, whatever happens after. */
       const heads = new Map(cells.map((c) => [c.col, c.head !== undefined ? c.head : heading(tab, c.col)]));
-      wrote = made.filter((c) => c.row > 0).map((c) => ({ r: c.row, c: c.col, o: c.old, n: c.neu, k: kinds.get(c.row + ',' + c.col) || '', h: heads.get(c.col) }));
+      wrote = made.filter((c) => c.row > 0).map((c) => ({ r: c.row, c: c.col, o: c.old, n: c.neu, k: kinds.get(c.row + ',' + c.col) || '', h: heads.get(c.col),
+        ...(moments.has(c.row + ',' + c.col) ? { x: moments.get(c.row + ',' + c.col) } : {}) }));
       return made;
     }, { via: MARK, batch, session: who.id });
   } catch (e) {
@@ -352,7 +368,8 @@ export async function undo(who: Session, a: { batch_id?: unknown }) {
   const was: BCell[] = b.cells || [];
   const anchors = new Map<number, Anchor>(Object.entries(b.anchors || {}).map(([k, v]) => [Number(k), v as Anchor]));
   const res = await write(who, b.book, { book: tab.book, name: tab.name },
-    was.map((c) => ({ row: c.r, col: c.c, expect: c.n, raw: typedFor(tab, c.r, c.c, c.o, c.k), head: c.h })), anchors, 'Undo of ' + id, id);
+    was.map((c) => ({ row: c.r, col: c.c, expect: c.n, raw: typedFor(tab, c.r, c.c, c.o, c.k), head: c.h,
+      ...(c.k === 'd' && typeof c.x === 'number' ? { exact: new Date(c.x) } : {}) })), anchors, 'Undo of ' + id, id);
   if ('refused' in res) {
     return {
       undone: false, nothing_was_changed: true,
