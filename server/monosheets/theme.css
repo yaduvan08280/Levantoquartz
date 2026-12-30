@@ -388,10 +388,19 @@ body[data-theme="dark"] .mono-cell:hover{background:#2e2b27}
 .ms-scroll{position:relative;height:calc(100vh - 408px);min-height:320px;overflow:auto;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface2);outline:none;overflow-anchor:none}
 .ms-table{width:auto;min-width:100%;border-collapse:separate;border-spacing:0;font-size:13px;table-layout:fixed}
 .ms-table th,.ms-table td{border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);height:30px}
+/* Whole-pixel geometry. With the page's line-height the headers came out at
+   34.94px, so every row edge sat on a fraction of a pixel; frozen cells are
+   drawn on their own layers, and a layer on a fraction of a pixel is resampled,
+   which smears its 1px gridline away. 16px text line + padding = 35px exactly. */
+.ms-table th{line-height:16px}
+.ms-cell{line-height:1.45;line-height:round(1.45em,1px)}
 .ms-table thead th{position:sticky;top:0;z-index:3;background:var(--surface);color:var(--ink-faint);font-size:11px;font-weight:600;text-align:center;text-transform:none;letter-spacing:0}
 .ms-colh{min-width:24px}
 .ms-rowh{position:sticky;left:0;z-index:2;background:var(--surface);color:var(--ink-faint);font-size:11px;font-weight:600;text-align:center;min-width:46px;width:46px}
 .ms-corner{position:sticky;left:0;top:0;z-index:4;background:var(--surface);min-width:46px;width:46px}
+/* ".ms-table thead th" above outranks ".ms-corner", so the corner sat at the same
+   level as the column letters and they slid over it. It must top everything. */
+.ms-table thead th.ms-corner{z-index:9}
 .ms-cell{padding:4px 8px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:cell;background:var(--surface2)}
 .ms-cell.ms-num{text-align:right;font-variant-numeric:tabular-nums}
 .ms-cell.sel{outline:2px solid var(--gold);outline-offset:-2px;background:var(--gold-wash)}
@@ -459,8 +468,10 @@ body[data-theme="dark"] .ms-cell.insel{background:var(--gold-wash)}
 .ms-nr-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;margin-bottom:5px;background:var(--bg)}
 
 /* ===== Mono Sheets — Phase 4 spill ===== */
-.ms-cell.ms-spill{background:rgba(94,127,166,.07)}
-body[data-theme="dark"] .ms-cell.ms-spill{background:rgba(94,127,166,.16)}
+/* Opaque on purpose (the same tint, mixed over the cell colour): a frozen cell
+   with a see-through background shows the columns scrolling underneath it. */
+.ms-cell.ms-spill{background:color-mix(in srgb,rgb(94 127 166) 7%,var(--surface2))}
+body[data-theme="dark"] .ms-cell.ms-spill{background:color-mix(in srgb,rgb(94 127 166) 16%,var(--surface2))}
 .ms-cell.ms-spill-anchor{box-shadow:inset 2px 0 0 var(--info)}
 .ms-cell.ms-spill.sel,.ms-cell.ms-spill-anchor.sel{background:var(--surface2)}
 
@@ -1268,6 +1279,20 @@ body.ms-painting,body.ms-painting .ms-cell{cursor:copy !important}
 /* ---- perf fixes (performance_resolution_report.md) ---- */
 /* H9: frozen-pane cells — position/z-index via class, only the pixel offset stays inline */
 .ms-cell.ms-frzc,.ms-cell.ms-frzr{position:sticky;z-index:4}
+/* Gridlines of frozen cells. Each frozen cell is its own layer, and the browser
+   snaps each layer to whole pixels on its own - so one frozen cell can land a
+   pixel over its neighbour and cover the neighbour's bottom/right border: the
+   gridlines vanished from the frozen area (most visibly at a browser zoom that
+   is not 100%). A frozen cell therefore draws its line on its OWN top and left
+   edge, inside itself, where no neighbour can cover it, and its bottom/right
+   border goes transparent so the line is never drawn twice. The last frozen
+   column and row add the freeze divider on their outer edge. */
+.ms-cell.ms-frzc,.ms-cell.ms-frzr{border-right-color:transparent;border-bottom-color:transparent;
+  box-shadow:inset 0 1px 0 var(--line-soft),inset 1px 0 0 var(--line-soft),var(--frz-c,0 0 #0000),var(--frz-r,0 0 #0000)}
+.ms-cell.ms-frzc-last{--frz-c:inset -2px 0 0 var(--line)}
+.ms-cell.ms-frzr-last{--frz-r:inset 0 -2px 0 var(--line)}
+.ms-table.ms-no-gridlines .ms-cell.ms-frzc,.ms-table.ms-no-gridlines .ms-cell.ms-frzr{box-shadow:var(--frz-c,0 0 #0000),var(--frz-r,0 0 #0000)}
+.ms-cell.ms-spill-anchor.ms-frzc,.ms-cell.ms-spill-anchor.ms-frzr{box-shadow:inset 2px 0 0 var(--info),inset 0 1px 0 var(--line-soft),var(--frz-c,0 0 #0000),var(--frz-r,0 0 #0000)}
 .ms-cell.ms-frzc.ms-frzr{z-index:5}
 /* C1: height-preserving filler rows for the virtualized grid window */
 .ms-table tr.ms-vfill td{padding:0;border:0;background:var(--surface2)}

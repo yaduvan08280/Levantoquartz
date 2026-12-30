@@ -345,6 +345,8 @@ export class MonoGrid {
     const visColCount = visCols.length;
     const cw = this.colWindow(sh, visCols, cLeft, colW);
     this._gridCtx = { sid, fr, flt, hiddenRows, hiddenCols, covered, span, colW, rowH, cLeft, rTop, visRows, visCols, visColCount, cw };
+    // The last frozen column / row that is showing carries the freeze divider.
+    this._gridCtx.lastFc = MonoGrid.lastShowing(fr.cols, hiddenCols); this._gridCtx.lastFr = MonoGrid.lastShowing(fr.rows, hiddenRows);
     // A workbook with a theme draws its default font and colours from it.
     const th = this.wb.theme ? themeOf(this.wb) : null;
     const thStyle = th ? ` style="font-family:${escH(th.font)},var(--font-sans,sans-serif);color:${escH(th.colors.TEXT)};background:${escH(th.colors.BACKGROUND)}"` : '';
@@ -386,7 +388,7 @@ export class MonoGrid {
     // re-windowing cost seconds instead of milliseconds.
     for (const c of cw.emit) {
       if (cw.on && c === cw.first && cw.left > 0) head += `<th class="ms-pad" style="width:${cw.left}px;min-width:${cw.left}px"></th>`;
-      const style = `width:${colW(c)}px;min-width:${colW(c)}px` + (c < fr.cols ? `;position:sticky;left:${cLeft(c)}px;z-index:7` : '');
+      const style = `width:${colW(c)}px;min-width:${colW(c)}px` + (c < fr.cols ? `;position:sticky;left:var(--fz${c},${cLeft(c)}px);z-index:7` : '');
       head += `<th class="ms-colh${c < fr.cols ? ' ms-frz' : ''}" data-c="${c}" style="${style}"><span class="ms-colh-label">${colToLetters(c)}</span>${this._unhideBtns('col', c, sh)}<span class="ms-col-resize" data-resize-c="${c}" title="Drag to resize · double-click to fit"></span></th>`;
     }
     if (cw.on && cw.right > 0) head += `<th class="ms-pad" style="width:${cw.right}px;min-width:${cw.right}px"></th>`;
@@ -467,7 +469,7 @@ export class MonoGrid {
   _rowHTML(sh, ctx, cw, r) {
     const { sid, fr, flt, covered, span, rowH, cLeft, rTop } = ctx;
     let body = '';
-      const rowStyle = `height:${rowH(r)}px` + (r < fr.rows ? `;position:sticky;top:${rTop(r)}px;z-index:6` : '');
+      const rowStyle = `height:${rowH(r)}px` + (r < fr.rows ? `;position:sticky;top:var(--ft${r},${rTop(r)}px);z-index:6` : '');
       body += `<tr data-r="${r}"><th class="ms-rowh${r < fr.rows ? ' ms-frz' : ''}" data-r="${r}" style="${rowStyle}"><span class="ms-rowh-label">${r + 1}</span>${this._unhideBtns('row', r, sh)}<span class="ms-row-resize" data-resize-r="${r}" title="Drag to resize · double-click to fit"></span></th>`;
       for (const c of cw.emit) {
         if (cw.on && c === cw.first && cw.left > 0) body += `<td class="ms-pad" style="width:${cw.left}px;min-width:${cw.left}px"></td>`;
@@ -481,8 +483,8 @@ export class MonoGrid {
         let style = this.cellStyleAttr(sid, r, c, stObj || undefined);
         const cs = this.colorScaleBg(sid, r, c); if (cs) style += (style ? ';' : '') + 'background:' + cs;
         const db = this.dataBarBg(sid, r, c); if (db) style += (style ? ';' : '') + 'background:' + db;
-        if (c < fr.cols) { cls += ' ms-frzc'; style += (style ? ';' : '') + 'left:' + cLeft(c) + 'px'; }
-        if (r < fr.rows) { cls += ' ms-frzr'; style += (style ? ';' : '') + 'top:' + rTop(r) + 'px'; }
+        if (c < fr.cols) { cls += c === ctx.lastFc ? ' ms-frzc ms-frzc-last' : ' ms-frzc'; style += (style ? ';' : '') + 'left:var(--fz' + c + ',' + cLeft(c) + 'px)'; }
+        if (r < fr.rows) { cls += r === ctx.lastFr ? ' ms-frzr ms-frzr-last' : ' ms-frzr'; style += (style ? ';' : '') + 'top:var(--ft' + r + ',' + rTop(r) + 'px)'; }
         const inner = this.cellInnerHtml(sid, r, c, { sh, note, cms, stObj, flt });
         const spanAttr = sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : '';
         body += `<td class="${cls}" data-r="${r}" data-c="${c}"${spanAttr}${style ? ` style="${style}"` : ''}>${inner}</td>`;
@@ -994,6 +996,76 @@ export class MonoGrid {
     td.classList.toggle('ms-err', this.engine.isErrorAt(sid, r, c));
     td.classList.toggle('ms-bd-glow', !!(stObj && stObj.bdg));
   }
+  /** The highest index below `count` that is not hidden, or -1. */
+  static lastShowing(count, hidden) { for (let i = count - 1; i >= 0; i--) if (!hidden.has(i)) return i; return -1; }
+  /** Where each frozen column must stick, from the widths the browser really
+      drew: the corner, then each frozen column after the one before it. */
+  static frozenOffsets(cornerWidth, widths) {
+    const out = []; let acc = cornerWidth;
+    for (const w of widths) { out.push(acc); acc += w; }
+    return out;
+  }
+  /** Frozen columns stick at an offset from the left edge. That offset was
+      computed from each column's SET width, but the browser draws a column
+      wider than its set width when its text needs it (a date with a time in a
+      narrow column). The next frozen column then stuck too far left and slid
+      over it as soon as the sheet was scrolled sideways. So: measure, and hand
+      the real offsets to the cells through CSS variables (--fz0, --fz1, ...)
+      on the table. One write, however many rows are showing. */
+  _syncFrozen() {
+    const ctx = this._gridCtx, t = this.tableEl;
+    if (!ctx || !t || !ctx.fr || (!ctx.fr.cols && !ctx.fr.rows)) return;
+    const corner = t.querySelector('th.ms-corner');
+    // A frozen cell is drawn on its own layer. On a whole pixel it is crisp; on
+    // a fraction of one the layer is resampled and its 1px gridline smears to
+    // nothing. Text-driven column widths are fractional (207.23px), so a frozen
+    // column is widened to the next whole pixel before its offset is taken.
+    const cols = [], widths = [];
+    const scale = (t.offsetWidth && t.getBoundingClientRect().width / t.offsetWidth) || 1;   // sheet zoom
+    for (let c = 0; c < ctx.fr.cols; c++) {
+      const th = t.querySelector(`th.ms-colh[data-c="${c}"]`); if (!th) continue;
+      const w = MonoGrid.wholePixels(th.getBoundingClientRect().width, th.offsetWidth, scale);
+      if (w !== th.offsetWidth) { th.style.width = w + 'px'; th.style.minWidth = w + 'px'; }
+      cols.push(c); widths.push(w);
+    }
+    const lefts = MonoGrid.frozenOffsets(corner ? corner.offsetWidth : 46, widths);
+    cols.forEach((c, i) => t.style.setProperty('--fz' + c, lefts[i] + 'px'));
+    // Frozen rows, the same way: each sticks below the header and the frozen
+    // rows above it, at the heights they were really drawn.
+    const rows = [], heights = [];
+    for (let r = 0; r < ctx.fr.rows; r++) { const th = t.querySelector(`th.ms-rowh[data-r="${r}"]`); if (th) { rows.push(r); heights.push(th.offsetHeight); } }
+    const tops = MonoGrid.frozenOffsets(corner ? corner.offsetHeight : 30, heights);
+    rows.forEach((r, i) => t.style.setProperty('--ft' + r, tops[i] + 'px'));
+  }
+  /** A drawn width in whole layout pixels, rounded UP when the browser gave
+      it a fraction: offsetWidth alone rounds 207.23 down to 207, which is
+      narrower than the column really is. `scale` is the sheet zoom. */
+  static wholePixels(rectWidth, offsetWidth, scale = 1) {
+    const exact = rectWidth / (scale || 1);
+    return Math.abs(exact - Math.round(exact)) > 0.02 ? Math.ceil(exact) : offsetWidth;
+  }
+  /** How far to scroll so a cell is fully in view: not under the headers, and
+      not under the frozen rows and columns either. `pin` is where free space
+      starts (the right edge of the last frozen column, the bottom of the last
+      frozen row), or the header edge when the cell itself is frozen.
+      Returns { dx, dy } to add to scrollLeft / scrollTop. */
+  static scrollIntoViewDelta(cell, view, pin) {
+    let dx = 0, dy = 0;
+    if (cell.bottom > view.bottom) dy = cell.bottom - view.bottom;
+    else if (cell.top < pin.top) dy = cell.top - pin.top;
+    if (cell.right > view.right) dx = cell.right - view.right;
+    else if (cell.left < pin.left) dx = cell.left - pin.left;
+    return { dx, dy };
+  }
+  /** Where free (unfrozen) space starts on screen, for the cell at r,c. */
+  _pinEdges(r, c) {
+    const t = this.tableEl, fr = (this._gridCtx && this._gridCtx.fr) || { rows: 0, cols: 0 };
+    const corner = t.querySelector('th.ms-corner').getBoundingClientRect();
+    let left = corner.right, top = corner.bottom;
+    if (c >= fr.cols) for (let k = fr.cols - 1; k >= 0; k--) { const th = t.querySelector(`th.ms-colh[data-c="${k}"]`); if (th) { left = th.getBoundingClientRect().right; break; } }
+    if (r >= fr.rows) for (let k = fr.rows - 1; k >= 0; k--) { const th = t.querySelector(`th.ms-rowh[data-r="${k}"]`); if (th) { top = th.getBoundingClientRect().bottom; break; } }
+    return { left, top };
+  }
   applySelection(opts = {}) {
     if (!this.tableEl) return; // non-grid renderer active — no table to update
     this.tableEl.querySelectorAll('.insel,.sel,.hl,.sel-row,.fmatch').forEach((el) => el.classList.remove('insel', 'sel', 'hl', 'sel-row', 'fmatch'));
@@ -1011,6 +1083,7 @@ export class MonoGrid {
       const tb = this.tableEl.querySelector('tbody');
       if (tb) tb.innerHTML = this._tbodyHTML(this.sheet(), this._gridCtx);
     }
+    this._syncFrozen();     // every render and re-window ends here, with the table laid out
     const { r1, c1, r2, c2 } = this.rect();
     // Always walk the RENDERED cells, never the selected range. Only rendered
     // cells can carry a class, so this is equivalent - and it is the only
@@ -1050,14 +1123,15 @@ export class MonoGrid {
         // body when ms-scroll is sized to show all rows (height:auto before the flex
         // constraint kicks in, or after a sync render resets the layout).
         const cr = at.getBoundingClientRect(), sr = this.scrollEl.getBoundingClientRect();
-        const hdrH = 30, hdrW = 46; // sticky column/row header sizes
+        // Free space starts after the headers AND after any frozen rows and
+        // columns: stopping at the headers left the active cell hidden under
+        // the frozen pane when arrowing back towards it.
+        const d = MonoGrid.scrollIntoViewDelta(cr, sr, this._pinEdges(aa.r, aa.c));
         // Follow the active cell only along the axis the selection moves on: a
         // column selection's active cell is in row 1, a row selection's in column A.
         const kind = this.selKind, vert = kind !== 'cols' && kind !== 'all', horiz = kind !== 'rows' && kind !== 'all';
-        if (vert) { if (cr.bottom > sr.bottom) this.scrollEl.scrollTop += cr.bottom - sr.bottom;
-          else if (cr.top < sr.top + hdrH) this.scrollEl.scrollTop -= (sr.top + hdrH) - cr.top; }
-        if (horiz) { if (cr.right > sr.right) this.scrollEl.scrollLeft += cr.right - sr.right;
-          else if (cr.left < sr.left + hdrW) this.scrollEl.scrollLeft -= (sr.left + hdrW) - cr.left; }
+        if (vert && d.dy) this.scrollEl.scrollTop += d.dy;
+        if (horiz && d.dx) this.scrollEl.scrollLeft += d.dx;
       }
     }
     // Highlight the entire active row with sel-row (keyboard-driven, distinct from mouse hover)
