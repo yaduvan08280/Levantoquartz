@@ -121,7 +121,7 @@ async function tool(token: string, name: string, args: any = {}, era: 'legacy' |
 const auditFor = async (batch: string) => (await pool.query(`SELECT actor, action, tab, row_no, col_no, old_val, new_val, detail FROM audit_log WHERE detail->>'batch' = $1 ORDER BY id`, [batch])).rows;
 
 /* -------------------------------------------------------------- start -- */
-await commit(() => setConnectorOn(false));
+await setConnectorOn(false);
 await freshTab();
 for (const u of ['zzconnadmin', 'zzconnop']) await admin('/users/' + u, undefined, ADMIN, 'DELETE');
 ok('test admin (not a super admin) created', (await admin('/users', { username: 'zzconnadmin', password: 'secret12', role: 'admin', all: true })).status === 200);
@@ -526,20 +526,123 @@ section('The rate limit');
   ok('switching, connecting and disconnecting are in the change log', ['connector.on', 'connector.off', 'connector.connect', 'connector.disconnect'].every((x) => acts.includes(x)), [...new Set(acts)]);
 }
 
+section('The preview shows the change itself, and only real values are written');
+{
+  await freshTab();
+  const X = (await connect('admin', 'test1234')).keys!;
+  const long = 'Remark ' + 'abcdefghij'.repeat(120);                       // 1,207 characters
+  await commit(() => { tab().set(10, 5, long); tab().set(11, 5, long); tab().setFormat(12, 3, '@'); });
+  const cut = await tool(X.access_token, 'read_rows', { workbook: 'New Base', sheet: TAB, columns: ['Remark'], start_row: 10, limit: 1 });
+  ok('a long cell is cut short in an ordinary read, and says so', /… \(1207 characters\)$/.test(cut.d.rows[0][1]) && cut.d.rows[0][1].length < 560, cut.d.rows[0][1].slice(-40));
+  const back = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 10, column: 'Remark', value: cut.d.rows[0][1] }] });
+  ok('that shortened copy cannot be written back over the real text', back.err && /shortened or blanked copy/.test(back.text) && cell(10, 5) === long, back.text);
+  const whole = await tool(X.access_token, 'read_rows', { workbook: 'New Base', sheet: TAB, columns: ['Remark'], start_row: 10, limit: 1, full_text: true });
+  ok('full_text reads the cell whole', whole.d.rows[0][1] === long);
+  const fixed = long.slice(0, 700) + 'XYZ' + long.slice(703);
+  const p = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 10, column: 'Remark', value: fixed }] });
+  const [, b4, af] = p.d.changes[0].cells[0];
+  ok('a change deep inside a long value: the preview shows the part that changes, not two identical beginnings', !p.err && b4 !== af && af.includes('XYZ') && !b4.includes('XYZ') && /from character 701; 1207 characters in all/.test(af), [b4.slice(0, 120), af.slice(0, 120)]);
+  await tool(X.access_token, 'apply_proposal', { proposal_id: p.d.proposal_id });
+  ok('…and exactly that is written', cell(10, 5) === fixed);
+  const hid = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 11, column: 'Remark', value: 'see (hidden) above' }] });
+  ok('a value holding the "(hidden)" an answer shows in place of a secret is refused', hid.err && cell(11, 5) === long, hid.text);
+  const sec = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 11, column: 'Remark', value: 'key sk-abcdefghijklmnopqrstuvwx' }] });
+  ok('a value shaped like a key or token cannot be written', sec.err && /looks like a password, token or key/.test(sec.text), sec.text);
+  const over = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 2, column: 'Notes', value: 'cleaned' }] });
+  ok('replacing a cell that holds a secret: the preview blanks it and says so', !over.err && !over.text.includes(BOT_TOKEN) && /looks like a secret/.test(JSON.stringify(over.d.notes)), over.text);
+  const txt = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 12, column: 'Code', value: "'0612" }] });
+  await tool(X.access_token, 'apply_proposal', { proposal_id: txt.d.proposal_id });
+  ok('in a cell kept as text, the apostrophe that means "as text" is not stored', cell(12, 3) === '0612', cell(12, 3));
+
+  const pm = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 20, column: 'Remark', value: 'moved?' }] });
+  await commit(() => tab().insertCols(3, 1));                        // a column is inserted: E is another column now
+  const am = await tool(X.access_token, 'apply_proposal', { proposal_id: pm.d.proposal_id });
+  ok('a column inserted since the proposal: refused, nothing lands under another heading', am.d.applied === false && /column E is not the column it was/.test(JSON.stringify(am.d.changed_since)) && cell(20, 5) === 'A' && cell(20, 6) === '', am.text);
+  await commit(() => tab().deleteCols(4, 1));
+
+  /* The change log cannot be written for a moment (as if the database hiccupped) right after the cells were. */
+  const pf = await tool(X.access_token, 'propose_changes', { workbook: 'New Base', sheet: TAB, changes: [{ row: 30, column: 'Remark', value: 'written, then trouble' }] });
+  const real = pool.query.bind(pool);
+  (pool as any).query = (q: any, ...rest: any[]) => (typeof q === 'string' && q.includes('INSERT INTO audit_log') ? Promise.reject(new Error('simulated failure')) : real(q, ...rest));
+  const af2 = await rpc(X.access_token, 'tools/call', { name: 'apply_proposal', arguments: { proposal_id: pf.d.proposal_id } });
+  (pool as any).query = real;
+  const kept = (await pool.query(`SELECT id, status, jsonb_array_length(cells) n FROM connector_batches WHERE tab = $1 ORDER BY at DESC LIMIT 1`, [TAB])).rows[0];
+  ok('if something fails after the cells were written, the caller is told it went wrong', af2.status === 500 && cell(30, 5) === 'written, then trouble', af2.data);
+  ok('…and the batch is still kept, so the change can be seen and undone', kept && kept.status === 'applied' && kept.n === 1, kept);
+  const uf = await tool(X.access_token, 'undo_batch', { batch_id: kept.id });
+  ok('…and undoing it works', uf.d.undone === true && cell(30, 5) === '', uf.text);
+}
+
+section('A very large sheet is searched a slice at a time');
+{
+  const X = (await connect('admin', 'test1234')).keys!;
+  /* Held in memory only for this check, never saved. */
+  const big = wb.createTab('Connector Big');
+  big.set(1, 1, 'Key'); big.set(1, 2, 'Value');
+  for (let r = 2; r <= 300001; r++) { big.set(r, 1, 'K' + r); big.set(r, 2, r); }
+  const quickAll = await tool(X.access_token, 'find_rows', { workbook: 'New Base', sheet: 'Connector Big', value: 'K299990' });
+  ok('300,000 rows are searched in one go when that is quick', quickAll.d.rows.length === 1 && quickAll.d.rows[0][0] === 299990, quickAll.text.slice(0, 200));
+  const usual = LIMITS.scanMs;
+  LIMITS.scanMs = 3;                                                 // as if the sheet were a hundred times larger
+  let start: number | undefined, calls = 0, found: any = null, longest = 0;
+  for (; calls < 60; calls++) {
+    const t0 = Date.now();
+    const x = await tool(X.access_token, 'find_rows', { workbook: 'New Base', sheet: 'Connector Big', value: 'K299990', ...(start ? { start_row: start } : {}) });
+    longest = Math.max(longest, Date.now() - t0);
+    if (x.d.rows.length) { found = x.d.rows[0]; break; }
+    if (!x.d.next_start_row) break;
+    start = x.d.next_start_row;
+  }
+  LIMITS.scanMs = usual;
+  ok('a search that would take too long stops part-way, says where to go on from, and gets there', calls >= 1 && !!found && found[0] === 299990, [calls, found]);
+  console.log('     found after ' + (calls + 1) + ' calls; the longest held the server for ' + longest + ' ms');
+  ok('…and no single call holds the server for long', longest < 500, longest);
+  const quick = await tool(X.access_token, 'find_rows', { workbook: 'New Base', sheet: 'Connector Big', column: 'Key', value: 'K150000' });
+  ok('naming the column finds it at once', quick.d.rows.length === 1 && quick.d.rows[0][0] === 150000, quick.text.slice(0, 200));
+  wb.deleteTab(big);
+}
+
+section('A restored backup cannot switch it on or bring a connection back');
+let ADMIN2 = ADMIN;
+{
+  const { default: zlib } = await import('node:zlib');
+  await commit(() => wb.kvDelete('connector', 'enabled'));           // whatever an earlier run of this check left behind
+  await admin('/connector', { on: true });
+  const Y = (await connect('admin', 'test1234')).keys!;
+  ok('on, with a connection open', connectorOn() && (await rpc(Y.access_token, 'tools/list')).status === 200);
+  const file = Buffer.from(await (await fetch(B + '/api/admin/backup', { headers: { authorization: 'Bearer ' + ADMIN } })).arrayBuffer());
+  const dump = JSON.parse(zlib.gunzipSync(file).toString('utf8'));
+  ok('the switch is not among the settings a backup carries', !dump.kv.some((k: any[]) => k[0] === 'connector') && wb.kvGet('connector', 'enabled') === null);
+  /* A backup made to look as if the switch travelled in it, restored while the connector is off. */
+  dump.kv = dump.kv.filter((k: any[]) => k[0] !== 'connector').concat([['connector', 'enabled', '1']]);
+  await admin('/connector', { on: false });
+  const fd = new FormData();
+  fd.append('file', new Blob([zlib.gzipSync(Buffer.from(JSON.stringify(dump)))]), 'test.lvbak');
+  const res = await fetch(B + '/api/admin/restore', { method: 'POST', headers: { authorization: 'Bearer ' + ADMIN }, body: fd });
+  ok('the backup restores', res.status === 200, await res.text().catch(() => ''));
+  ok('the connector is still off afterwards', !connectorOn() && (await rpc(Y.access_token, 'tools/list')).status === 503);
+  ADMIN2 = (await (await fetch(B + '/api/admin/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'test1234' }) })).json()).token;
+  await admin('/connector', { on: true }, ADMIN2);
+  ok('…and switched on again by hand, the connection from before the restore is gone', (await rpc(Y.access_token, 'tools/list')).status === 401 && (await admin('/connector', undefined, ADMIN2)).data.sessions.every((x: any) => !x.live));
+}
+
+await commit(() => wb.kvDelete('connector', 'enabled'));
+
 section('Nothing else changed');
 {
-  const r = await fetch(B + '/api/admin/overview', { headers: { authorization: 'Bearer ' + ADMIN } });
+  const r = await fetch(B + '/api/admin/overview', { headers: { authorization: 'Bearer ' + ADMIN2 } });
   ok('the admin panel still answers', r.status === 200);
   ok('a form post to another route is still not parsed (the form reader is the connector\'s own)', (await fetch(B + '/api/admin/login', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'username=admin&password=test1234' })).status === 415);
 }
 
 /* ------------------------------------------------------------ tidy up -- */
-await commit(() => { const t = wb.rawTab(TAB); if (t) wb.deleteTab(t); setConnectorOn(wasOn); });
-for (const u of ['zzconnadmin', 'zzconnop']) await admin('/users/' + u, undefined, ADMIN, 'DELETE');
+await commit(() => { const t = wb.rawTab(TAB); if (t) wb.deleteTab(t); });
+await setConnectorOn(wasOn);
+for (const u of ['zzconnadmin', 'zzconnop']) await admin('/users/' + u, undefined, ADMIN2, 'DELETE');
 await pool.query('DELETE FROM connector_batches WHERE tab = $1', [TAB]);
 await pool.query(`DELETE FROM connector_sessions WHERE client_name = 'Test client'`);
 await pool.query(`DELETE FROM connector_clients WHERE name = 'Test client'`);
-await run('api_logout', [ADMIN]).catch(() => undefined);
+await run('api_logout', [ADMIN2]).catch(() => undefined);
 await app.close();
 await wb.flush();
 await pool.end();

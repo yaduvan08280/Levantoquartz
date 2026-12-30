@@ -27,7 +27,8 @@ const PV = 'io.modelcontextprotocol/protocolVersion';
 const CAPS = 'io.modelcontextprotocol/clientCapabilities';
 const INFO = 'io.modelcontextprotocol/serverInfo';
 
-export const OFF_MESSAGE = 'The Levanto connector is switched off. It can be switched on in the Levanto admin panel, under Claude connector.';
+/* Said to anyone who asks, signed in or not: so it says no more than this. */
+export const OFF_MESSAGE = 'The Levanto connector is switched off.';
 
 const rpcError = (id: unknown, code: number, message: string, data?: unknown) =>
   ({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), error: { code, message, ...(data === undefined ? {} : { data }) } });

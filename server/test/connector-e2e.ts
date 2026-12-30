@@ -32,8 +32,8 @@ const ok = (label: string, cond: unknown, extra?: unknown) => {
 };
 
 const TAB = 'Connector Test';
+await setConnectorOn(true);
 await commit(() => {
-  setConnectorOn(true);
   const old = wb.rawTab(TAB);
   if (old) wb.deleteTab(old);
   const t = wb.createTab(TAB);
@@ -159,7 +159,8 @@ console.log('\nWith the client documents Claude really publishes');
   }
 }
 
-await commit(() => { const t = wb.rawTab(TAB); if (t) wb.deleteTab(t); setConnectorOn(wasOn); });
+await commit(() => { const t = wb.rawTab(TAB); if (t) wb.deleteTab(t); });
+await setConnectorOn(wasOn);
 await pool.query('DELETE FROM connector_batches WHERE tab = $1', [TAB]);
 await pool.query(`DELETE FROM connector_sessions WHERE client_name = 'E2E client'`);
 await pool.query(`DELETE FROM connector_clients WHERE name = 'E2E client'`);

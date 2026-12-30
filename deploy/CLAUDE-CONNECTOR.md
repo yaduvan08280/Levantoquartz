@@ -94,7 +94,11 @@ need a new sign-in.
 A connection also ends by itself when:
 
 - your password is changed, your role changes, or you stop being a super admin;
-- it has not been used for 30 days.
+- it has not been used for 30 days;
+- a full backup is restored.
+
+Restoring a backup never switches the connector on: the switch is not part of
+a backup.
 
 ---
 
@@ -115,6 +119,7 @@ A connection also ends by itself when:
 - **Change more than 500 cells at once.** Larger corrections are done in parts.
 - **Read or change accounts, passwords, sessions, settings or bot tokens.** The users tabs, Config and Settings tabs, the Masters lists, and any column whose heading says password, hash, token, key or code are out of reach. Anything in a cell that looks like a token or a key is shown as `(hidden)`.
 - **Be used by anyone but a super admin**, or with a shared key. There is no key to share: each connection belongs to the person who signed in.
+- **Write anything that looks like a password, token or key** into a cell.
 - **Run fast enough to do damage unnoticed.** At most 20 change-steps and 120 reads a minute per connection.
 
 A value is stored the way typing it into the sheet would store it: `12/05/2026`
@@ -122,11 +127,30 @@ becomes a date and `0497` becomes the number 497. The preview shows what will
 be stored. To keep something as text exactly, Claude starts it with an
 apostrophe (`'0497`), as in any sheet.
 
+A very long cell (over 500 characters) is cut short when Claude reads a sheet,
+and says so. To correct one, Claude reads it in full first. In the preview of
+a long value you see the part that changes and how long the whole value is.
+
+### Two things an undo does not put back exactly
+
+- A timestamp comes back to the second. The fraction of a second a form
+  recorded is lost, as it is when the cell is retyped in the sheet editor.
+- Columns the app fills in from another column are not undone with it. If a
+  change to "Defects" in Q.C. Final filled "Defect 1" to "Defect 6", undoing
+  the change to "Defects" leaves those as they are.
+
+### Very large sheets
+
+A very large sheet is searched a slice at a time, so that a search never
+holds up the people filling forms. A search across every column of the
+submission log can take Claude several steps; naming the column to look in is
+much quicker.
+
 ---
 
 ## If it does not connect
 
-- **"Switched off"**: switch it on in the admin panel.
+- **Claude says the connector is switched off**: switch it on in the admin panel, on the Claude connector page.
 - **The address must be exact**: `https://your-site/mcp`, no extra slash, no port.
 - **Claude says it cannot reach the server**: Claude connects from Anthropic's
   servers, not from your computer. If Cloudflare (or another protection in
@@ -148,9 +172,11 @@ apostrophe (`'0497`), as in any sheet.
 ## For whoever maintains the server
 
 - Code: `server/src/connector/` and `server/src/routes/connector.ts`. Tables:
-  `server/migrations/004_connector.sql` (`connector_clients`,
-  `connector_sessions`, `connector_batches`). The switch is the setting
-  `connector / enabled`.
+  `server/migrations/004_connector.sql` and `005_connector_switch.sql`
+  (`connector_clients`, `connector_sessions`, `connector_batches`,
+  `connector_settings`). The switch is the row `enabled` of
+  `connector_settings`; it is deliberately not among the settings a full
+  backup carries.
 - Writes go through `applyEdit` in `server/src/routes/mono.ts`, the same
   function the sheet editor's saves go through, with a patch built by
   `Bridge.valuePatch`. So calculated columns, value parsing, the change log and
@@ -186,7 +212,8 @@ apostrophe (`'0497`), as in any sheet.
 
   The first covers sign-in, both protocol generations, reading, redaction,
   propose and apply, refusal after a conflicting edit, the cell limit,
-  calculated columns, undo, connections, the rate limit and the off switch.
+  calculated columns, undo, connections, the rate limit, the off switch, a
+  restored backup, and a failure straight after a write.
   The second drives the server with the official MCP client library
   (`@modelcontextprotocol/client`, a test-only dependency) and checks the
   sign-in against the client documents Claude publishes.

@@ -17,13 +17,13 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
-import { rt, run, commit } from '../app.js';
+import { rt, run } from '../app.js';
 import { isSuper } from '../super.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { prepare, settle } from '../passwords.js';
-import { LIMITS, MCP_PATH, baseUrl, resourceUrl, canonical, connectorOn, setConnectorOn, redirectAllowed, sameRedirect, isLoopback, clientHostTrusted } from '../connector/settings.js';
+import { LIMITS, MCP_PATH, baseUrl, resourceUrl, canonical, connectorOn, setConnectorOn, loadConnectorSwitch, redirectAllowed, sameRedirect, isLoopback, clientHostTrusted } from '../connector/settings.js';
 import { allow } from '../connector/limits.js';
-import { registerClient, registeredClient, issueCode, takeCode, openSession, renew, endSession, endAll, endByToken, listSessions, type Client } from '../connector/store.js';
+import { registerClient, registeredClient, clientUsed, issueCode, takeCode, openSession, renew, endSession, endAll, endByToken, listSessions, type Client } from '../connector/store.js';
 import { mcpPost, OFF_MESSAGE } from '../connector/mcp.js';
 import { signInPage, messagePage } from '../connector/page.js';
 import { recentForPanel } from '../connector/changes.js';
@@ -37,6 +37,7 @@ async function note(actor: string, action: string, detail: Record<string, unknow
 /* ------------------------------------------- who is asking to connect -- */
 
 const documents = new Map<string, { at: number; client: Client | null }>();
+let fetching = 0;
 
 /**
  * An app that names itself by a web address: the address is a small document,
@@ -44,13 +45,16 @@ const documents = new Map<string, { at: number; client: Client | null }>();
  * return to. Only sites this server trusts are asked (claude.ai), so the
  * server never fetches an address a stranger chose.
  */
-async function documentClient(id: string): Promise<Client | null> {
+async function documentClient(id: string, ip: string): Promise<Client | null> {
   let u: URL;
   try { u = new URL(id); } catch { return null; }
   const local = u.protocol === 'http:' && isLoopback(id);
   if (!(u.protocol === 'https:' || local) || u.pathname === '/' || u.hash || u.username || !clientHostTrusted(u.host)) return null;
   const hit = documents.get(id);
   if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.client;
+  /* Each address not seen before costs a request to that site: a few a minute per caller, and a few at a time in all. */
+  if (!allow('doc|' + ip, 6) || fetching >= 4) return null;
+  fetching++;
   let client: Client | null = null;
   try {
     const res = await fetch(id, { redirect: 'error', signal: AbortSignal.timeout(5000), headers: { accept: 'application/json' } });
@@ -60,15 +64,15 @@ async function documentClient(id: string): Promise<Client | null> {
       const uris = doc.redirect_uris.filter((x: unknown) => typeof x === 'string' && redirectAllowed(x)).slice(0, 10);
       if (uris.length) client = { client_id: id, name: String(doc.client_name || u.host).slice(0, 80), redirect_uris: uris, document: true };
     }
-  } catch { client = null; }
+  } catch { client = null; } finally { fetching--; }
   if (documents.size > 200) documents.clear();
   /* A failure is remembered only briefly: the site may be back in a moment. */
   documents.set(id, { at: client ? Date.now() : Date.now() - 4.5 * 60 * 1000, client });
   return client;
 }
 
-async function clientOf(id: string): Promise<Client | null> {
-  if (/^https?:\/\//i.test(id)) return documentClient(id);
+async function clientOf(id: string, ip: string): Promise<Client | null> {
+  if (/^https?:\/\//i.test(id)) return documentClient(id, ip);
   if (!/^lc_[A-Za-z0-9_-]{10,}$/.test(id)) return null;
   return registeredClient(id);
 }
@@ -90,7 +94,7 @@ function back(reply: FastifyReply, redirect: string, params: Record<string, stri
 async function readAsk(src: Record<string, any>, req: FastifyRequest, reply: FastifyReply): Promise<AuthAsk | null> {
   const s = (k: string) => String(src[k] === undefined || src[k] === null ? '' : src[k]);
   const page = (text: string) => { reply.status(400).header('Content-Security-Policy', PAGE_CSP).type('text/html; charset=utf-8').send(messagePage('This link cannot be used', text)); return null; };
-  const client = s('client_id') ? await clientOf(s('client_id')) : null;
+  const client = s('client_id') ? await clientOf(s('client_id'), req.ip) : null;
   if (!client) return page('The app asking to connect is not one Levanto knows. In Claude, remove the connector and add it again.');
   const redirect = s('redirect_uri') || (client.redirect_uris.length === 1 ? client.redirect_uris[0] : '');
   if (!redirect || !redirectAllowed(redirect) || !client.redirect_uris.some((r) => sameRedirect(r, redirect))) {
@@ -140,6 +144,7 @@ async function panelUser(req: FastifyRequest, reply: FastifyReply): Promise<stri
 }
 
 export async function connectorRoutes(app: FastifyInstance): Promise<void> {
+  await loadConnectorSwitch();
   /* The sign-in's own messages arrive as a form; only these routes read one. */
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 64 * 1024 }, (_req, body, done) => {
     const out: Record<string, string> = {};
@@ -228,6 +233,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/connector/authorize', async (req, reply) => {
     if (!connectorOn()) return offPage(reply);
+    if (!allow('auth|' + req.ip, 60)) return reply.status(429).type('text/html; charset=utf-8').send(messagePage('Slow down', 'Too many tries. Wait a minute and try again.'));
     const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, any>;
     const ask = await readAsk(b, req, reply);
     if (!ask) return reply;
@@ -271,6 +277,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
       if (s('resource') && canonical(s('resource')) !== canonical(c.resource) && canonical(s('resource')) !== canonical(baseUrl(req))) return bad('invalid_target', 'These keys are only for ' + c.resource + '.');
       if (!isSuper(c.username)) return bad('invalid_grant', 'You do not have access to this.');
       const made = await openSession(c.username, { id: c.clientId, name: c.clientName }, req.ip);
+      await clientUsed(c.clientId);
       await note(c.username, 'connector.connect', { session: made.id, app: c.clientName });
       return { ...made.keys, token_type: 'Bearer', scope: 'offline_access' };
     }
@@ -304,7 +311,7 @@ export async function connectorRoutes(app: FastifyInstance): Promise<void> {
     if (!me) return reply;
     const on = !!((req.body || {}) as any).on;
     if (on !== connectorOn()) {
-      await commit(() => setConnectorOn(on));
+      await setConnectorOn(on);
       await note(me, on ? 'connector.on' : 'connector.off', {});
     }
     return { ok: true, on: connectorOn() };

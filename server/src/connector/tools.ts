@@ -70,19 +70,21 @@ const TOOLS: Tool[] = [
       },
       start_row: { type: 'integer', description: 'Row to start from (default: the first data row, or the last when newest_first).' },
       limit: { type: 'integer', description: 'How many rows (default ' + LIMITS.rows + ', at most ' + LIMITS.rowsMax + ').' },
-      newest_first: { type: 'boolean', description: 'Read from the bottom of the sheet upwards (the latest entries first).' }
+      newest_first: { type: 'boolean', description: 'Read from the bottom of the sheet upwards (the latest entries first).' },
+      full_text: { type: 'boolean', description: 'A cell longer than ' + LIMITS.cellChars + ' characters is normally cut short (and says so). Set this to read such cells in full, for a few rows and columns, before correcting one.' }
     }, ['workbook', 'sheet']),
     run: (_w, a) => readRows(a)
   },
   {
     name: 'find_rows', title: 'Find rows by a value', write: false, annotations: read('Find rows by a value'),
     description: 'Read-only. Finds the rows of one sheet that hold a given value, such as a slab number, a container number or an invoice number. ' +
-      'Looks in one column if "column" is given, otherwise in every column. Returns the matching rows with their row numbers.',
+      'Looks in one column if "column" is given (quicker), otherwise in every column. Returns the matching rows with their row numbers, and next_start_row when there is more to search.',
     inputSchema: obj({
       workbook: WORKBOOK, sheet: SHEET,
       value: str('The value to look for.'),
       column: str('Optional: look only in this column (heading or letter).'),
       exact: { type: 'boolean', description: 'true (default): the cell must equal the value. false: the cell only has to contain it.' },
+      start_row: { type: 'integer', description: 'Row to go on from, when an earlier answer gave next_start_row.' },
       columns: { type: 'array', items: { type: 'string' }, description: 'Optional: which columns to return for each match.' }
     }, ['workbook', 'sheet', 'value']),
     run: (_w, a) => findRows(a)
@@ -101,7 +103,7 @@ const TOOLS: Tool[] = [
       'before-and-after preview comes back with a proposal_id that lasts ' + Math.round(LIMITS.proposalMs / 60000) + ' minutes. Show the preview to the person; ' +
       'apply it with apply_proposal only once they agree. At most ' + LIMITS.cells + ' cells; existing rows only; not headings (row 1), not calculated columns. ' +
       'A value is read the way typing it into the sheet would be (12/05/2026 becomes a date, 0497 becomes the number 497): start a value with an apostrophe (\') to keep it as text exactly. ' +
-      'Use null or "" to empty a cell.',
+      'Use null or "" to empty a cell. Give each value whole: a value that read_rows cut short or showed as (hidden) is refused, so read a long cell with full_text first.',
     inputSchema: obj({
       workbook: WORKBOOK, sheet: SHEET,
       changes: {

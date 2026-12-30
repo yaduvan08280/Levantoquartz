@@ -8,9 +8,7 @@
  */
 import type { FastifyRequest } from 'fastify';
 import { config } from '../config.js';
-import { wb } from '../app.js';
-
-const SCOPE = 'connector';
+import { pool } from '../db.js';
 
 export const LIMITS = {
   /** Cells in one proposal. */
@@ -23,6 +21,8 @@ export const LIMITS = {
   rows: 50, rowsMax: 200,
   /** Characters of one answer: well under what Claude accepts from a tool. */
   answerChars: 60000,
+  /** How long one search may hold the server before it stops and says where to go on from. */
+  scanMs: 250,
   /** Characters of one cell shown in an answer. */
   cellChars: 500,
   /** Calls a minute, per connection. */
@@ -35,10 +35,21 @@ export const LIMITS = {
   codeMs: 60 * 1000
 };
 
-export function connectorOn(): boolean { return wb.kvGet(SCOPE, 'enabled') === '1'; }
-/** Call inside a commit. */
-export function setConnectorOn(on: boolean): void {
-  if (on) wb.kvSet(SCOPE, 'enabled', '1'); else wb.kvDelete(SCOPE, 'enabled');
+/*
+ * The switch lives in a table of its own (connector_settings), not among the
+ * app's settings: those travel in a full backup, and restoring an old backup
+ * must never be a way to switch the connector on.
+ */
+let on = false;
+export function connectorOn(): boolean { return on; }
+/** Read the switch from the database: once, as the server starts. */
+export async function loadConnectorSwitch(): Promise<void> {
+  const r = await pool.query(`SELECT value FROM connector_settings WHERE key = 'enabled'`);
+  on = !!r.rows[0] && r.rows[0].value === '1';
+}
+export async function setConnectorOn(want: boolean): Promise<void> {
+  await pool.query(`INSERT INTO connector_settings(key, value) VALUES ('enabled', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [want ? '1' : '0']);
+  on = want;
 }
 
 /** The site's own address, as people and Claude reach it. */

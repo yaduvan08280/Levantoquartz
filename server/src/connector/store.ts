@@ -33,13 +33,25 @@ export async function registerClient(name: string, redirectUris: string[]): Prom
   /* Registering is open to anyone who can reach the site, as the protocol
      has it. What nobody signed in with is not kept for long, and there is a
      ceiling, so the table cannot be filled from outside. */
-  await pool.query(`DELETE FROM connector_clients c WHERE c.created_at < now() - interval '2 days'
-    AND NOT EXISTS (SELECT 1 FROM connector_sessions s WHERE s.client_id = c.client_id AND s.ended_at IS NULL)`);
-  const n = Number((await pool.query('SELECT count(*)::int AS n FROM connector_clients')).rows[0].n);
+  const idle = `NOT EXISTS (SELECT 1 FROM connector_sessions s WHERE s.client_id = c.client_id AND s.ended_at IS NULL)`;
+  await pool.query(`DELETE FROM connector_clients c WHERE ${idle} AND
+    ((c.last_used_at IS NULL AND c.created_at < now() - interval '1 day') OR c.last_used_at < now() - interval '90 days')`);
+  let n = Number((await pool.query('SELECT count(*)::int AS n FROM connector_clients')).rows[0].n);
+  if (n >= MAX_CLIENTS) {
+    /* Full of apps nobody ever signed in with: the oldest of those make room. */
+    const gone = await pool.query(`DELETE FROM connector_clients WHERE client_id IN (SELECT c.client_id FROM connector_clients c
+      WHERE c.last_used_at IS NULL AND c.created_at < now() - interval '10 minutes' AND ${idle} ORDER BY c.created_at LIMIT 100)`);
+    n -= gone.rowCount || 0;
+  }
   if (n >= MAX_CLIENTS) throw new Error('Too many apps are waiting to connect. Try again later.');
   const c: Client = { client_id: 'lc_' + rand(18), name: name.slice(0, 80), redirect_uris: redirectUris };
   await pool.query('INSERT INTO connector_clients(client_id, name, redirect_uris) VALUES ($1,$2,$3)', [c.client_id, c.name, JSON.stringify(c.redirect_uris)]);
   return c;
+}
+
+/** A person signed in through this app: it is kept (an app nobody signed in with is forgotten after a day). */
+export async function clientUsed(clientId: string): Promise<void> {
+  await pool.query('UPDATE connector_clients SET last_used_at = now() WHERE client_id = $1', [clientId]);
 }
 
 export async function registeredClient(clientId: string): Promise<Client | null> {

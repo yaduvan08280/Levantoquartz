@@ -27,7 +27,7 @@ import { BridgeError, type Change } from '../mono/bridge.js';
 import { applyEdit } from '../routes/mono.js';
 import { LIMITS } from './settings.js';
 import { shortId, type Session } from './store.js';
-import { ToolError, findBook, findSheet, findColumn, sheetsOf, tabReadOnly, tabClosed, columnClosed, shown, cellName, cellText, books } from './access.js';
+import { ToolError, findBook, findSheet, findColumn, sheetsOf, tabReadOnly, tabClosed, columnClosed, shown, redact, isCopyOfAnswer, cellName, cellText, books } from './access.js';
 
 export const MARK = 'claude-connector';
 
@@ -86,7 +86,7 @@ function anchorHolds(tab: Tab, row: number, a: Anchor): boolean {
 
 /* ---------------------------------------------------------- proposals -- */
 
-interface PCell { row: number; col: number; before: string; raw: string; after: string }
+interface PCell { row: number; col: number; head: string; before: string; raw: string; after: string }
 interface Proposal {
   id: string; username: string; session: string; until: number; note: string;
   book: string; tabBook: string; tabName: string; cells: PCell[]; anchors: Map<number, Anchor>;
@@ -114,13 +114,37 @@ function writable(tab: Tab): void {
   if (ro) throw new ToolError('"' + tab.name + '" is ' + ro + ': it can be read here, not changed.');
 }
 
+const heading = (tab: Tab, col: number) => editValue(tab.get(1, col)).replace(/\s+/g, ' ').trim();
+
+/**
+ * One cell's before and after, as the preview shows them. The preview is what
+ * the person agrees to, so it must show the change itself. Short values are
+ * shown whole. Of a long value, the part that differs is shown, with what is
+ * around it and how long each side is: cutting both at the same place could
+ * show two identical pieces of a value that changes further on.
+ */
+function pair(before: string, after: string): [string, string] {
+  const WHOLE = 160, AROUND = 40, MOST = 400;
+  if (before.length <= WHOLE && after.length <= WHOLE) return [redact(before), redact(after)];
+  let i = 0;
+  while (i < before.length && i < after.length && before[i] === after[i]) i++;
+  let eb = before.length, ea = after.length;
+  while (eb > i && ea > i && before[eb - 1] === after[ea - 1]) { eb--; ea--; }
+  const from = Math.max(0, i - AROUND);
+  const piece = (t: string, end: number) => {
+    const to = Math.min(t.length, end + AROUND, from + MOST);
+    return (from > 0 ? '…' : '') + t.slice(from, to) + (to < t.length ? '…' : '') + ' [the part that changes, from character ' + (i + 1) + '; ' + t.length + ' characters in all]';
+  };
+  return [redact(piece(before, eb)), redact(piece(after, ea))];
+}
+
 /** The before-and-after of a set of cells, grouped by column to keep it short. */
 function preview(tab: Tab, cells: { row: number; col: number; before: string; after: string }[]): { column: string; cells: (string | number)[][] }[] {
   const by = new Map<number, (string | number)[][]>();
   for (const c of cells) {
     let l = by.get(c.col);
     if (!l) { l = []; by.set(c.col, l); }
-    l.push([c.row, shown(c.before), shown(c.after)]);
+    l.push([c.row, ...pair(c.before, c.after)]);
   }
   return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([col, list]) => ({
     column: cellName(1, col).replace(/1$/, '') + ' ' + (editValue(tab.get(1, col)) || '(no heading)'),
@@ -159,14 +183,22 @@ export function propose(who: Session, a: { workbook?: unknown; sheet?: unknown; 
     const key = row + ',' + col.col;
     if (seen.has(key)) throw new ToolError(where + ': cell ' + cellName(row, col.col) + ' appears twice in this proposal.');
     seen.add(key);
-    const raw = rawOf(ch.value, where);
+    let raw = rawOf(ch.value, where);
+    /* In a cell kept as text nothing is parsed, so the apostrophe that means "keep this as text" has no work to do there. */
+    if (raw.charAt(0) === "'" && tab.format(row, col.col) === '@') raw = raw.slice(1);
+    if (isCopyOfAnswer(raw)) {
+      throw new ToolError(where + ': that value is a shortened or blanked copy of a cell, as an answer showed it ("… (N characters)" or "(hidden)"), not the cell\'s real text. ' +
+        'Read the cell with read_rows and full_text, and give the whole new value.');
+    }
+    if (redact(raw) !== raw) throw new ToolError(where + ': that value looks like a password, token or key. Such values cannot be written through this connector.');
     const before = cellText(tab, row, col.col);
     const then = after(tab, row, col.col, raw);
     if (then === before) { unchanged++; continue; }
     if (then !== raw && !(raw.charAt(0) === "'" && then === raw.slice(1)) && notes.length < 12) {
       notes.push(cellName(row, col.col) + ': "' + shown(raw) + '" will be stored as "' + shown(then) + '", the way typing it into the sheet would. To keep text exactly as written, start the value with an apostrophe (\').');
     }
-    cells.push({ row, col: col.col, before, raw, after: then });
+    if (redact(before) !== before && notes.length < 12) notes.push(cellName(row, col.col) + ': part of what this cell holds now looks like a secret and is shown as (hidden). All of it will be replaced.');
+    cells.push({ row, col: col.col, head: heading(tab, col.col), before, raw, after: then });
   }
   if (!cells.length) {
     return { nothing_to_change: true, note: 'Every one of those ' + unchanged + ' cell(s) already holds that value. No proposal was made.' };
@@ -197,13 +229,21 @@ export function propose(who: Session, a: { workbook?: unknown; sheet?: unknown; 
 
 /* ---------------------------------------------------------- the write -- */
 
-interface BCell { r: number; c: number; o: string; n: string; k: Kind }
+interface BCell { r: number; c: number; o: string; n: string; k: Kind; h?: string }
 
 /** Why these cells cannot be written now, cell by cell; empty if they can. */
-function stale(tab: Tab, cells: { row: number; col: number; expect: string }[], anchors: Map<number, Anchor>): string[] {
+function stale(tab: Tab, cells: { row: number; col: number; expect: string; head?: string }[], anchors: Map<number, Anchor>): string[] {
   const out: string[] = [];
   const rows = new Set<number>();
+  const moved = new Set<number>();
   for (const c of cells) {
+    /* A column inserted or moved since puts another column at this letter: the heading says which column was meant. */
+    const head = heading(tab, c.col);
+    if ((c.head !== undefined && head !== c.head) || columnClosed(head)) {
+      if (!moved.has(c.col)) out.push('column ' + cellName(1, c.col).replace(/1$/, '') + ' is not the column it was' + (c.head ? ' (it was headed "' + c.head + '")' : ''));
+      moved.add(c.col);
+      continue;
+    }
     const now = c.row <= tab.lastRow() ? cellText(tab, c.row, c.col) : '';
     if (now !== c.expect) out.push(cellName(c.row, c.col) + ' held "' + shown(c.expect) + '" and now holds "' + shown(now) + '"');
     else if (tab.isComputed(c.row, c.col)) out.push(cellName(c.row, c.col) + ' is now a calculated cell');
@@ -216,18 +256,21 @@ function stale(tab: Tab, cells: { row: number; col: number; expect: string }[], 
   return out;
 }
 
-async function write(who: Session, bookId: string, sheet: { book: string; name: string }, cells: { row: number; col: number; expect: string; raw: string }[],
-  anchors: Map<number, Anchor>, note: string, undoOf: string | null): Promise<{ batch: string; changes: Change[]; kinds: Map<string, Kind>; tab: Tab; post: Record<string, Anchor> } | { refused: string[] }> {
+async function write(who: Session, bookId: string, sheet: { book: string; name: string }, cells: { row: number; col: number; expect: string; raw: string; head?: string }[],
+  anchors: Map<number, Anchor>, note: string, undoOf: string | null): Promise<{ batch: string; cells: BCell[]; tab: Tab } | { refused: string[] }> {
   const batch = shortId('b_');
+  /* A record begun and never finished (the server stopped in between) holds no cells and is of no use. */
+  await pool.query(`DELETE FROM connector_batches WHERE status = 'pending' AND at < now() - interval '1 hour'`);
   await pool.query(`INSERT INTO connector_batches(id, actor, session_id, book, tab, note, cells, undo_of) VALUES ($1,$2,$3,$4,$5,$6,'[]'::jsonb,$7)`,
     [batch, who.username, who.id, bookId, sheet.name, note, undoOf]);
   let refused: string[] = [];
   const kinds = new Map<string, Kind>();
-  let done: { changes: Change[] } | null = null;
   let written: Tab | null = null;
+  let wrote: BCell[] = [];
   const post: Record<string, Anchor> = {};
+  const save = () => pool.query(`UPDATE connector_batches SET cells = $2, anchors = $3, status = 'applied', at = now() WHERE id = $1`, [batch, JSON.stringify(wrote), JSON.stringify(post)]);
   try {
-    done = await applyEdit(who.username, bookId, () => {
+    await applyEdit(who.username, bookId, () => {
       /* Checked and written in one go, with nothing able to come between. The
          sheet is looked up now, not earlier: an import or a restore in the
          meantime would have put other data under the same name. */
@@ -244,25 +287,26 @@ async function write(who: Session, bookId: string, sheet: { book: string; name: 
       const rows = new Map<number, Set<number>>();
       for (const c of made) if (c.row > 0) { let x = rows.get(c.row); if (!x) { x = new Set(); rows.set(c.row, x); } x.add(c.col); }
       for (const [row, cols] of rows) post[row] = anchorOf(tab, row, cols);
+      /* What was written, noted here and now: from this point the data has changed, whatever happens after. */
+      const heads = new Map(cells.map((c) => [c.col, c.head !== undefined ? c.head : heading(tab, c.col)]));
+      wrote = made.filter((c) => c.row > 0).map((c) => ({ r: c.row, c: c.col, o: c.old, n: c.neu, k: kinds.get(c.row + ',' + c.col) || '', h: heads.get(c.col) }));
       return made;
     }, { via: MARK, batch, session: who.id });
   } catch (e) {
-    await pool.query('DELETE FROM connector_batches WHERE id = $1', [batch]);
+    /* If the cells were written and something after that failed (the change log, telling the other screens),
+       the batch is still kept, so that what changed can be seen and undone. */
+    if (wrote.length) { try { await save(); } catch { /* nothing more can be done from here */ } }
+    else await pool.query('DELETE FROM connector_batches WHERE id = $1', [batch]);
     if (e instanceof ToolError) throw e;
     if (e instanceof BridgeError) throw new ToolError('The sheet is being rearranged by someone else at this moment. Nothing was changed. Read the rows again and make a new proposal.');
     throw e;
   }
-  if (refused.length || !done.changes.length || !written) {
+  if (refused.length || !wrote.length || !written) {
     await pool.query('DELETE FROM connector_batches WHERE id = $1', [batch]);
     return { refused: refused.length ? refused : ['the sheet refused every one of these cells'] };
   }
-  return { batch, changes: done.changes, kinds, tab: written, post };
-}
-
-async function record(batch: string, changes: Change[], kinds: Map<string, Kind>, anchors: Record<string, Anchor>): Promise<BCell[]> {
-  const cells: BCell[] = changes.filter((c) => c.row > 0).map((c) => ({ r: c.row, c: c.col, o: c.old, n: c.neu, k: kinds.get(c.row + ',' + c.col) || '' }));
-  await pool.query(`UPDATE connector_batches SET cells = $2, anchors = $3, status = 'applied', at = now() WHERE id = $1`, [batch, JSON.stringify(cells), JSON.stringify(anchors)]);
-  return cells;
+  await save();
+  return { batch, cells: wrote, tab: written };
 }
 
 export async function apply(who: Session, a: { proposal_id?: unknown }) {
@@ -275,7 +319,7 @@ export async function apply(who: Session, a: { proposal_id?: unknown }) {
   proposals.delete(id);                                   // once, whatever happens next
   const tab = sheetsOf(p.book).find((t) => t.book === p.tabBook && t.name === p.tabName);
   if (!tab) throw new ToolError('The sheet "' + p.tabName + '" is no longer there under that name. Nothing was changed.');
-  const res = await write(who, p.book, { book: tab.book, name: tab.name }, p.cells.map((c) => ({ row: c.row, col: c.col, expect: c.before, raw: c.raw })), p.anchors, p.note, null);
+  const res = await write(who, p.book, { book: tab.book, name: tab.name }, p.cells.map((c) => ({ row: c.row, col: c.col, expect: c.before, raw: c.raw, head: c.head })), p.anchors, p.note, null);
   if ('refused' in res) {
     return {
       applied: false, nothing_was_changed: true,
@@ -284,7 +328,7 @@ export async function apply(who: Session, a: { proposal_id?: unknown }) {
       next: 'Read those rows again and make a new proposal.'
     };
   }
-  const cells = await record(res.batch, res.changes, res.kinds, res.post);
+  const cells = res.cells;
   const want = new Map(p.cells.map((c) => [c.row + ',' + c.col, c.after]));
   const off = cells.filter((c) => want.get(c.r + ',' + c.c) !== c.n).map((c) => cellName(c.r, c.c) + ' now holds "' + shown(c.n) + '"');
   const missing = p.cells.filter((c) => !cells.some((x) => x.r === c.row && x.c === c.col)).map((c) => cellName(c.row, c.col));
@@ -308,7 +352,7 @@ export async function undo(who: Session, a: { batch_id?: unknown }) {
   const was: BCell[] = b.cells || [];
   const anchors = new Map<number, Anchor>(Object.entries(b.anchors || {}).map(([k, v]) => [Number(k), v as Anchor]));
   const res = await write(who, b.book, { book: tab.book, name: tab.name },
-    was.map((c) => ({ row: c.r, col: c.c, expect: c.n, raw: typedFor(tab, c.r, c.c, c.o, c.k) })), anchors, 'Undo of ' + id, id);
+    was.map((c) => ({ row: c.r, col: c.c, expect: c.n, raw: typedFor(tab, c.r, c.c, c.o, c.k), head: c.h })), anchors, 'Undo of ' + id, id);
   if ('refused' in res) {
     return {
       undone: false, nothing_was_changed: true,
@@ -317,7 +361,7 @@ export async function undo(who: Session, a: { batch_id?: unknown }) {
       next: 'Read those rows and correct them with a new proposal instead.'
     };
   }
-  const cells = await record(res.batch, res.changes, res.kinds, res.post);
+  const cells = res.cells;
   await pool.query('UPDATE connector_batches SET undone_at = now(), undone_by = $2, undone_in = $3 WHERE id = $1', [id, who.username, res.batch]);
   const off = cells.filter((c) => { const o = was.find((x) => x.r === c.r && x.c === c.c); return !o || o.o !== c.n; })
     .map((c) => cellName(c.r, c.c) + ' now holds "' + shown(c.n) + '"');

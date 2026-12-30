@@ -77,10 +77,12 @@ export function redact(text: string): string {
   return text.replace(SHAPES, HIDDEN);
 }
 /** One cell, for an answer: redacted, and cut if it is very long. */
-export function shown(text: string): string {
+export function shown(text: string, max: number = LIMITS.cellChars): string {
   const t = redact(text);
-  return t.length > LIMITS.cellChars ? t.slice(0, LIMITS.cellChars) + '… (' + t.length + ' characters)' : t;
+  return t.length > max ? t.slice(0, max) + '… (' + t.length + ' characters)' : t;
 }
+/** Text that is a shortened or blanked copy of a cell, as an answer shows it: never something to write back. */
+export const isCopyOfAnswer = (text: string) => /… \(\d+ characters\)$/.test(text) || text.includes(HIDDEN);
 
 /* ------------------------------------------------------------ lookup -- */
 

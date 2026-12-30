@@ -206,8 +206,11 @@ is [deploy/CLAUDE-CONNECTOR.md](deploy/CLAUDE-CONNECTOR.md).
   no deleting, not the heading row, at most 500 cells a proposal, 20 change
   steps and 120 reads a minute per connection.
 - A connection ends when it is disconnected in the admin panel, when the
-  person's password or role changes, when they stop being a super admin, or
-  after 30 days unused. While the switch is off nothing answers.
+  person's password or role changes, when they stop being a super admin, when
+  a full backup is restored, or after 30 days unused. While the switch is off
+  nothing answers. The switch is kept in a table of its own
+  (`connector_settings`), not in the settings a full backup carries, so a
+  restore cannot switch the connector on.
 
 Checks (they write to the database they are pointed at, so a development copy
 only): `npx tsx test/connector.ts` and `npx tsx test/connector-e2e.ts` in
