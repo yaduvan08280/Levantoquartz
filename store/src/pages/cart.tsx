@@ -6,7 +6,7 @@ import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, Sheet, ReasonSheet, Qty, ItemSearch, KV,
   useLoad, useAct, useSession, useCan, go, toast, statusTone, statusWord
 } from '../ui';
-import { Scanner, useScanner, useScanSwitch, ScanSwitch } from '../scan';
+import { Scanner, useScanner, useScanSwitch, ScanSwitch, say as scanSaid } from '../scan';
 import { Grid, useWide, type Col } from '../grid';
 
 const say = (e: any) => { if (e && e.message !== 'leaving') toast(String(e.message || e), true); };
@@ -79,9 +79,10 @@ export function Cart() {
     setScanErr(''); setScanBusy(true);
     try {
       const r = await api.post<{ added: string[] }>('/cart/scan', { barcode });
-      toast(r.added.length ? 'Added: ' + r.added.slice(0, 4).join(', ') + (r.added.length > 4 ? ' and ' + (r.added.length - 4) + ' more' : '') : 'Nothing on that label is in use.');
+      if (r.added.length) scanSaid('ok', 'Added to the purchase list', r.added.slice(0, 4).join(', ') + (r.added.length > 4 ? ' and ' + (r.added.length - 4) + ' more' : ''));
+      else scanSaid('warn', 'Nothing added', 'Nothing on that label is in use.');
       st.reload();
-    } catch (e: any) { if (e && e.message !== 'leaving') setScanErr(String(e.message || e)); }
+    } catch (e: any) { if (e && e.message !== 'leaving') { scanSaid('bad', 'Not added', String(e.message || e)); setScanErr(String(e.message || e)); } }
     setScanBusy(false);
   };
   useScanner(scanOn && sheet !== 'scan', onCode);

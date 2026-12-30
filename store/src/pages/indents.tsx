@@ -6,7 +6,7 @@ import {
   Page, Card, Btn, Field, Row, Empty, Loading, Badge, SlipTag, Sheet, ReasonSheet, Qty, ItemSearch, FilePick, Files, Tabs, KV, Split,
   useLoad, useAct, useSession, useCan, go, query, toast, statusTone, statusWord, type ItemLite
 } from '../ui';
-import { Scanner, useScanner, useScanSwitch, ScanSwitch } from '../scan';
+import { Scanner, useScanner, useScanSwitch, ScanSwitch, say } from '../scan';
 import { Grid, type Col } from '../grid';
 
 /* One row of a new indent. A row is empty, or being typed in (text), or holds
@@ -58,14 +58,18 @@ export function NewIndent() {
   /* A scanned label puts its item into the next empty row. */
   const onScan = async (barcode: string) => {
     setScanErr('');
-    const ok = await scanAct.run(async () => {
-      const r = await api.post<{ item: ItemLite }>('/scan', { barcode });
-      const had = now.current.find((l) => l.item && l.item.id === r.item.id);
-      toast(had ? r.item.name + ' is already on the list' : 'Added: ' + r.item.name);
-      const key = had ? had.key : place({ item: r.item, text: '' });
-      if (!scanning) toQty(key);
+    let bad = '';
+    await scanAct.run(async () => {
+      try {
+        const r = await api.post<{ item: ItemLite }>('/scan', { barcode });
+        const had = now.current.find((l) => l.item && l.item.id === r.item.id);
+        if (had) say('warn', r.item.name + ' is already on the list', 'Row ' + (now.current.indexOf(had) + 1) + '. It has not been added again.');
+        else say('ok', 'Added: ' + r.item.name, r.item.item_no + ' · type its quantity');
+        const key = had ? had.key : place({ item: r.item, text: '' });
+        if (!scanning) toQty(key);
+      } catch (e: any) { if (e && e.message === 'leaving') throw e; bad = String((e && e.message) || e); }
     });
-    if (!ok) setScanErr('That label was not accepted. See the message, then scan again.');
+    if (bad) { say('bad', 'Not added', bad); setScanErr(bad); }
   };
   /* While it is on, anything the scanner sends is a scan, a carton's own barcode included: it is refused with the reason, and never lands in a box as stray digits. */
   useScanner(scanOn && !scanning, (code) => { if (!scanAct.busy) onScan(code); });
@@ -255,15 +259,19 @@ export function IndentView(p: { id: number }) {
   /* A scanned label marks its line as found; the next label can be scanned straight away. Nothing is given yet. */
   const onCode = async (barcode: string) => {
     setScanErr('');
-    const ok = await scanAct.run(async () => {
-      const r = await api.post<{ line: any }>(`/indents/${p.id}/scan`, { barcode });
-      const l = r.line;
-      if (!(l.can_give > 0)) throw new Error('There is no stock of ' + l.name + ' to give right now.');
-      setScanned((m) => ({ ...m, [l.line_id]: barcode }));
-      toast((scanned[l.line_id] ? 'Already scanned: ' : 'Scanned: ') + l.name);
-      if (!camera) toQty(l.line_id);
+    let bad = '';
+    await scanAct.run(async () => {
+      try {
+        const r = await api.post<{ line: any }>(`/indents/${p.id}/scan`, { barcode });
+        const l = r.line;
+        if (!(l.can_give > 0)) throw new Error('There is no stock of ' + l.name + ' to give right now.');
+        if (scanned[l.line_id]) say('warn', l.name + ' was already scanned', 'Type the quantity given in its row.');
+        else say('ok', 'Scanned: ' + l.name, 'Type the quantity given in its row.');
+        setScanned((m) => ({ ...m, [l.line_id]: barcode }));
+        if (!camera) toQty(l.line_id);
+      } catch (e: any) { if (e && e.message === 'leaving') throw e; bad = String((e && e.message) || e); }
     });
-    if (!ok) setScanErr('That label was not accepted. See the message, then scan the right item.');
+    if (bad) { say('bad', 'Not accepted', bad); setScanErr(bad); }
   };
   useScanner(giving && scanOn && !camera && !edit && !ret && !wish && !sheet, (code) => { if (!scanAct.busy && !act.busy) onCode(code); });
 

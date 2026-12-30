@@ -12,6 +12,7 @@ import {
   SessionCtx, PlaceCtx, ToastHost, useRoute, useSession, useCan, useLoad, useAct, go, Page, Card, Btn, Row, Empty, Loading, toast,
   type Session, type Cap, type Place
 } from './ui';
+import { ScanSaid } from './scan';
 import { NewIndent, MyIndents, Queue, IndentView } from './pages/indents';
 import { BreakdownNew, Breakdowns, BreakdownView, MaintenanceList, MaintenanceNew, MaintenanceView } from './pages/maint';
 import { Items, ItemView, ItemEdit, ItemImport, Labels, Shelves } from './pages/items';
@@ -362,6 +363,7 @@ function App() {
         <Frame route={route}>{screen(route, can)}</Frame>
       </PlaceCtx.Provider>
       <ToastHost />
+      <ScanSaid />
     </SessionCtx.Provider>
   );
 }

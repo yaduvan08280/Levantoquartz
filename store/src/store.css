@@ -383,5 +383,22 @@ table.grid{font-size:12.5px}
 .side-foot .fold{flex:0 0 auto;width:26px;height:26px;border-radius:8px;border:1px solid rgba(255,255,255,.16);color:#C9C5B7;display:inline-flex;align-items:center;justify-content:center}
 .side-foot .fold:hover{color:#fff;background:rgba(255,255,255,.08)}
 
-/* Keys that looked like a scanner's but were not taken: a line at the foot of the screen. */
-.scan-miss{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);width:min(560px,calc(100vw - 24px));margin:0;z-index:90;box-shadow:0 8px 24px rgba(0,0,0,.18);text-align:left;font-weight:500;white-space:normal}
+/* Notices of what a scan did hover at the foot of the app, over the page: a list that grows with every scan cannot hide them. */
+.hover-notes{position:fixed;left:calc(50% + 118px);transform:translateX(-50%);bottom:22px;width:min(620px,calc(100vw - 236px - 40px));z-index:95;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.said{border-radius:var(--r-lg);padding:13px 12px 13px 18px;display:flex;align-items:center;gap:12px;color:#fff;box-shadow:0 10px 30px rgba(27,26,23,.28);pointer-events:auto;animation:said-in .18s ease-out}
+.said>div{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+.said b{font-size:17px;font-weight:800;letter-spacing:-.01em}.said span{font-size:13px;opacity:.95}
+.said.small span{font-size:12.5px;font-weight:500}
+.said.ok{background:#2F6B44}
+.said.warn{background:#9A5A12}
+.said.bad{background:var(--bad)}
+.said-x{flex:0 0 auto;width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,.16);color:#fff;font-size:18px;line-height:1;display:grid;place-items:center}
+.said-x:hover{background:rgba(255,255,255,.28)}
+@keyframes said-in{from{opacity:0;transform:translateY(10px)}}
+/* Room under the page for a notice. */
+.main{padding-bottom:130px}
+@media(max-width:860px){
+  .hover-notes{left:50%;width:calc(100vw - 20px);bottom:calc(74px + env(safe-area-inset-bottom))}
+  .main{padding-bottom:120px}
+}
+@media print{.hover-notes{display:none!important}}

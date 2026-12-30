@@ -79,6 +79,14 @@ export function useScanner(on: boolean, onCode: (code: string) => void): void {
   }, [on]);
 }
 
+/* Where notices hover: at the foot of the app, over whatever is on the screen, so that a list growing with
+   every scan cannot push them out of sight. */
+function notes(): HTMLElement {
+  let el = document.getElementById('st-notes');
+  if (!el) { el = document.createElement('div'); el.id = 'st-notes'; el.className = 'hover-notes'; document.body.appendChild(el); }
+  return el;
+}
+
 /* Keys that looked like a scanner's but were not taken: said in a line at the foot of the screen, so that a
    scanner that does nothing is never a mystery. It goes with the next good scan, or by itself. */
 let missSay: ((text: string) => void)[] = [];
@@ -91,7 +99,32 @@ function ScanMiss() {
     missSay.push(say);
     return () => { clearTimeout(timer); missSay = missSay.filter((f) => f !== say); };
   }, []);
-  return text ? createPortal(<div className="alert bad scan-miss" role="status">{text}</div>, document.body) : null;
+  return text ? createPortal(<div className="said bad small" role="status"><div><span>{text}</span></div><button type="button" className="said-x" aria-label="Close" onClick={() => setText('')}>×</button></div>, notes()) : null;
+}
+
+/* What the last scan did, large enough to read at arm's length. It hovers at the foot of the app. A scan that went
+   well goes by itself after a few seconds; one that did not stays until the next scan, or until it is closed. */
+export interface Said { tone: 'ok' | 'warn' | 'bad'; title: string; text: string }
+let showSaid: (s: Said | null) => void = () => undefined;
+/** Says what a scan did. */
+export function say(tone: Said['tone'], title: string, text = ''): void { showSaid({ tone, title, text }); }
+/** The place the notices appear in: once, in the app's frame. */
+export function ScanSaid() {
+  const [said, set] = useState<Said | null>(null);
+  const n = useRef(0);
+  showSaid = (s) => { n.current++; set(s); };
+  useEffect(() => {
+    if (!said || said.tone !== 'ok') return;
+    const t = window.setTimeout(() => set((now) => (now === said ? null : now)), 6000);
+    return () => clearTimeout(t);
+  }, [said]);
+  /* It belongs to the screen it was said on. */
+  useEffect(() => { const gone = () => set(null); window.addEventListener('hashchange', gone); return () => window.removeEventListener('hashchange', gone); }, []);
+  return said ? createPortal(
+    <div key={n.current} className={'said ' + said.tone} role={said.tone === 'ok' ? 'status' : 'alert'}>
+      <div><b>{said.title}</b>{said.text ? <span>{said.text}</span> : null}</div>
+      <button type="button" className="said-x" aria-label="Close" onClick={() => set(null)}>×</button>
+    </div>, notes()) : null;
 }
 
 /** Whether the handheld scanner is being listened to. The choice is kept on this computer for next time. */
