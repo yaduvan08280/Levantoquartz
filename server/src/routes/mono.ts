@@ -107,6 +107,12 @@ export async function applyEdit(actor: string, book: string, work: () => Change[
   if (owner) {
     /* That app caches its tables; a hand edit means it must read them again. */
     if (changes.length && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* next sync */ } }
+    /* And what the app works out from the cells that were edited must be worked out again
+       (the Container Tracker's "Current Step"): for the rows edited, not for rows that only moved. */
+    if (owner.has('restage_')) {
+      const rows = [...new Set(changes.filter((c) => c.row > 1 && c.tab === 'Containers').map((c) => c.row))].slice(0, 2000);
+      if (rows.length) { try { await runApp(owner, 'restage_', [rows]); } catch { /* it is written the next time the app saves that container */ } }
+    }
   } else {
     await afterEdit(changes);
   }

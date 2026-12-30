@@ -360,6 +360,15 @@ Domestic Marketing does. The **Data** tab was added here.
 - Its five-minute deadline check (`cronTick`) is registered by the app
   itself on first open and run by the scheduler.
 
+### "Current Step" follows an edit in Raw data
+
+The Containers tab's "Current Step" column is written by the app whenever it
+saves a container. A step date typed straight into the sheet (Raw data, the
+Claude connector, an undo there) changes where a container stands without the
+app saving it, so after such an edit the column is worked out again for the
+rows that were edited (`restage_` in `legacy-tracker/Code.js`, called from
+`applyEdit`). Only cells that differ are written.
+
 ## Installing it as an app
 
 The site installs like an app on Android, Windows and iPhone: its own icon,

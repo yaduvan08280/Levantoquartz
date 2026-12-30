@@ -440,6 +440,38 @@ function fixDuplicateIds_() {
   });
 }
 
+/**
+ * The "Current Step" column says where each container stands. The app writes
+ * it whenever it saves a container. A value typed straight into the sheet
+ * (Raw data, the Claude connector, an undo there) can change where a container
+ * stands without the app saving it, and the column would go on saying what it
+ * said before.
+ *
+ * This works the column out again for the given sheet rows (all rows when
+ * none are given) and writes only the cells that differ. Nothing else of a
+ * row is touched.
+ */
+function restage_(rows) {
+  return withLock_(function () {
+    var sh = sheet_(SH.C);
+    if (!sh || sh.getLastRow() < 2) return { changed: 0 };
+    cacheDrop_('C'); _list = null;                       // the sheet itself, not a copy
+    var list = loadContainers_(), hdr = headerKeys_(sh), col = 0, rules = getRules_(), now = Date.now(), n = 0;
+    hdr.forEach(function (c, i) { if (c && c[0] === 'stage') col = i + 1; });
+    if (!col) return { changed: 0 };
+    var only = null;
+    if (rows && rows.length) { only = {}; rows.forEach(function (r) { only[Number(r)] = 1; }); }
+    list.forEach(function (c) {
+      if (only && !only[c._r]) return;
+      var st = ctState(c, rules, now);
+      var stage = c.status && c.status !== 'ACTIVE' ? c.status : (st.cur ? DEF.byN[st.cur].no + ' · ' + DEF.byN[st.cur].name : 'Pipeline complete');
+      if (String(c.stage === undefined ? '' : c.stage) !== stage) { sh.getRange(c._r, col).setValue(stage); c.stage = stage; n++; }
+    });
+    if (n) reloadAll_();                                 // every phone takes the fresh copy
+    return { changed: n };
+  });
+}
+
 function createBooking(token, d, force) {
   var u = auth_(token);
   need_(can_(u, 'S1'), 'Only users assigned to “Booking Details” can create bookings.');

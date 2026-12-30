@@ -482,6 +482,23 @@ section('Undo');
     await commit(() => wb.tab(qcName)!.deleteRows(row, 1));
     await pool.query('DELETE FROM connector_batches WHERE tab = $1 AND at > now() - interval \'5 minutes\'', [qcName]);
   } else console.log('skip the Q.C. Defects check: this database has no such tab');
+
+  /* The Container Tracker's "Current Step" column follows a step date typed straight into the sheet. */
+  const ct = wb.tab('Containers', 'tracker');
+  const ctCol = (re: RegExp) => { for (let c = 1; ct && c <= ct.lastCol(); c++) if (re.test(String(ct.get(1, c)))) return c; return 0; };
+  const stageCol = ctCol(/^Current Step$/), s2 = ctCol(/^S2 .*Done At$/);
+  let ctRow = 0;
+  for (let r = 2; ct && r <= ct.lastRow() && !ctRow; r++) if (/^2 · /.test(String(ct.get(r, stageCol))) && ct.get(r, s2) === '' && ct.get(r, ctCol(/^Status$/)) === 'ACTIVE') ctRow = r;
+  if (ct && stageCol && s2 && ctRow) {
+    const stage = () => String(wb.tab('Containers', 'tracker')!.get(ctRow, stageCol));
+    const was = stage();
+    const pt = await tool(C.access_token, 'propose_changes', { workbook: 'tracker', sheet: 'Containers', changes: [{ row: ctRow, column: String(ct.get(1, s2)), value: '30/12/2026 10:00:00' }] });
+    const at = await tool(C.access_token, 'apply_proposal', { proposal_id: pt.d.proposal_id });
+    ok('a tracker step date typed into the sheet: "Current Step" is worked out again (' + was + ' -> ' + stage() + ')', at.d.applied === true && /^3 · /.test(stage()), [at.text, stage()]);
+    const ut = await tool(C.access_token, 'undo_batch', { batch_id: at.d.batch_id });
+    ok('…and again when that is undone (' + stage() + ')', ut.d && ut.d.undone === true && stage() === was, [ut.text, stage()]);
+    await pool.query('DELETE FROM connector_batches WHERE tab = $1 AND at > now() - interval \'5 minutes\'', ['Containers']);
+  } else console.log('skip the tracker "Current Step" check: no container at step 2 in this database');
 }
 
 section('Connections: listed, renewed, ended');

@@ -135,9 +135,10 @@ a long value you see the part that changes and how long the whole value is.
 
 Columns the app works out from other columns follow a change made through
 Claude exactly as they follow any other change, and they follow an undo too.
-Calculated columns are recalculated, and in Q.C. Final "Defect 1" to
+Calculated columns are recalculated; in Q.C. Final "Defect 1" to
 "Defect 6" are worked out again from "Defects" whenever "Defects" of a row is
-changed. An undo puts back the very values that were there, timestamps to the
+changed; and in the Container Tracker "Current Step" is worked out again when
+a step of a container is changed. An undo puts back the very values that were there, timestamps to the
 fraction of a second.
 
 ### Very large sheets

@@ -62,16 +62,23 @@ function typedFor(tab: Tab, row: number, col: number, text: string, kind: Kind):
  * are no longer the same, the row is not the one that was meant.
  * Cells that were empty then and have been filled in since do not count
  * (work on the record carried on), and cells the app works out from others
- * never do: calculated columns, and Q.C. Final's "Defect 1" … "Defect 6",
- * which follow "Defects" a moment after it is written.
+ * never do: calculated columns, Q.C. Final's "Defect 1" … "Defect 6" (which
+ * follow "Defects" a moment after it is written) and the Container Tracker's
+ * "Current Step".
  */
 interface Anchor { mask: string; hash: string }
+/** A cell the app writes by itself a moment after another cell of its row is written: it follows the row, it does not identify it. */
+function workedOut(tab: Tab, col: number): boolean {
+  if (isDefectColumn(tab, col)) return true;
+  /* The Container Tracker's own note of where a container stands and when it was last saved. */
+  return tab.book === 'tracker' && tab.name === 'Containers' && /^(current step|last updated)$/i.test(editValue(tab.get(1, col)).trim());
+}
 function anchorOf(tab: Tab, row: number, skip: Set<number>): Anchor {
   const line = tab.rows[row - 1] || [];
   const bits = Buffer.alloc(Math.ceil(line.length / 8));
   const h = crypto.createHash('sha256');
   for (let c = 1; c <= line.length; c++) {
-    if (skip.has(c) || isEmpty(line[c - 1]) || tab.isComputed(row, c) || isDefectColumn(tab, c)) continue;
+    if (skip.has(c) || isEmpty(line[c - 1]) || tab.isComputed(row, c) || workedOut(tab, c)) continue;
     bits[(c - 1) >> 3] |= 1 << ((c - 1) & 7);
     h.update(c + '\u0001' + editValue(line[c - 1] as Cell) + '\u0002');
   }
