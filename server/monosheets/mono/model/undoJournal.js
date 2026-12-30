@@ -225,6 +225,7 @@ export class UndoJournal {
       return null;
     }
     tx.sheetsMoved = sheetsMoved;
+    tx.namedMoved = namedMoved;
     return tx;
   }
 

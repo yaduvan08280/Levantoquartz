@@ -585,13 +585,25 @@ body[data-theme="dark"] .ms-cell.ss-pv{background:#3a3320}
 .ms-filt{float:right;margin-left:4px;color:var(--ink-faint);cursor:pointer;font-size:10px;background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:0 3px;line-height:1.4}
 .ms-filt:hover{color:var(--ink)}
 .ms-filt.on{color:var(--gold-deep);border-color:var(--gold);background:var(--gold-wash)}
-.ms-filtpop{position:fixed;z-index:120;width:212px;background:var(--surface2);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-lift);padding:8px}
-.ms-filt-row{display:flex;gap:6px;margin-bottom:6px}
-.ms-filt-search{width:100%;box-sizing:border-box;margin-bottom:6px;font-size:12.5px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);outline:none}
-.ms-filt-search:focus{border-color:var(--gold)}
+.ms-filtpop{position:fixed;z-index:120;width:262px;overflow-y:auto;background:var(--surface2);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-lift);padding:8px}
+.ms-filtpop details{border-bottom:1px solid var(--line);padding:2px 0}
+.ms-filtpop summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--ink);padding:6px 4px;border-radius:6px;user-select:none}
+.ms-filtpop summary:hover{background:var(--gold-wash)}
+.ms-filtpop details[open]>summary{margin-bottom:4px}
+.ms-filt-row{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.ms-filt-search,.ms-filt-cond{width:100%;box-sizing:border-box;margin-bottom:6px;font-size:12.5px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);outline:none}
+.ms-filt-search:focus,.ms-filt-cond:focus{border-color:var(--gold)}
 .ms-filt-list{max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:6px;margin-bottom:6px}
 .ms-filt-list label{display:flex;align-items:center;gap:6px;font-size:12.5px;padding:3px 4px;color:var(--ink)}
 .ms-filt-list label:hover{background:var(--gold-wash);border-radius:5px}
+.ms-filt-foot{position:sticky;bottom:-8px;justify-content:flex-end;margin:0;padding:8px 0;background:var(--surface2)}
+.ms-filt-v{flex:1;min-width:0;overflow-wrap:anywhere}
+.ms-filt-n{margin-left:auto;font-size:11.5px;font-weight:700;color:var(--ink-faint);font-variant-numeric:tabular-nums}
+.ms-filt-sub{font-size:11px;font-weight:700;color:var(--ink-faint);padding:4px 4px 2px}
+.ms-filt-none{font-size:12px;color:var(--ink-faint);padding:2px 4px 8px}
+.ms-filt-col{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:5px 6px;border-radius:6px;font-size:12.5px;color:var(--ink);cursor:pointer}
+.ms-filt-col:hover,.ms-filt-col.on{background:var(--gold-wash)}
+.ms-filt-col i{width:16px;height:16px;border-radius:50%;border:1px solid var(--line);flex-shrink:0}
 
 /* ===== U1 — icon system ===== */
 .icon{display:inline-block;vertical-align:middle;flex:0 0 auto}
@@ -829,6 +841,12 @@ body.ms-painting,body.ms-painting .ms-cell{cursor:copy !important}
 /* ===== Mouse column/row resize (right-click header → Resize, or drag the
    edge handle directly) — see startColResize/startRowResize in grid.js. ===== */
 .ms-colh-label,.ms-rowh-label{pointer-events:none}
+.ms-unhide{position:absolute;z-index:10;display:flex;align-items:center;justify-content:center;font-size:9px;line-height:1;color:var(--ink);background:var(--gold-wash);border:1px solid var(--gold);border-radius:3px;cursor:pointer;user-select:none}
+.ms-unhide:hover{background:var(--gold);color:#fff}
+.ms-unhide-col{top:50%;transform:translateY(-50%);width:11px;height:15px}
+.ms-unhide-col.before{left:1px}.ms-unhide-col.after{right:4px}
+.ms-unhide-row{left:2px;width:13px;height:9px}
+.ms-unhide-row.before{top:1px}.ms-unhide-row.after{bottom:4px}
 .ms-col-resize{position:absolute;top:0;right:-4px;width:7px;height:100%;cursor:col-resize;z-index:9;touch-action:none}
 .ms-col-resize:hover,body.ms-resizing-col .ms-col-resize{background:var(--gold)}
 .ms-row-resize{position:absolute;left:0;bottom:-4px;width:100%;height:7px;cursor:row-resize;z-index:9;touch-action:none}
