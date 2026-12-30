@@ -175,6 +175,44 @@ are answered by `server/src/mono/bridge.ts` from the same store the forms use:
 To take a newer Mono Sheets: `tools/update-monosheets.sh /path/to/monosheets`, then rebuild.
 `server/monosheets/.source-commit` names the monosheets commit the copy was taken from.
 
+## The Claude connector
+
+A second way in to the raw data, for the same people who may open Raw data: a
+super admin can connect Claude (claude.ai, the desktop and phone apps, Claude
+Code) to the app and ask it to look things up and to correct cells. It is
+**off by default**; the switch, the list of connections and the latest changes
+are on the admin panel's **Claude connector** page (super admins only). The
+guide for adding it in Claude, switching it off, and what it can and cannot do
+is [deploy/CLAUDE-CONNECTOR.md](deploy/CLAUDE-CONNECTOR.md).
+
+- **One address, `/mcp`**, answered by the app itself (`server/src/connector`,
+  `server/src/routes/connector.ts`). No separate service and no shared key.
+- **Sign-in is the app's own**, on the app's own page: Claude sends the person
+  to `/connector/authorize`, they sign in there, and Claude gets a one-time
+  code. A password is never typed into a chat. Anyone who is not a super admin
+  is told only "You do not have access to this."
+- **A change is two steps.** *Propose* stores the cells on the server and
+  answers with the before-and-after and an id that lasts 15 minutes; *apply*
+  takes only that id, and is refused if any of those cells, or the rest of
+  their rows, changed since. An applied batch can be undone as a whole, under
+  the same check.
+- **The write is the sheet editor's** (`applyEdit` in `routes/mono.ts`): values
+  are parsed as typed input, calculated columns cannot be overwritten, and each
+  cell goes into the change log under the person's name, marked
+  `via: claude-connector` with its batch.
+- **Out of reach:** the users tabs, Config/Settings tabs, the Masters lists,
+  "_" tabs, any column headed like a password, hash, token, key or code; and
+  any value shaped like a secret is blanked. Logs are read-only. No new rows,
+  no deleting, not the heading row, at most 500 cells a proposal, 20 change
+  steps and 120 reads a minute per connection.
+- A connection ends when it is disconnected in the admin panel, when the
+  person's password or role changes, when they stop being a super admin, or
+  after 30 days unused. While the switch is off nothing answers.
+
+Checks (they write to the database they are pointed at, so a development copy
+only): `npx tsx test/connector.ts` and `npx tsx test/connector-e2e.ts` in
+`server/`.
+
 ## Run it locally
 
 Needs Node 22 and Postgres 16.

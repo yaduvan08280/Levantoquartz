@@ -414,6 +414,22 @@ export class Bridge {
     this.applyMeta(tab, sheet);
   }
 
+  /**
+   * A patch in the sheet editor's own shape that changes values only: each
+   * cell goes out as the editor would send it after someone typed into it,
+   * with its colour, number format and notes as they are. For edits that do
+   * not come from the editor's screen but must take the same path.
+   */
+  valuePatch(tab: Tab, cells: { row: number; col: number; raw: string }[]): { book: string; patch: any } {
+    const out: Record<string, any> = {};
+    for (const c of cells) {
+      const key = (c.row - 1) + ',' + (c.col - 1);
+      const extra = tab.mono.cellx && tab.mono.cellx[key];
+      out[key] = c.raw === '' ? (extra ? { ...extra } : null) : { ...(extra || {}), raw: c.raw };
+    }
+    return { book: this.bookOf(tab), patch: { sheets: { [this.sheetId(tab)]: { cells: out } } } };
+  }
+
   /** Mono Sheets' PATCH. Throws BridgeError for the cases its client handles itself. */
   applyPatch(book: string, patch: any, baseVersion: number | null, clientId: string): Change[] {
     const entries = Object.entries((patch && patch.sheets) || {}) as [string, any][];

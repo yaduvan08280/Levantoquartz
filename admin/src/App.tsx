@@ -7,9 +7,10 @@ import { Data } from './pages/Data';
 import { Audit } from './pages/Audit';
 import { Backup } from './pages/Backup';
 import { Reports } from './pages/Reports';
+import { Connector } from './pages/Connector';
 
 interface Me { username: string; display: string; super: boolean }
-type Page = 'overview' | 'users' | 'masters' | 'data' | 'audit' | 'reports' | 'backup';
+type Page = 'overview' | 'users' | 'masters' | 'data' | 'audit' | 'reports' | 'connector' | 'backup';
 const PAGES: { id: Page; label: string; short: string; chip: string; superOnly?: boolean }[] = [
   { id: 'overview', label: 'Overview', short: 'Overview', chip: 'OV' },
   { id: 'users', label: 'Users', short: 'Users', chip: 'US' },
@@ -17,6 +18,7 @@ const PAGES: { id: Page; label: string; short: string; chip: string; superOnly?:
   { id: 'data', label: 'Raw data', short: 'Data', chip: 'DT', superOnly: true },
   { id: 'audit', label: 'Change log', short: 'Log', chip: 'LG' },
   { id: 'reports', label: 'Telegram & Reports', short: 'Telegram', chip: 'TG', superOnly: true },
+  { id: 'connector', label: 'Claude connector', short: 'Claude', chip: 'AI', superOnly: true },
   { id: 'backup', label: 'Import & backup', short: 'Backup', chip: 'BK', superOnly: true }
 ];
 
@@ -84,6 +86,7 @@ export function App() {
         {shown === 'data' && <Data />}
         {shown === 'audit' && <Audit />}
         {shown === 'reports' && <Reports />}
+        {shown === 'connector' && <Connector />}
         {shown === 'backup' && <Backup />}
       </main>
     </div>

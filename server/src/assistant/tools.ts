@@ -724,6 +724,8 @@ export function limitsFor(who: Asker): string {
 }
 
 /* -------------------------------------------------------- change log -- */
+/** A value shaped like a bot token or an API key: a secret wherever it turns up. Shared with the Claude connector. */
+export const SECRETISH = /\b\d{6,}:[A-Za-z0-9_-]{30,}\b|\bsk-[A-Za-z0-9_-]{16,}|\bEAA[A-Za-z0-9]{20,}/;
 /** The admin panel's change log (who changed users, settings, data, imports). Super admin only. */
 async function changeLog(a: { from_day?: string; to_day?: string; actor?: string; action?: string; limit?: number }) {
   const where: string[] = [], args: unknown[] = [];
@@ -737,7 +739,7 @@ async function changeLog(a: { from_day?: string; to_day?: string; actor?: string
   /* Cell edits on the users tab can hold a typed password or a hash; anything
      shaped like a bot token or an API key is a secret wherever it turns up. */
   const usersTab = String((rt.global('FORMS_CFG') || {}).USERS_TAB || 'App Users').toLowerCase();
-  const secretish = /\b\d{6,}:[A-Za-z0-9_-]{30,}\b|\bsk-[A-Za-z0-9_-]{16,}|\bEAA[A-Za-z0-9]{20,}/g;
+  const secretish = new RegExp(SECRETISH.source, 'g');
   /* Which accounts hold wider rights is not said in a chat, to anyone. */
   const plain = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !/^super/i.test(k)).map(([k, x]) => [k, plain(x)])) : v);

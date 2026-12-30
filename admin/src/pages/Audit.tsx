@@ -7,6 +7,7 @@ const LABEL: Record<string, string> = {
   'masters.add': 'Dropdown option added', 'masters.remove': 'Dropdown option removed', 'masters.pair': 'Design pair changed',
   import: 'Data imported', reload: 'Data reloaded', backup: 'Full backup downloaded', restore: 'Full backup restored',
   textdates: 'Text timestamps fixed',
+  'connector.on': 'Claude connector switched on', 'connector.off': 'Claude connector switched off', 'connector.connect': 'Claude connected', 'connector.disconnect': 'Claude disconnected',
   'reports.config': 'Telegram reports changed', 'reports.send': 'Telegram report sent', 'assistant.config': 'Help chatbot settings changed', 'reports.bot': 'Reports bot changed', 'telegram.gradebot': 'Grade reporting bot changed', 'telegram.alerts': 'Alert checking turned on', 'telegram.reset': 'Grade bot reset', 'telegram.appbot': 'App bot changed', 'telegram.disconnect': 'Telegram disconnected', 'telegram.pause': 'Notifications paused', 'telegram.resume': 'Notifications resumed'
 };
 
@@ -16,10 +17,16 @@ function colLetter(n: number): string {
   return s;
 }
 
+/* A change that came through the Claude connector says so, with its batch. */
+const via = (e: AuditEntry) => (e.detail && e.detail.via === 'claude-connector'
+  ? <> <span className="pill" style={{ textTransform: 'none' }}>via Claude{e.detail.batch ? ' · ' + e.detail.batch : ''}</span></> : null);
+
 function describe(e: AuditEntry) {
   if (e.action === 'data.edit') {
-    return <><b>{e.tab}</b> {colLetter(e.col_no || 0)}{e.row_no}: <del>{e.old_val || '(empty)'}</del> &rarr; <ins>{e.new_val || '(empty)'}</ins></>;
+    return <><b>{e.tab}</b> {colLetter(e.col_no || 0)}{e.row_no}: <del>{e.old_val || '(empty)'}</del> &rarr; <ins>{e.new_val || '(empty)'}</ins>{via(e)}</>;
   }
+  if (e.action === 'connector.connect') return <>{e.detail?.app || 'Claude'}</>;
+  if (e.action === 'connector.disconnect') return <>{e.detail?.all ? 'every connection (' + e.detail.sessions + ')' : 'one connection'}</>;
   if (e.action === 'data.rows') {
     const d = e.detail || {};
     return <><b>{e.tab}</b> {d.note || (d.inserted ? d.inserted + ' row(s) inserted at row ' + e.row_no : (d.deleted || 0) + ' row(s) deleted from row ' + e.row_no)}</>;
