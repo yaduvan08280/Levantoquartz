@@ -47,20 +47,25 @@ async function whoIs(token: string): Promise<Who | null> {
   } catch { return null; }
 }
 
-async function audit(actor: string, changes: Change[]): Promise<void> {
+/**
+ * `mark` is set when the edit did not come from the sheet editor's own screen
+ * (the Claude connector): it is kept with every entry, so the change log can
+ * say where a change came from. Without it the entries are as they always were.
+ */
+async function audit(actor: string, changes: Change[], mark?: Record<string, unknown>): Promise<void> {
   if (!changes.length) return;
   if (changes.length > 500) {
     await pool.query(`INSERT INTO audit_log(actor, action, tab, detail) VALUES ($1,'data.bulk',$2,$3)`,
-      [actor, changes[0].tab, JSON.stringify({ cells: changes.length, sample: changes.slice(0, 50) })]);
+      [actor, changes[0].tab, JSON.stringify({ cells: changes.length, sample: changes.slice(0, 50), ...(mark || {}) })]);
     return;
   }
   for (const c of changes) {
     if (c.row === 0) {
       await pool.query(`INSERT INTO audit_log(actor, action, tab, detail) VALUES ($1,'data.rows',$2,$3)`,
-        [actor, c.tab, JSON.stringify({ note: c.neu })]);
+        [actor, c.tab, JSON.stringify({ note: c.neu, ...(mark || {}) })]);
     } else {
-      await pool.query(`INSERT INTO audit_log(actor, action, tab, row_no, col_no, old_val, new_val) VALUES ($1,'data.edit',$2,$3,$4,$5,$6)`,
-        [actor, c.tab, c.row, c.col, c.old, c.neu]);
+      await pool.query(`INSERT INTO audit_log(actor, action, tab, row_no, col_no, old_val, new_val, detail) VALUES ($1,'data.edit',$2,$3,$4,$5,$6,$7)`,
+        [actor, c.tab, c.row, c.col, c.old, c.neu, mark ? JSON.stringify(mark) : null]);
     }
   }
 }
@@ -83,6 +88,35 @@ async function afterEdit(changes: Change[]): Promise<void> {
       await commit(() => undefined);
     }
   } catch { /* the dashboard catches up on its next rebuild */ }
+}
+
+/**
+ * The one way an edit from the sheet editor reaches the data: the bridge
+ * applies it under the store's rules and commits, every change goes into the
+ * change log under the person's name, and whatever keeps a copy of the data
+ * (the forms' lists, the dashboard, another app's tables) is told to read it
+ * again. The sheet editor's own saves come through here, and so does the
+ * Claude connector, which is why neither can do what the other cannot.
+ * Throws BridgeError where the bridge refuses.
+ */
+export async function applyEdit(actor: string, book: string, work: () => Change[], mark?: Record<string, unknown>): Promise<{ changes: Change[]; version: number }> {
+  const changes = await commit(work);
+  const version = bridge.version(book);
+  await audit(actor, changes, mark);
+  const owner = apps.find((a) => a.id === book && a.installed);
+  if (owner) {
+    /* That app caches its tables; a hand edit means it must read them again. */
+    if (changes.length && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* next sync */ } }
+    /* And what the app works out from the cells that were edited must be worked out again
+       (the Container Tracker's "Current Step"): for the rows edited, not for rows that only moved. */
+    if (owner.has('restage_')) {
+      const rows = [...new Set(changes.filter((c) => c.row > 1 && c.tab === 'Containers').map((c) => c.row))].slice(0, 2000);
+      if (rows.length) { try { await runApp(owner, 'restage_', [rows]); } catch { /* it is written the next time the app saves that container */ } }
+    }
+  } else {
+    await afterEdit(changes);
+  }
+  return { changes, version };
 }
 
 /* Mono Sheets opens in dashboard mode with an empty workspace on a new
@@ -285,10 +319,10 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
     const body = (req.body || {}) as any;
     const client = String(req.headers['x-mono-client'] || '');
     const base = body.baseVersion === undefined || body.baseVersion === null ? null : Number(body.baseVersion);
-    let changes: Change[] = [];
+    let version = 0;
     try {
-      changes = await commit(() => full ? bridge.applyFull(id, body.workbook ?? body, base, client)
-                                        : bridge.applyPatch(id, body.patch || {}, base, client));
+      version = (await applyEdit(who.username, id, () => full ? bridge.applyFull(id, body.workbook ?? body, base, client)
+                                                               : bridge.applyPatch(id, body.patch || {}, base, client))).version;
     } catch (e) {
       if (e instanceof BridgeError) {
         if (e.code === 'conflict') return reply.status(409).send({ ok: false, error: 'conflict', version: bridge.version(id) });
@@ -298,15 +332,6 @@ export async function monoRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(422).send({ ok: false, error: 'unpatchable', detail: e.message });
       }
       throw e;
-    }
-    const version = bridge.version(id);
-    await audit(who.username, changes);
-    const owner = apps.find((a) => a.id === id && a.installed);
-    if (owner) {
-      /* That app caches its tables; a hand edit means it must read them again. */
-      if (changes.length && owner.has('reloadAll_')) { try { await runApp(owner, 'reloadAll_', []); } catch { /* next sync */ } }
-    } else {
-      await afterEdit(changes);
     }
     return { ok: true, version };
   };

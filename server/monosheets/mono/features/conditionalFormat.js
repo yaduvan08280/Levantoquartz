@@ -149,6 +149,16 @@ export const CRITERIA_OPS = {
   CUSTOM_FORMULA: 'formula',
 };
 const lc = (x) => String(x ?? '').toLowerCase();
+/** A date held as text -> its day serial, so date conditions work on columns a
+ *  form filled in as text. ISO (2026-12-23) or day-first d/m/y (23/12/2026,
+ *  how this app's forms write dates), with any time after it ignored. */
+export function textDay(s) {
+  const m = /^\s*(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}))(?!\d)/.exec(s);
+  if (!m) return null;
+  const y = +(m[1] || m[6]), mo = +(m[2] || m[5]), d = +(m[3] || m[4]);
+  const t = Date.UTC(y, mo - 1, d), b = new Date(t);
+  return b.getUTCMonth() === mo - 1 && b.getUTCDate() === d ? Math.round((t - EPOCH) / 86400000) : null;
+}
 export function filterPasses(spec, value, display, evalAt, style) {
   if (!spec) return true;
   if (spec.hidden && spec.hidden.length && spec.hidden.includes(display)) return false;
@@ -157,6 +167,7 @@ export function filterPasses(spec, value, display, evalAt, style) {
   if (spec.visibleFg && lc((style && (style.fg || style.fc)) || '#000000') !== lc(spec.visibleFg)) return false;
   const name = spec.criteria; if (!name) return true;
   const args = spec.args || [];
+  if (typeof value === 'string' && name.startsWith('DATE_')) { const d = textDay(value); if (d != null) value = d; }
   const day = (v) => (typeof v === 'number' ? Math.floor(v) : NaN);
   switch (name) {
     case 'NUMBER_EQ_ANY': return args.some((a) => numOf(value) === Number(a));

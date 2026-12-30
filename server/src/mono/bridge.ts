@@ -51,6 +51,16 @@ export class Bridge {
   private movedAt = new Map<Tab, number>();
   /** Set by a request that is applying Mono Sheets' own patch. */
   origin: Origin | null = null;
+  /**
+   * For a patch that puts back values the store held before (an undo): the
+   * values themselves, by sheet id and cell. A cell is named in a patch by
+   * the text an editor shows for it, and that text does not carry everything
+   * (a timestamp is shown to the second, and holds the fraction too). Where
+   * the typed text reads as the same value, the exact one is stored instead.
+   * Set and cleared by the caller around applyPatch.
+   */
+  exact: Map<string, Cell> | null = null;
+  exactKey(tab: Tab, row: number, col: number): string { return this.sheetId(tab) + '|' + (row - 1) + ',' + (col - 1); }
 
   private start = Math.floor(Date.now() / 1000);
   /** Names of the workbooks other apps keep, by id. */
@@ -314,6 +324,8 @@ export class Bridge {
     if (raw === now) return;
     if (tab.isComputed(row, col)) { tab.touched.add(row * 8192 + col); return; }   // refused: sender gets the real value back
     tab.setEntered(row, col, raw);
+    const exact = this.exact ? this.exact.get(this.sheetId(tab) + '|' + key) : undefined;
+    if (exact !== undefined && editValue(exact) === editValue(tab.get(row, col))) tab.set(row, col, exact);
     changes.push({ tab: tab.name, row, col, old: now, neu: editValue(tab.get(row, col)) });
   }
 
@@ -412,6 +424,22 @@ export class Bridge {
     origin.replaced.add(tab);
     origin.sent.set(tab, sent);
     this.applyMeta(tab, sheet);
+  }
+
+  /**
+   * A patch in the sheet editor's own shape that changes values only: each
+   * cell goes out as the editor would send it after someone typed into it,
+   * with its colour, number format and notes as they are. For edits that do
+   * not come from the editor's screen but must take the same path.
+   */
+  valuePatch(tab: Tab, cells: { row: number; col: number; raw: string }[]): { book: string; patch: any } {
+    const out: Record<string, any> = {};
+    for (const c of cells) {
+      const key = (c.row - 1) + ',' + (c.col - 1);
+      const extra = tab.mono.cellx && tab.mono.cellx[key];
+      out[key] = c.raw === '' ? (extra ? { ...extra } : null) : { ...(extra || {}), raw: c.raw };
+    }
+    return { book: this.bookOf(tab), patch: { sheets: { [this.sheetId(tab)]: { cells: out } } } };
   }
 
   /** Mono Sheets' PATCH. Throws BridgeError for the cases its client handles itself. */

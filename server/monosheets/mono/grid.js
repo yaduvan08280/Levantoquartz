@@ -345,12 +345,41 @@ export class MonoGrid {
     const visColCount = visCols.length;
     const cw = this.colWindow(sh, visCols, cLeft, colW);
     this._gridCtx = { sid, fr, flt, hiddenRows, hiddenCols, covered, span, colW, rowH, cLeft, rTop, visRows, visCols, visColCount, cw };
+    // The last frozen column / row that is showing carries the freeze divider.
+    this._gridCtx.lastFc = MonoGrid.lastShowing(fr.cols, hiddenCols); this._gridCtx.lastFr = MonoGrid.lastShowing(fr.rows, hiddenRows);
     // A workbook with a theme draws its default font and colours from it.
     const th = this.wb.theme ? themeOf(this.wb) : null;
     const thStyle = th ? ` style="font-family:${escH(th.font)},var(--font-sans,sans-serif);color:${escH(th.colors.TEXT)};background:${escH(th.colors.BACKGROUND)}"` : '';
     return `<table class="ms-table${sh.gridlines === false ? ' ms-no-gridlines' : ''}" id="msTable"${thStyle}><thead>${this._theadHTML(sh, this._gridCtx)}</thead><tbody>${this._tbodyHTML(sh, this._gridCtx)}</tbody></table>`;
   }
 
+  /** The run of hidden indexes that starts next to `i` on side `dir` (-1 / +1),
+      as [first, last], or null when the neighbour is showing. */
+  static hiddenRun(hidden, i, dir, count) {
+    let j = i + dir; if (j < 0 || j >= count || !hidden.has(j)) return null;
+    while (j + dir >= 0 && j + dir < count && hidden.has(j + dir)) j += dir;
+    return dir < 0 ? [j, i - 1] : [i + 1, j];
+  }
+  /** Small arrows on a header whose neighbour is hidden (View > Hide, not a
+      filter or a collapsed group): the only on-sheet way to bring it back. */
+  _unhideBtns(axis, i, sh) {
+    const list = axis === 'col' ? sh.hiddenCols : sh.hiddenRows;
+    if (!list || !list.length) return '';
+    const set = this._hidSet && this._hidSet.list === list ? this._hidSet.set : (this._hidSet = { list, set: new Set(list) }).set;
+    const name = (n) => (axis === 'col' ? colToLetters(n) : String(n + 1));
+    let out = '';
+    for (const dir of [-1, 1]) {
+      const run = MonoGrid.hiddenRun(set, i, dir, axis === 'col' ? sh.cols : sh.rows); if (!run) continue;
+      const what = (axis === 'col' ? 'column' : 'row') + (run[0] === run[1] ? ' ' + name(run[0]) : 's ' + name(run[0]) + '–' + name(run[1]));
+      out += `<span class="ms-unhide ms-unhide-${axis} ${dir < 0 ? 'before' : 'after'}" data-unhide="${axis}:${run[0]}:${run[1]}" title="Unhide ${what}" role="button" aria-label="Unhide ${what}">${axis === 'col' ? (dir < 0 ? '◂' : '▸') : (dir < 0 ? '▴' : '▾')}</span>`;
+    }
+    return out;
+  }
+  unhideRun(axis, from, to) {
+    const list = []; for (let i = from; i <= to; i++) list.push(i);
+    this.pushUndo(); if (axis === 'col') this.sheet().showCols(list); else this.sheet().showRows(list);
+    this.save(); this.render();
+  }
   _theadHTML(sh, ctx) {
     const { fr, hiddenCols, colW, cLeft, cw } = ctx;
     let head = `<tr><th class="ms-corner" id="msCorner"></th>`;
@@ -359,8 +388,8 @@ export class MonoGrid {
     // re-windowing cost seconds instead of milliseconds.
     for (const c of cw.emit) {
       if (cw.on && c === cw.first && cw.left > 0) head += `<th class="ms-pad" style="width:${cw.left}px;min-width:${cw.left}px"></th>`;
-      const style = `width:${colW(c)}px;min-width:${colW(c)}px` + (c < fr.cols ? `;position:sticky;left:${cLeft(c)}px;z-index:7` : '');
-      head += `<th class="ms-colh${c < fr.cols ? ' ms-frz' : ''}" data-c="${c}" style="${style}"><span class="ms-colh-label">${colToLetters(c)}</span><span class="ms-col-resize" data-resize-c="${c}" title="Drag to resize · double-click to fit"></span></th>`;
+      const style = `width:${colW(c)}px;min-width:${colW(c)}px` + (c < fr.cols ? `;position:sticky;left:var(--fz${c},${cLeft(c)}px);z-index:7` : '');
+      head += `<th class="ms-colh${c < fr.cols ? ' ms-frz' : ''}" data-c="${c}" style="${style}"><span class="ms-colh-label">${colToLetters(c)}</span>${this._unhideBtns('col', c, sh)}<span class="ms-col-resize" data-resize-c="${c}" title="Drag to resize · double-click to fit"></span></th>`;
     }
     if (cw.on && cw.right > 0) head += `<th class="ms-pad" style="width:${cw.right}px;min-width:${cw.right}px"></th>`;
     head += `</tr>`;
@@ -440,8 +469,8 @@ export class MonoGrid {
   _rowHTML(sh, ctx, cw, r) {
     const { sid, fr, flt, covered, span, rowH, cLeft, rTop } = ctx;
     let body = '';
-      const rowStyle = `height:${rowH(r)}px` + (r < fr.rows ? `;position:sticky;top:${rTop(r)}px;z-index:6` : '');
-      body += `<tr data-r="${r}"><th class="ms-rowh${r < fr.rows ? ' ms-frz' : ''}" data-r="${r}" style="${rowStyle}"><span class="ms-rowh-label">${r + 1}</span><span class="ms-row-resize" data-resize-r="${r}" title="Drag to resize · double-click to fit"></span></th>`;
+      const rowStyle = `height:${rowH(r)}px` + (r < fr.rows ? `;position:sticky;top:var(--ft${r},${rTop(r)}px);z-index:6` : '');
+      body += `<tr data-r="${r}"><th class="ms-rowh${r < fr.rows ? ' ms-frz' : ''}" data-r="${r}" style="${rowStyle}"><span class="ms-rowh-label">${r + 1}</span>${this._unhideBtns('row', r, sh)}<span class="ms-row-resize" data-resize-r="${r}" title="Drag to resize · double-click to fit"></span></th>`;
       for (const c of cw.emit) {
         if (cw.on && c === cw.first && cw.left > 0) body += `<td class="ms-pad" style="width:${cw.left}px;min-width:${cw.left}px"></td>`;
         if (covered.has(r + ',' + c)) continue;
@@ -454,8 +483,8 @@ export class MonoGrid {
         let style = this.cellStyleAttr(sid, r, c, stObj || undefined);
         const cs = this.colorScaleBg(sid, r, c); if (cs) style += (style ? ';' : '') + 'background:' + cs;
         const db = this.dataBarBg(sid, r, c); if (db) style += (style ? ';' : '') + 'background:' + db;
-        if (c < fr.cols) { cls += ' ms-frzc'; style += (style ? ';' : '') + 'left:' + cLeft(c) + 'px'; }
-        if (r < fr.rows) { cls += ' ms-frzr'; style += (style ? ';' : '') + 'top:' + rTop(r) + 'px'; }
+        if (c < fr.cols) { cls += c === ctx.lastFc ? ' ms-frzc ms-frzc-last' : ' ms-frzc'; style += (style ? ';' : '') + 'left:var(--fz' + c + ',' + cLeft(c) + 'px)'; }
+        if (r < fr.rows) { cls += r === ctx.lastFr ? ' ms-frzr ms-frzr-last' : ' ms-frzr'; style += (style ? ';' : '') + 'top:var(--ft' + r + ',' + rTop(r) + 'px)'; }
         const inner = this.cellInnerHtml(sid, r, c, { sh, note, cms, stObj, flt });
         const spanAttr = sp ? ` colspan="${sp.cs}" rowspan="${sp.rs}"` : '';
         body += `<td class="${cls}" data-r="${r}" data-c="${c}"${spanAttr}${style ? ` style="${style}"` : ''}>${inner}</td>`;
@@ -591,6 +620,7 @@ export class MonoGrid {
       // must be checked before the header-select logic below (closest('th')
       // would otherwise match the handle too and start a column/row select
       // drag instead of a resize).
+      const uh = e.target.closest('.ms-unhide'); if (uh) { e.preventDefault(); e.stopPropagation(); if (e.button === 0) { const [ax, a, b] = uh.dataset.unhide.split(':'); this.unhideRun(ax, +a, +b); } return; }
       const colRz = e.target.closest('.ms-col-resize'); if (colRz) { e.preventDefault(); e.stopPropagation(); return this.startColResize(+colRz.dataset.resizeC, e.clientX); }
       const rowRz = e.target.closest('.ms-row-resize'); if (rowRz) { e.preventDefault(); e.stopPropagation(); return this.startRowResize(+rowRz.dataset.resizeR, e.clientY); }
       const colh = e.target.closest('th.ms-colh'); const rowh = e.target.closest('th.ms-rowh'); const corner = e.target.closest('#msCorner');
@@ -667,6 +697,7 @@ export class MonoGrid {
 
     this.scrollEl.tabIndex = 0;
     this.scrollEl.addEventListener('keydown', (e) => this.onKey(e));
+    this.scrollEl.addEventListener('paste', (e) => this.onPasteEvent(e));
   }
 
   focusGrid() { this.scrollEl.focus({ preventScroll: true }); }
@@ -687,13 +718,16 @@ export class MonoGrid {
     // a reorder-drag (Google Sheets behaviour); otherwise it starts a select.
     const selK = kind === 'col' ? 'cols' : 'rows';
     const inThisSel = this.selKind === selK && this.inSel(kind === 'col' ? 0 : idx, kind === 'col' ? idx : 0);
+    // Right-click on one of several selected columns/rows: the menu is for all
+    // of them. Falling through to the select below collapsed it to one.
+    if (inThisSel && e.button === 2) return;
     if (inThisSel && !e.shiftKey && e.button !== 2) {
       const s = this.rect();
       this._headerMove = { kind, from: kind === 'col' ? s.c1 : s.r1, count: kind === 'col' ? (s.c2 - s.c1 + 1) : (s.r2 - s.r1 + 1), hover: null };
       this.dragging = true; this.dragKind = kind === 'col' ? 'colmove' : 'rowmove';
       this.focusGrid(); return;
     }
-    this.dragging = true; this.dragKind = kind;
+    if (e.button !== 2) { this.dragging = true; this.dragKind = kind; }
     const a = kind === 'col' ? { r: 0, c: idx } : { r: idx, c: 0 };
     if (e.shiftKey) this.active = a; else { this.anchor = a; this.active = a; }
     this.selKind = selK;
@@ -779,6 +813,7 @@ export class MonoGrid {
   // ramps up the further past the edge it is, and re-derives the selection
   // target after every scroll step since the content just moved under an
   // unmoving pointer.
+  static headerDragAxis(kind, dx, dy) { return kind === 'col' || kind === 'colmove' ? [dx, 0] : kind === 'row' || kind === 'rowmove' ? [0, dy] : [dx, dy]; }
   startAutoScroll() {
     if (this._scrollRAF || !this.scrollEl) return;
     const EDGE = 32, MAXSPEED = 26;
@@ -792,6 +827,10 @@ export class MonoGrid {
       else if (x > rect.right - EDGE) dx = MAXSPEED * (1 - Math.max(0, rect.right - x) / EDGE);
       if (y < rect.top + EDGE) dy = -MAXSPEED * (1 - Math.max(0, y - rect.top) / EDGE);
       else if (y > rect.bottom - EDGE) dy = MAXSPEED * (1 - Math.max(0, rect.bottom - y) / EDGE);
+      // A drag along the column letters sits ON the top edge, and one along the
+      // row numbers on the left edge: that is where those headers are, not a
+      // request to scroll. Without this, selecting columns crept the sheet up.
+      [dx, dy] = MonoGrid.headerDragAxis(this.dragKind, dx, dy);
       if (dx || dy) {
         const before = { l: this.scrollEl.scrollLeft, t: this.scrollEl.scrollTop };
         this.scrollEl.scrollLeft += dx; this.scrollEl.scrollTop += dy;
@@ -908,6 +947,11 @@ export class MonoGrid {
     if (this.selKind === 'cols') { r1 = 0; r2 = sh.rows - 1; } else if (this.selKind === 'rows') { c1 = 0; c2 = sh.cols - 1; } else if (this.selKind === 'all') { r1 = 0; c1 = 0; r2 = sh.rows - 1; c2 = sh.cols - 1; }
     return { r1, c1, r2, c2 };
   }
+  /** Should the view jump to the active cell when it is off screen? Not for a
+      column / row / select-all selection: its "active cell" is row 1 or column
+      A by convention, so following it threw the view to the top (or the left)
+      while columns were being selected further down the sheet. */
+  _followsActive() { return this.selKind !== 'cols' && this.selKind !== 'rows' && this.selKind !== 'all'; }
   inSel(r, c) { const s = this.rect(); return r >= s.r1 && r <= s.r2 && c >= s.c1 && c <= s.c2; }
   cellAt(r, c) { return this.tableEl.querySelector(`td.ms-cell[data-r="${r}"][data-c="${c}"]`); }
   // Inner HTML for one cell — shared by the full table renderer and paintCell.
@@ -937,7 +981,7 @@ export class MonoGrid {
       if (ctHtml) inner = ctHtml;
       else { const url = this.hyperlinkUrlFor(raw); if (url) inner = `<a href="${escH(url)}" target="_blank" rel="noopener" class="ms-link" onclick="event.stopPropagation()">${inner}</a>`; }
     }
-    if (flt && r === flt.range.r1 && c >= flt.range.c1 && c <= flt.range.c2) inner += `<span class="ms-filt${(flt.cols[c] && (flt.cols[c].hidden || []).length) ? ' on' : ''}" data-fc="${c}">${icon('chevron-down', { size: 9 })}</span>`;
+    if (flt && r === flt.range.r1 && c >= flt.range.c1 && c <= flt.range.c2) inner += `<span class="ms-filt${(flt.cols[c] && ((flt.cols[c].hidden || []).length || flt.cols[c].criteria || flt.cols[c].visibleBg || flt.cols[c].visibleFg)) ? ' on' : ''}" data-fc="${c}">${icon('chevron-down', { size: 9 })}</span>`;
     if (note) inner += `<span class="ms-note-flag" title="${escH(note)}"></span>`;
     if (cms && cms.length) inner += `<span class="ms-comment-flag" data-cm="1"></span>`;
     if (stObj) inner += this.borderOverlayHtml(stObj);
@@ -952,6 +996,76 @@ export class MonoGrid {
     td.classList.toggle('ms-err', this.engine.isErrorAt(sid, r, c));
     td.classList.toggle('ms-bd-glow', !!(stObj && stObj.bdg));
   }
+  /** The highest index below `count` that is not hidden, or -1. */
+  static lastShowing(count, hidden) { for (let i = count - 1; i >= 0; i--) if (!hidden.has(i)) return i; return -1; }
+  /** Where each frozen column must stick, from the widths the browser really
+      drew: the corner, then each frozen column after the one before it. */
+  static frozenOffsets(cornerWidth, widths) {
+    const out = []; let acc = cornerWidth;
+    for (const w of widths) { out.push(acc); acc += w; }
+    return out;
+  }
+  /** Frozen columns stick at an offset from the left edge. That offset was
+      computed from each column's SET width, but the browser draws a column
+      wider than its set width when its text needs it (a date with a time in a
+      narrow column). The next frozen column then stuck too far left and slid
+      over it as soon as the sheet was scrolled sideways. So: measure, and hand
+      the real offsets to the cells through CSS variables (--fz0, --fz1, ...)
+      on the table. One write, however many rows are showing. */
+  _syncFrozen() {
+    const ctx = this._gridCtx, t = this.tableEl;
+    if (!ctx || !t || !ctx.fr || (!ctx.fr.cols && !ctx.fr.rows)) return;
+    const corner = t.querySelector('th.ms-corner');
+    // A frozen cell is drawn on its own layer. On a whole pixel it is crisp; on
+    // a fraction of one the layer is resampled and its 1px gridline smears to
+    // nothing. Text-driven column widths are fractional (207.23px), so a frozen
+    // column is widened to the next whole pixel before its offset is taken.
+    const cols = [], widths = [];
+    const scale = (t.offsetWidth && t.getBoundingClientRect().width / t.offsetWidth) || 1;   // sheet zoom
+    for (let c = 0; c < ctx.fr.cols; c++) {
+      const th = t.querySelector(`th.ms-colh[data-c="${c}"]`); if (!th) continue;
+      const w = MonoGrid.wholePixels(th.getBoundingClientRect().width, th.offsetWidth, scale);
+      if (w !== th.offsetWidth) { th.style.width = w + 'px'; th.style.minWidth = w + 'px'; }
+      cols.push(c); widths.push(w);
+    }
+    const lefts = MonoGrid.frozenOffsets(corner ? corner.offsetWidth : 46, widths);
+    cols.forEach((c, i) => t.style.setProperty('--fz' + c, lefts[i] + 'px'));
+    // Frozen rows, the same way: each sticks below the header and the frozen
+    // rows above it, at the heights they were really drawn.
+    const rows = [], heights = [];
+    for (let r = 0; r < ctx.fr.rows; r++) { const th = t.querySelector(`th.ms-rowh[data-r="${r}"]`); if (th) { rows.push(r); heights.push(th.offsetHeight); } }
+    const tops = MonoGrid.frozenOffsets(corner ? corner.offsetHeight : 30, heights);
+    rows.forEach((r, i) => t.style.setProperty('--ft' + r, tops[i] + 'px'));
+  }
+  /** A drawn width in whole layout pixels, rounded UP when the browser gave
+      it a fraction: offsetWidth alone rounds 207.23 down to 207, which is
+      narrower than the column really is. `scale` is the sheet zoom. */
+  static wholePixels(rectWidth, offsetWidth, scale = 1) {
+    const exact = rectWidth / (scale || 1);
+    return Math.abs(exact - Math.round(exact)) > 0.02 ? Math.ceil(exact) : offsetWidth;
+  }
+  /** How far to scroll so a cell is fully in view: not under the headers, and
+      not under the frozen rows and columns either. `pin` is where free space
+      starts (the right edge of the last frozen column, the bottom of the last
+      frozen row), or the header edge when the cell itself is frozen.
+      Returns { dx, dy } to add to scrollLeft / scrollTop. */
+  static scrollIntoViewDelta(cell, view, pin) {
+    let dx = 0, dy = 0;
+    if (cell.bottom > view.bottom) dy = cell.bottom - view.bottom;
+    else if (cell.top < pin.top) dy = cell.top - pin.top;
+    if (cell.right > view.right) dx = cell.right - view.right;
+    else if (cell.left < pin.left) dx = cell.left - pin.left;
+    return { dx, dy };
+  }
+  /** Where free (unfrozen) space starts on screen, for the cell at r,c. */
+  _pinEdges(r, c) {
+    const t = this.tableEl, fr = (this._gridCtx && this._gridCtx.fr) || { rows: 0, cols: 0 };
+    const corner = t.querySelector('th.ms-corner').getBoundingClientRect();
+    let left = corner.right, top = corner.bottom;
+    if (c >= fr.cols) for (let k = fr.cols - 1; k >= 0; k--) { const th = t.querySelector(`th.ms-colh[data-c="${k}"]`); if (th) { left = th.getBoundingClientRect().right; break; } }
+    if (r >= fr.rows) for (let k = fr.rows - 1; k >= 0; k--) { const th = t.querySelector(`th.ms-rowh[data-r="${k}"]`); if (th) { top = th.getBoundingClientRect().bottom; break; } }
+    return { left, top };
+  }
   applySelection(opts = {}) {
     if (!this.tableEl) return; // non-grid renderer active — no table to update
     this.tableEl.querySelectorAll('.insel,.sel,.hl,.sel-row,.fmatch').forEach((el) => el.classList.remove('insel', 'sel', 'hl', 'sel-row', 'fmatch'));
@@ -962,13 +1076,14 @@ export class MonoGrid {
     // for scroll-driven repaints (opts.scroll === false) — yanking the view
     // back to the active cell mid-scroll would fight the user.
     const windowed = this._virt || !!(this._gridCtx && this._gridCtx.cw && this._gridCtx.cw.on);
-    if (opts.scroll !== false && windowed && this._gridCtx && !this.cellAt(aa.r, aa.c)) {
+    if (opts.scroll !== false && windowed && this._gridCtx && this._followsActive() && !this.cellAt(aa.r, aa.c)) {
       const zoom = (this.sheet().zoom || 100) / 100;
       const vh = (this.scrollEl?.clientHeight || 600) / zoom;
       this.scrollEl.scrollTop = Math.max(0, this._gridCtx.rTop(aa.r) - vh / 2);
       const tb = this.tableEl.querySelector('tbody');
       if (tb) tb.innerHTML = this._tbodyHTML(this.sheet(), this._gridCtx);
     }
+    this._syncFrozen();     // every render and re-window ends here, with the table laid out
     const { r1, c1, r2, c2 } = this.rect();
     // Always walk the RENDERED cells, never the selected range. Only rendered
     // cells can carry a class, so this is equivalent - and it is the only
@@ -1008,11 +1123,15 @@ export class MonoGrid {
         // body when ms-scroll is sized to show all rows (height:auto before the flex
         // constraint kicks in, or after a sync render resets the layout).
         const cr = at.getBoundingClientRect(), sr = this.scrollEl.getBoundingClientRect();
-        const hdrH = 30, hdrW = 46; // sticky column/row header sizes
-        if (cr.bottom > sr.bottom) this.scrollEl.scrollTop += cr.bottom - sr.bottom;
-        else if (cr.top < sr.top + hdrH) this.scrollEl.scrollTop -= (sr.top + hdrH) - cr.top;
-        if (cr.right > sr.right) this.scrollEl.scrollLeft += cr.right - sr.right;
-        else if (cr.left < sr.left + hdrW) this.scrollEl.scrollLeft -= (sr.left + hdrW) - cr.left;
+        // Free space starts after the headers AND after any frozen rows and
+        // columns: stopping at the headers left the active cell hidden under
+        // the frozen pane when arrowing back towards it.
+        const d = MonoGrid.scrollIntoViewDelta(cr, sr, this._pinEdges(aa.r, aa.c));
+        // Follow the active cell only along the axis the selection moves on: a
+        // column selection's active cell is in row 1, a row selection's in column A.
+        const kind = this.selKind, vert = kind !== 'cols' && kind !== 'all', horiz = kind !== 'rows' && kind !== 'all';
+        if (vert && d.dy) this.scrollEl.scrollTop += d.dy;
+        if (horiz && d.dx) this.scrollEl.scrollLeft += d.dx;
       }
     }
     // Highlight the entire active row with sel-row (keyboard-driven, distinct from mouse hover)
@@ -1117,7 +1236,10 @@ export class MonoGrid {
     if (ctrl && alt && (k === 'v' || k === 'V')) { e.preventDefault(); return this.openPasteSpecial(); }       // Alt+Ctrl+V: Paste Special dialog
     if (ctrl && !alt && (k === 'c' || k === 'C')) { e.preventDefault(); return this.copy(); }                  // !alt: Ctrl+Alt+C is Insert comment
     if (ctrl && !alt && (k === 'x' || k === 'X')) { e.preventDefault(); return this.cut(); }
-    if (ctrl && !alt && (k === 'v' || k === 'V')) { e.preventDefault(); return this.paste(); }
+    // Ctrl+V is NOT handled here: the browser's own 'paste' event (bound in
+    // bind()) carries what is on the system clipboard, including things copied
+    // outside this app. Calling preventDefault() on the key stops that event.
+    if (ctrl && !alt && (k === 'v' || k === 'V')) return;
 
     /* ---- text style ---- */
     if (ctrl && (k === 'b' || k === 'B')) { e.preventDefault(); return this.toggleStyle('b'); }
@@ -1318,9 +1440,71 @@ export class MonoGrid {
       rows.push(row); vals.push(vrow); styles.push(srow);
     }
     this.clip = { rows, vals, styles, r1, c1 };
-    try { const tsv = []; for (let r = r1; r <= r2; r++) { const row = []; for (let c = c1; c <= c2; c++) row.push(this.engine.getDisplay(sid, r, c)); tsv.push(row.join('\t')); } navigator.clipboard?.writeText(tsv.join('\n')); } catch {}
+    try { const tsv = []; for (let r = r1; r <= r2; r++) { const row = []; for (let c = c1; c <= c2; c++) row.push(this.engine.getDisplay(sid, r, c)); tsv.push(row.join('\t')); } this.clip.text = tsv.join('\n'); navigator.clipboard?.writeText(this.clip.text); } catch {}
   }
   cut() { this.copy(); this.clearSelection(); }
+  /** Ctrl+V on the grid (not while typing in a cell - that paste is the input's own). */
+  onPasteEvent(e) {
+    if (this.editing) return;
+    const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+    e.preventDefault();
+    this.pasteFromClipboard(text);
+  }
+  /** Edit > Paste and the right-click Paste: ask the browser for the clipboard,
+      and fall back to this app's own copy where it will not say. */
+  pasteAuto() {
+    const read = typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.readText;
+    if (!read) return this.paste();
+    navigator.clipboard.readText().then((t) => this.pasteFromClipboard(t), () => this.paste());
+  }
+  /** Paste the system clipboard's text. When it is exactly what this app's
+      last copy put there, the richer in-app copy is used instead (formulas
+      that shift, styles); anything else was copied somewhere else and wins. */
+  pasteFromClipboard(text) {
+    const norm = (t) => String(t || '').replace(/\r\n?/g, '\n').replace(/\n$/, '');
+    const t = norm(text);
+    if (this.clip && (!t || t === norm(this.clip.text))) return this.paste();
+    if (!t) return;
+    if (this.guardEdit && this.guardEdit()) return;
+    const grid = MonoGrid.parseClipboardText(text);
+    const sid = this.sid(); const { r1, c1, r2, c2 } = this.rect();
+    const sh = this.sheet(); const list = [];
+    // One copied value pasted over a range fills the range, as in Sheets.
+    const fill = grid.length === 1 && grid[0].length === 1 && (r2 > r1 || c2 > c1) && (r2 - r1 + 1) * (c2 - c1 + 1) <= 100000;
+    const rows = fill ? r2 - r1 + 1 : grid.length;
+    for (let i = 0; i < rows; i++) {
+      const src = fill ? grid[0] : grid[i]; const cols = fill ? c2 - c1 + 1 : src.length;
+      for (let j = 0; j < cols; j++) { const r = r1 + i, c = c1 + j; if (r < sh.rows && c < sh.cols && !sh.isProtected(r, c)) list.push({ r, c, raw: fill ? src[0] : src[j] }); }
+    }
+    if (!list.length) return;
+    this.pushUndo();
+    this.engine.setCellsBatch(sid, list);
+    const wide = Math.max(...grid.map((row) => row.length));
+    this.anchor = { r: r1, c: c1 }; this.active = fill ? { r: r2, c: c2 } : { r: Math.min(sh.rows - 1, r1 + grid.length - 1), c: Math.min(sh.cols - 1, c1 + wide - 1) }; this.selKind = 'cell';
+    this.save(); this.render();
+    if (this.scripts) this.scripts.fireEdit({ sid, r1, c1, r2: this.active.r, c2: this.active.c });
+  }
+  /** Clipboard text -> rows of cells. Tabs split cells and line breaks split
+      rows; a cell in double quotes may hold tabs, line breaks and "" for a
+      quote, which is how Excel and Sheets copy a multi-line cell. */
+  static parseClipboardText(text) {
+    const s = String(text || '').replace(/\r\n?/g, '\n').replace(/\n$/, '');
+    const rows = [[]]; let cell = '', i = 0, start = true;
+    const end = () => { rows[rows.length - 1].push(cell); cell = ''; start = true; };
+    while (i < s.length) {
+      const ch = s[i];
+      if (start && ch === '"') {
+        const close = (() => { for (let j = i + 1; j < s.length; j++) { if (s[j] !== '"') continue; if (s[j + 1] === '"') { j++; continue; } return j; } return -1; })();
+        const after = close < 0 ? '' : s[close + 1];
+        if (close > 0 && (after === undefined || after === '\t' || after === '\n')) { cell = s.slice(i + 1, close).replace(/""/g, '"'); i = close + 1; start = false; continue; }
+      }
+      if (ch === '\t') { end(); i++; continue; }
+      if (ch === '\n') { end(); rows.push([]); i++; continue; }
+      cell += ch; start = false; i++;
+    }
+    end();
+    return rows;
+  }
   paste() {
     if (!this.clip) return;
     this.pushUndo();
@@ -2414,15 +2598,27 @@ export class MonoGrid {
       back = this._journal.commit(this.wb);
     } finally { setActiveJournal(null); }
     if (back) to.push(back);
-    this._afterRestore();
+    this._afterRestore(tx);
+  }
+  /** The cells an undo step touched, when cells are ALL it touched - no rows
+      or columns moved, no sheet added or removed, no sheet setting or named
+      range changed. Only then is recalculating just their dependents safe. */
+  static cellsOnly(tx) {
+    if (!tx || tx.parts || tx.struct.length || tx.removedSheets.length || tx.sheetsMoved || tx.namedMoved !== false || tx.meta.size) return null;
+    const out = [];
+    for (const key of tx.cells.keys()) { const bar = key.indexOf('|'), com = key.indexOf(',', bar); out.push({ sid: key.slice(0, bar), r: +key.slice(bar + 1, com), c: +key.slice(com + 1) }); }
+    return out;
   }
 
-  _afterRestore() {
+  _afterRestore(tx) {
     // Recalculate in place rather than build a new Engine: a fresh one had no
     // custom-function resolver (Mono Scripts cells broke after every Ctrl+Z)
     // and dropped the IMPORTRANGE links and change subscribers the workspace
     // attached to this object. recalcAll() rebuilds graph, formulas and values.
-    this.engine.recalcAll();
+    // An undo that only put cells back needs only their dependents: a full
+    // pass made every Ctrl+Z take a second on a large workbook.
+    const cells = MonoGrid.cellsOnly(tx);
+    if (!cells || !this.engine.refreshCells(cells)) this.engine.recalcAll();
     this._fontCache = null;   // M8: sheets may have been replaced
     const sh = this.sheet();
     this.active = { r: clamp(this.active.r, 0, sh.rows - 1), c: clamp(this.active.c, 0, sh.cols - 1) };
@@ -3031,7 +3227,7 @@ export class MonoGrid {
       case 'importFile':        return this.importFilePrompt();
       case 'sortDialog':        return this.openSortDialog();
     }
-    const map = { undo: 'undo', redo: 'redo', cut: 'cut', copy: 'copy', paste: 'paste', clear: 'clearSelection', insRowAbove: 'insertRowAbove', insRowBelow: 'insertRowBelow', insColLeft: 'insertColLeft', insColRight: 'insertColRight', delRow: 'deleteSelRows', delCol: 'deleteSelCols', addSheet: 'addSheet', csv: 'exportCSV' };
+    const map = { undo: 'undo', redo: 'redo', cut: 'cut', copy: 'copy', paste: 'pasteAuto', clear: 'clearSelection', insRowAbove: 'insertRowAbove', insRowBelow: 'insertRowBelow', insColLeft: 'insertColLeft', insColRight: 'insertColRight', delRow: 'deleteSelRows', delCol: 'deleteSelCols', addSheet: 'addSheet', csv: 'exportCSV' };
     const fn = map[cmd]; if (fn && this[fn]) this[fn]();
   }
   /* ---------- Phase 3B: merge / freeze / validation / color-scale ---------- */
@@ -3142,13 +3338,7 @@ export class MonoGrid {
     sh.growFilter();                       // rows added below the filter since it was made belong to it
     const sid = sh.id; const cols = f.cols || {}; const keys = Object.keys(cols).filter((k) => cols[k]);
     if (!keys.length) return hidden;
-    for (let r = f.range.r1 + 1; r <= f.range.r2; r++) {
-      for (const ck of keys) {
-        const c = +ck, spec = cols[ck];
-        const evalAt = spec.criteria === 'CUSTOM_FORMULA' ? (fm) => this._cfEval(sid, r, c, fm, { range: { r1: f.range.r1 + 1, c1: c } }) : null;
-        if (!filterPasses(spec, this.engine.getValue(sid, r, c), this.engine.getDisplay(sid, r, c), evalAt, (spec.visibleBg || spec.visibleFg) ? (sh.getCellObj(r, c)?.st || null) : null)) { hidden.add(r); break; }
-      }
-    }
+    for (let r = f.range.r1 + 1; r <= f.range.r2; r++) if (!this._filterRowPasses(sh, f, r)) hidden.add(r);
     return hidden;
   }
   /** The range a new filter should cover. A selection one row tall is the
@@ -3170,7 +3360,7 @@ export class MonoGrid {
   }
   createFilter() { const range = this.filterRangeFor(this.rect()); this.pushUndo(); this.sheet().filter = { range, cols: {} }; this.save(); this.render(); }
   removeFilter() { this.pushUndo(); this.sheet().filter = null; this.save(); this.render(); }
-  sortRangeBy(range, col, dir) { const sh = this.sheet(); const sid = sh.id; const { r1, c1, r2, c2 } = range; const rows = []; for (let r = r1 + 1; r <= r2; r++) { const o = { k: this.engine.getValue(sid, r, col), cells: {} }; for (let c = c1; c <= c2; c++) o.cells[c] = sh.getCellObj(r, c); rows.push(o); } rows.sort((a, b) => { const cmp = compare2(a.k, b.k); return dir === 'desc' ? -cmp : cmp; }); this.pushUndo(); for (let i = 0; i < rows.length; i++) for (let c = c1; c <= c2; c++) sh.setCellObj(r1 + 1 + i, c, rows[i].cells[c]); this.engine.recalcAll(); this.save(); this.render(); }
+  sortRangeBy(range, col, dir, rank) { const sh = this.sheet(); const sid = sh.id; const { r1, c1, r2, c2 } = range; const rows = []; for (let r = r1 + 1; r <= r2; r++) { const o = { k: rank ? rank(r) : this.engine.getValue(sid, r, col), cells: {} }; for (let c = c1; c <= c2; c++) o.cells[c] = sh.getCellObj(r, c); rows.push(o); } rows.sort((a, b) => { const cmp = compare2(a.k, b.k); return dir === 'desc' ? -cmp : cmp; }); this.pushUndo(); for (let i = 0; i < rows.length; i++) for (let c = c1; c <= c2; c++) sh.setCellObj(r1 + 1 + i, c, rows[i].cells[c]); this.engine.recalcAll(); this.save(); this.render(); }
   // P10 — Column type picker (right-click column header → "Set column type…")
   openColTypePicker() {
     const c = this.active.c;
@@ -3228,33 +3418,131 @@ export class MonoGrid {
   }
 
   /** Indexes of the filter values a search keeps: case-insensitive substring,
-      with "(blank)" standing for the empty value, as the list shows it. */
+      with "(Blanks)" standing for the empty value, as the list shows it. */
   static filterMatches(vals, q) {
     const Q = String(q || '').trim().toLowerCase(), keep = new Set();
-    vals.forEach((v, i) => { if (!Q || String(v === '' || v == null ? '(blank)' : v).toLowerCase().includes(Q)) keep.add(i); });
+    vals.forEach((v, i) => { if (!Q || String(v === '' || v == null ? '(blanks)' : v).toLowerCase().includes(Q)) keep.add(i); });
     return keep;
+  }
+  /** Does row r pass the filter's columns? `skip` leaves one column out, so
+      its own menu can count what the OTHER columns let through. */
+  _filterRowPasses(sh, f, r, skip) {
+    const sid = sh.id, cols = f.cols || {};
+    for (const ck in cols) {
+      const c = +ck, spec = cols[ck];
+      if (!spec || c === skip) continue;
+      const evalAt = spec.criteria === 'CUSTOM_FORMULA' ? (fm) => this._cfEval(sid, r, c, fm, { range: { r1: f.range.r1 + 1, c1: c } }) : null;
+      if (!filterPasses(spec, this.engine.getValue(sid, r, c), this.engine.getDisplay(sid, r, c), evalAt, (spec.visibleBg || spec.visibleFg) ? (sh.getCellObj(r, c)?.st || null) : null)) return false;
+    }
+    return true;
   }
   openFilterMenu(c, anchor) {
     const sh = this.sheet(); const f0 = sh.filter; if (!f0) return; const sid = sh.id;
     sh.growFilter(); const f = sh.filter;
-    const vals = []; const seen = new Set(); for (let r = f.range.r1 + 1; r <= f.range.r2; r++) { const v = this.engine.getDisplay(sid, r, c); if (!seen.has(v)) { seen.add(v); vals.push(v); } }
-    vals.sort(); const hidden = new Set((f.cols[c] && f.cols[c].hidden) || []);
+    const spec = f.cols[c] || {};
+    // One walk over the column: its distinct values with how many rows hold
+    // each (counting only rows the other columns' filters let through, so the
+    // numbers are what ticking that value would actually show), and the fill
+    // and text colours in use.
+    const count = new Map(), bgs = new Map(), fgs = new Map();
+    for (let r = f.range.r1 + 1; r <= f.range.r2; r++) {
+      const v = this.engine.getDisplay(sid, r, c);
+      const live = this._filterRowPasses(sh, f, r, c);
+      count.set(v, (count.get(v) || 0) + (live ? 1 : 0));
+      const st = sh.getCellObj(r, c)?.st;
+      const bg = String((st && st.bg) || '#ffffff').toLowerCase(), fg = String((st && (st.fg || st.fc)) || '#000000').toLowerCase();
+      bgs.set(bg, (bgs.get(bg) || 0) + 1); fgs.set(fg, (fgs.get(fg) || 0) + 1);
+    }
+    const vals = [...count.keys()].sort(); const hidden = new Set(spec.hidden || []);
+    const CONDS = [
+      ['', 'None', 0], null,
+      ['CELL_EMPTY', 'Is empty', 0], ['CELL_NOT_EMPTY', 'Is not empty', 0], null,
+      ['TEXT_CONTAINS', 'Text contains', 1], ['TEXT_DOES_NOT_CONTAIN', 'Text does not contain', 1], ['TEXT_STARTS_WITH', 'Text starts with', 1], ['TEXT_ENDS_WITH', 'Text ends with', 1], ['TEXT_EQUAL_TO', 'Text is exactly', 1], null,
+      ['DATE_EQUAL_TO', 'Date is', 1, 'date'], ['DATE_BEFORE', 'Date is before', 1, 'date'], ['DATE_AFTER', 'Date is after', 1, 'date'], null,
+      ['NUMBER_GREATER_THAN', 'Greater than', 1, 'number'], ['NUMBER_GREATER_THAN_OR_EQUAL_TO', 'Greater than or equal to', 1, 'number'], ['NUMBER_LESS_THAN', 'Less than', 1, 'number'], ['NUMBER_LESS_THAN_OR_EQUAL_TO', 'Less than or equal to', 1, 'number'],
+      ['NUMBER_EQUAL_TO', 'Is equal to', 1, 'number'], ['NUMBER_NOT_EQUAL_TO', 'Is not equal to', 1, 'number'], ['NUMBER_BETWEEN', 'Is between', 2, 'number'], ['NUMBER_NOT_BETWEEN', 'Is not between', 2, 'number'],
+    ];
+    const condOf = (name) => CONDS.find((x) => x && x[0] === name);
+    const hasCond = !!(spec.criteria && condOf(spec.criteria));
+    const colourName = (h) => (h === '#ffffff' ? 'white' : h === '#000000' ? 'black' : h);
+    const swatches = (map, kind, act, cur) => [...map.keys()].map((h) => `<button class="ms-filt-col${cur === h ? ' on' : ''}" data-${act}="${kind}" data-hex="${escH(h)}"><i style="background:${escH(h)}"></i>${escH(colourName(h))}<span class="ms-filt-n">${map.get(h)}</span></button>`).join('');
+    const colours = (act, curBg, curFg) => (bgs.size < 2 && fgs.size < 2) ? '<div class="ms-filt-none">This column has one colour only</div>'
+      : (act === 'fcol' ? `<button class="ms-filt-col${!curBg && !curFg ? ' on' : ''}" data-fcol="none">None</button>` : '')
+        + (bgs.size > 1 ? `<div class="ms-filt-sub">Fill colour</div>${swatches(bgs, 'bg', act, curBg)}` : '')
+        + (fgs.size > 1 ? `<div class="ms-filt-sub">Text colour</div>${swatches(fgs, 'fg', act, curFg)}` : '');
+    const curBg = spec.visibleBg ? String(spec.visibleBg).toLowerCase() : '', curFg = spec.visibleFg ? String(spec.visibleFg).toLowerCase() : '';
+    const serialToIso = (n) => { const d = new Date(Math.round((Number(n) - 25569) * 86400000)); return isNaN(d) ? '' : d.toISOString().slice(0, 10); };
+
     document.getElementById('msFilt')?.remove();
     const el = document.createElement('div'); el.className = 'ms-filtpop'; el.id = 'msFilt';
-    el.innerHTML = `<div class="ms-filt-row"><button class="xmini" data-sort="asc">A → Z</button><button class="xmini" data-sort="desc">Z → A</button></div><input class="ms-filt-search" placeholder="Search values" spellcheck="false" autocomplete="off" aria-label="Search values"><div class="ms-filt-row"><button class="xmini" data-all="1">Select all</button><button class="xmini" data-all="0">Clear</button></div><div class="ms-filt-list">${vals.map((v, i) => `<label><input type="checkbox" data-v="${i}" ${hidden.has(v) ? '' : 'checked'}> ${escH(v === '' ? '(blank)' : v)}</label>`).join('')}</div><div class="ms-filt-row" style="justify-content:flex-end"><button class="btn btn-primary xmini" data-ok="1">OK</button></div>`;
-    document.body.appendChild(el); const rect = anchor.getBoundingClientRect(); el.style.left = Math.min(rect.left, innerWidth - 230) + 'px'; el.style.top = rect.bottom + 'px';
+    el.innerHTML = `<details><summary>Sort by order</summary><div class="ms-filt-row"><button class="xmini" data-sort="asc">A → Z</button><button class="xmini" data-sort="desc">Z → A</button></div></details>`
+      + `<details><summary>Sort by colour</summary>${colours('scol')}</details>`
+      + `<details${curBg || curFg ? ' open' : ''}><summary>Filter by colour</summary>${colours('fcol', curBg, curFg)}</details>`
+      + `<details${hasCond ? ' open' : ''}><summary>Filter by condition</summary><select class="ms-filt-cond" aria-label="Condition">${CONDS.map((x) => (x ? `<option value="${x[0]}"${(hasCond ? spec.criteria : '') === x[0] ? ' selected' : ''}>${x[1]}</option>` : '<option disabled>──────────</option>')).join('')}</select><div class="ms-filt-args"></div></details>`
+      + `<details open><summary>Filter by values</summary><div class="ms-filt-row"><button class="xmini" data-all="1">Select all</button><button class="xmini" data-all="0">Clear</button><span class="ms-filt-n" id="msFiltShowing"></span></div><input class="ms-filt-search" placeholder="Search values" spellcheck="false" autocomplete="off" aria-label="Search values"><div class="ms-filt-list">${vals.map((v, i) => `<label><input type="checkbox" data-v="${i}" ${hidden.has(v) ? '' : 'checked'}><span class="ms-filt-v">${v === '' ? '<i>(Blanks)</i>' : escH(v)}</span><span class="ms-filt-n">${count.get(v)}</span></label>`).join('')}</div></details>`
+      + `<div class="ms-filt-row ms-filt-foot"><button class="xmini" data-cancel="1">Cancel</button><button class="btn btn-primary xmini" data-ok="1">OK</button></div>`;
+    document.body.appendChild(el);
+    const rect = anchor.getBoundingClientRect();
+    el.style.left = Math.max(4, Math.min(rect.left, innerWidth - el.offsetWidth - 6)) + 'px';
+    // Sections open and close, so the height changes: cap it to the room below
+    // the header and let the menu scroll inside itself.
+    const top = Math.max(4, Math.min(rect.bottom, innerHeight - 260));
+    el.style.top = top + 'px'; el.style.maxHeight = (innerHeight - top - 8) + 'px';
+
+    // The condition's inputs: none, one or two, typed to suit the condition.
+    const condSel = el.querySelector('.ms-filt-cond'), argsEl = el.querySelector('.ms-filt-args');
+    const drawArgs = (keep) => {
+      const cd = condOf(condSel.value) || CONDS[0], type = cd[3] || 'text';
+      const was = keep ? (spec.args || []) : [];
+      argsEl.innerHTML = Array.from({ length: cd[2] }, (_, i) => `<input class="ms-filt-search" data-arg="${i}" type="${type}" ${type === 'number' ? 'step="any"' : ''} placeholder="${cd[2] === 2 ? (i ? 'and' : 'between') : 'Value'}" value="${escH(was[i] == null ? '' : type === 'date' ? serialToIso(was[i]) : String(was[i]))}">`).join('');
+      argsEl.querySelectorAll('input').forEach((inp) => { inp.onkeydown = (e) => { if (e.key === 'Enter') el.querySelector('[data-ok]').click(); e.stopPropagation(); }; });
+    };
+    condSel.onchange = () => { drawArgs(false); argsEl.querySelector('input')?.focus(); };
+    drawArgs(true);
+
     // Search narrows the list; Select all / Clear then act on what is showing,
     // so "Clear, type, Select all, OK" filters to the matches - as in Sheets.
     // A value hidden by the search keeps whatever tick it had.
-    const labels = [...el.querySelectorAll('.ms-filt-list label')], search = el.querySelector('.ms-filt-search');
+    const labels = [...el.querySelectorAll('.ms-filt-list label')], search = el.querySelector('.ms-filt-search:not([data-arg])');
     const shown = (q) => MonoGrid.filterMatches(vals, q);
+    // "Showing N": the rows the ticked values add up to, live as boxes change.
+    const tally = () => { let n = 0; labels.forEach((l, i) => { if (l.querySelector('input').checked) n += count.get(vals[i]); }); el.querySelector('#msFiltShowing').textContent = 'Showing ' + n; };
+    el.querySelector('.ms-filt-list').onchange = tally; tally();
     search.oninput = () => { const keep = shown(search.value); labels.forEach((l, i) => { l.style.display = keep.has(i) ? '' : 'none'; }); };
-    search.onkeydown = (e) => { if (e.key === 'Enter') el.querySelector('[data-ok]').click(); else if (e.key === 'Escape') el.remove(); e.stopPropagation(); };
-    el.querySelectorAll('[data-all]').forEach((b) => b.onclick = () => { const keep = shown(search.value); labels.forEach((l, i) => { if (keep.has(i)) l.querySelector('input').checked = b.dataset.all === '1'; }); });
+    search.onkeydown = (e) => { if (e.key === 'Enter') el.querySelector('[data-ok]').click(); else if (e.key === 'Escape') close(); e.stopPropagation(); };
+    el.querySelectorAll('[data-all]').forEach((b) => b.onclick = () => { const keep = shown(search.value); labels.forEach((l, i) => { if (keep.has(i)) l.querySelector('input').checked = b.dataset.all === '1'; }); tally(); });
     search.focus();
-    el.querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => { el.remove(); this.sortRangeBy(f.range, c, b.dataset.sort); });
-    el.querySelector('[data-ok]').onclick = () => { const hide = []; el.querySelectorAll('.ms-filt-list input').forEach((inp) => { if (!inp.checked) hide.push(vals[+inp.dataset.v]); }); this.pushUndo(); f.cols[c] = { hidden: hide }; this.save(); el.remove(); this.render(); };
-    setTimeout(() => document.addEventListener('mousedown', function h(ev) { if (!el.contains(ev.target)) { el.remove(); document.removeEventListener('mousedown', h); } }), 0);
+
+    const outside = (ev) => { if (!el.contains(ev.target)) close(); };
+    const close = () => { el.remove(); document.removeEventListener('mousedown', outside); };
+    setTimeout(() => document.addEventListener('mousedown', outside), 0);
+    el.querySelector('[data-cancel]').onclick = close;
+    el.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+
+    el.querySelectorAll('[data-sort]').forEach((b) => b.onclick = () => { close(); this.sortRangeBy(f.range, c, b.dataset.sort); });
+    // Sort by colour: rows with the picked colour go to the top, the rest keep their order.
+    el.querySelectorAll('[data-scol]').forEach((b) => b.onclick = () => {
+      close(); const bg = b.dataset.scol === 'bg', hex = b.dataset.hex;
+      this.sortRangeBy(f.range, c, 'asc', (r) => { const st = sh.getCellObj(r, c)?.st; return String(bg ? ((st && st.bg) || '#ffffff') : ((st && (st.fg || st.fc)) || '#000000')).toLowerCase() === hex ? 0 : 1; });
+    });
+    // Filter by colour applies at once, like a click on a sort.
+    el.querySelectorAll('[data-fcol]').forEach((b) => b.onclick = () => {
+      const next = { ...spec, hidden: spec.hidden || [] }; delete next.visibleBg; delete next.visibleFg;
+      if (b.dataset.fcol === 'bg') next.visibleBg = b.dataset.hex; else if (b.dataset.fcol === 'fg') next.visibleFg = b.dataset.hex;
+      this.pushUndo(); f.cols[c] = next; this.save(); close(); this.render();
+    });
+    el.querySelector('[data-ok]').onclick = () => {
+      const hide = []; el.querySelectorAll('.ms-filt-list input').forEach((inp) => { if (!inp.checked) hide.push(vals[+inp.dataset.v]); });
+      const next = { ...spec, hidden: hide }; delete next.criteria; delete next.args;
+      const cd = condOf(condSel.value);
+      if (cd && cd[0]) {
+        const args = [...argsEl.querySelectorAll('input')].map((inp) => (cd[3] === 'date' ? (inp.value ? Math.round(Date.parse(inp.value + 'T00:00:00Z') / 86400000) + 25569 : NaN) : cd[3] === 'number' ? (inp.value === '' ? NaN : Number(inp.value)) : inp.value));
+        const bad = args.findIndex((a) => a === '' || (typeof a === 'number' && isNaN(a)));
+        if (bad >= 0) { toast('Enter a value for the condition'); argsEl.querySelectorAll('input')[bad].focus(); return; }
+        next.criteria = cd[0]; next.args = args;
+      } else if (spec.criteria && !hasCond) { next.criteria = spec.criteria; next.args = spec.args; }   // a script's criteria this menu cannot show: keep it
+      this.pushUndo(); f.cols[c] = next; this.save(); close(); this.render();
+    };
   }
   dataBarBg(sid, r, c) {
     const v = this.engine.getValue(sid, r, c); if (typeof v !== 'number') return null;

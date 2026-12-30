@@ -142,6 +142,9 @@ export function shiftSheetMeta(sh, axis, at, count) {
   }
 }
 
+// Above this many cells a batch write recalculates everything in one pass.
+const BATCH_FULL_RECALC = 5000;
+
 export class Engine {
   constructor(workbook) {
     this.wb = workbook;
@@ -794,10 +797,37 @@ export class Engine {
     return changed;
   }
 
+  /** Write many cells, then recalculate once. Only what depends on them is
+   *  recalculated, exactly as for a single typed cell: this used to call
+   *  recalcAll(), so pasting ONE cell recalculated the whole workbook (seconds
+   *  on a large one). A very large batch still does: by then most of the
+   *  workbook is dirty anyway and one clean pass is cheaper than the walk.
+   *  Returns { changed } like setRaw, or { changed: null } after a full pass. */
   setCellsBatch(sid, list) {
-    const sh = this.sheetById(sid); if (!sh) return;
+    const sh = this.sheetById(sid); if (!sh) return { changed: [] };
     for (const it of list) { sh.setRaw(it.r, it.c, it.raw); this.parseCellAt(sid, it.r, it.c); }
-    this.recalcAll();
+    if (list.length > BATCH_FULL_RECALC) { this.recalcAll(); return { changed: null }; }
+    return { changed: this._recomputeCells(sid, list) };
+  }
+  _recomputeCells(sid, list) {
+    const seed = [];
+    for (const it of list) {
+      const k = this.key(sid, it.r, it.c); seed.push(k);
+      const o = this.spillOwner.get(k); if (o) seed.push(o);
+      const w = this.wishIndex.get(k); if (w) for (const an of w) seed.push(an);
+    }
+    return this.recompute(seed);
+  }
+  /** Cells that were changed directly in the sheets (an undo or redo puts the
+   *  old cell objects back): read them again and recalculate what depends on
+   *  them. `cells` is [{ sid, r, c }]. Returns false, having done nothing,
+   *  when there are too many - the caller then recalculates everything. */
+  refreshCells(cells) {
+    if (cells.length > BATCH_FULL_RECALC) return false;
+    const bySid = new Map();
+    for (const it of cells) { if (!this.sheetById(it.sid)) return false; this.parseCellAt(it.sid, it.r, it.c); (bySid.get(it.sid) || bySid.set(it.sid, []).get(it.sid)).push(it); }
+    for (const [sid, list] of bySid) this._recomputeCells(sid, list);
+    return true;
   }
 
   _stampAutoFields(sh, sid, r, kind) {

@@ -81,8 +81,19 @@ that ran when Google Forms delivered a row. They are now filled by the store
 itself just before every commit (`server/src/store/defects.ts`), so a row is
 saved already split however it arrived: the form, rows added from a file, an
 import, a restore, or a cell typed in Raw data. Rows that were there before are
-filled when the server next starts. Only rows whose "Defect N" cells are all
-empty are touched; anything already in those columns is left as it is. A
+filled when the server next starts.
+
+They also **follow "Defects" when it is changed**. Whenever the "Defects" cell
+of a row is given another value (corrected in Raw data, changed through the
+Claude connector, put back by an undo, emptied), that row's "Defect N" columns
+are worked out again from it, like a formula would: defects no longer ticked
+are emptied, and whatever those columns held is replaced. `test/defects.ts`
+checks it.
+
+What is left alone: a row whose "Defects" was not changed and whose "Defect N"
+columns hold anything (older rows carry free text there; a row that arrives
+with its own text in them keeps it), and rows that only move in a sort or when
+a row is inserted or deleted. A
 dropdown option of a tick-several list cannot contain a comma, since the ticks
 are saved with commas between them.
 
@@ -174,6 +185,47 @@ are answered by `server/src/mono/bridge.ts` from the same store the forms use:
 
 To take a newer Mono Sheets: `tools/update-monosheets.sh /path/to/monosheets`, then rebuild.
 `server/monosheets/.source-commit` names the monosheets commit the copy was taken from.
+
+## The Claude connector
+
+A second way in to the raw data, for the same people who may open Raw data: a
+super admin can connect Claude (claude.ai, the desktop and phone apps, Claude
+Code) to the app and ask it to look things up and to correct cells. It is
+**off by default**; the switch, the list of connections and the latest changes
+are on the admin panel's **Claude connector** page (super admins only). The
+guide for adding it in Claude, switching it off, and what it can and cannot do
+is [deploy/CLAUDE-CONNECTOR.md](deploy/CLAUDE-CONNECTOR.md).
+
+- **One address, `/mcp`**, answered by the app itself (`server/src/connector`,
+  `server/src/routes/connector.ts`). No separate service and no shared key.
+- **Sign-in is the app's own**, on the app's own page: Claude sends the person
+  to `/connector/authorize`, they sign in there, and Claude gets a one-time
+  code. A password is never typed into a chat. Anyone who is not a super admin
+  is told only "You do not have access to this."
+- **A change is two steps.** *Propose* stores the cells on the server and
+  answers with the before-and-after and an id that lasts 15 minutes; *apply*
+  takes only that id, and is refused if any of those cells, or the rest of
+  their rows, changed since. An applied batch can be undone as a whole, under
+  the same check.
+- **The write is the sheet editor's** (`applyEdit` in `routes/mono.ts`): values
+  are parsed as typed input, calculated columns cannot be overwritten, and each
+  cell goes into the change log under the person's name, marked
+  `via: claude-connector` with its batch.
+- **Out of reach:** the users tabs, Config/Settings tabs, the Masters lists,
+  "_" tabs, any column headed like a password, hash, token, key or code; and
+  any value shaped like a secret is blanked. Logs are read-only. No new rows,
+  no deleting, not the heading row, at most 500 cells a proposal, 20 change
+  steps and 120 reads a minute per connection.
+- A connection ends when it is disconnected in the admin panel, when the
+  person's password or role changes, when they stop being a super admin, when
+  a full backup is restored, or after 30 days unused. While the switch is off
+  nothing answers. The switch is kept in a table of its own
+  (`connector_settings`), not in the settings a full backup carries, so a
+  restore cannot switch the connector on.
+
+Checks (they write to the database they are pointed at, so a development copy
+only): `npx tsx test/connector.ts` and `npx tsx test/connector-e2e.ts` in
+`server/`.
 
 ## Run it locally
 
@@ -307,6 +359,15 @@ Domestic Marketing does. The **Data** tab was added here.
   reproduced in `server/src/store/computed.ts` and stays live.
 - Its five-minute deadline check (`cronTick`) is registered by the app
   itself on first open and run by the scheduler.
+
+### "Current Step" follows an edit in Raw data
+
+The Containers tab's "Current Step" column is written by the app whenever it
+saves a container. A step date typed straight into the sheet (Raw data, the
+Claude connector, an undo there) changes where a container stands without the
+app saving it, so after such an edit the column is worked out again for the
+rows that were edited (`restage_` in `legacy-tracker/Code.js`, called from
+`applyEdit`). Only cells that differ are written.
 
 ## Installing it as an app
 

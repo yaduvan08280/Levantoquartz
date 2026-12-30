@@ -45,7 +45,21 @@ const flatAll = (args) => { const o = []; for (const a of args) flatten(a, o); r
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 
 /* ---------- criteria (COUNTIF/SUMIF/…) ---------- */
+// A criterion is tested against every cell of its range, and one formula's
+// criterion is usually the same for all of them: compile it once. Building a
+// RegExp per cell was the single largest cost of recalculating COUNTIF-heavy
+// sheets. A pattern with no wildcard needs no RegExp at all.
+const _wild = new Map();
 function wildcardEq(text, pattern) {
+  let m = _wild.get(pattern);
+  if (m === undefined) {
+    m = /[*?~]/.test(pattern) ? wildcardRx(pattern) : pattern.toLowerCase();
+    if (_wild.size > 5000) _wild.clear();
+    _wild.set(pattern, m);
+  }
+  return typeof m === 'string' ? (text.length === m.length && text.toLowerCase() === m) : m.test(text);
+}
+function wildcardRx(pattern) {
   let rx = '';
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
@@ -54,16 +68,23 @@ function wildcardEq(text, pattern) {
     else if (ch === '?') rx += '.';
     else rx += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp('^' + rx + '$', 'i').test(text);
+  return new RegExp('^' + rx + '$', 'i');
 }
 // exported: builtins_stats.js (AVERAGEIFS/MAXIFS/MINIFS) and
 // builtins_database.js (D-functions) reuse the same criteria semantics.
+const _crit = new Map();   // criterion text -> its parsed form
 export function critTest(v, crit) {
   if (crit == null) crit = '';
   if (typeof crit === 'number' || typeof crit === 'boolean') return typeof v === 'number' ? v === Number(crit) : compare(v, crit) === 0;
-  const m = /^(>=|<=|<>|>|<|=)?([\s\S]*)$/.exec(String(crit));
-  const op = m[1] || '='; const rhs = m[2];
-  let asNum = (rhs !== '' && !isNaN(Number(rhs))) ? Number(rhs) : null;
+  const key = String(crit);
+  let p = _crit.get(key);
+  if (p === undefined) {
+    const m = /^(>=|<=|<>|>|<|=)?([\s\S]*)$/.exec(key);
+    p = { op: m[1] || '=', rhs: m[2], asNum: (m[2] !== '' && !isNaN(Number(m[2]))) ? Number(m[2]) : null };
+    if (_crit.size > 5000) _crit.clear();
+    _crit.set(key, p);
+  }
+  const op = p.op, rhs = p.rhs; let asNum = p.asNum;
   // Date cells are stored as ISO text. Compared against a number (a date
   // serial: "<"&A1+1, ">="&TODAY()) the text has to be read as its date, and
   // a date-text criterion against a real serial likewise. Text against text

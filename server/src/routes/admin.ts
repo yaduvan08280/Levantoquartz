@@ -32,6 +32,7 @@ import { isSuper, isNamedSuper, superColumn, SUPER_HEADER } from '../super.js';
 import { SIDES, type Side, type SideUser } from '../people.js';
 import { Attempt, TOO_MANY } from '../throttle.js';
 import { revokeAll } from '../revoke.js';
+import { endAll as endConnections } from '../connector/store.js';
 import { strongHash, forgetPassword, prepare, settle } from '../passwords.js';
 
 interface Admin { username: string; display: string; super: boolean }
@@ -1028,6 +1029,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     let done: { tabs: number; rows: number };
     try { done = await wb.restoreDump(dump); }
     catch (e: any) { throw new HttpError(400, String((e && e.message) || e)); }
+    /* The accounts are now those of the backup, and so is the record of who was signed out everywhere:
+       nobody stays connected through the Claude connector on the strength of what was replaced. */
+    try { await endConnections('a backup was restored'); } catch { /* the restore itself stands */ }
     await commit(() => ensureBundleColumns());
     installComputed(wb);
     refreshAll(wb);

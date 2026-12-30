@@ -11,6 +11,7 @@ import { dashboardRoutes } from './routes/dashboard.js';
 import { ssoRoutes } from './routes/sso.js';
 import { monoRoutes } from './routes/mono.js';
 import { marketingRoutes } from './routes/marketing.js';
+import { connectorRoutes } from './routes/connector.js';
 import { wb } from './app.js';
 
 export async function buildServer(): Promise<FastifyInstance> {
@@ -71,6 +72,8 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(marketingRoutes);
   await app.register(monoRoutes);
   await app.register(adminRoutes);
+  /* The Claude connector: its own address (/mcp) and sign-in. Off until switched on in the admin panel. */
+  await app.register(connectorRoutes);
 
   if (fs.existsSync(config.adminDir)) {
     await app.register(fastifyStatic, { root: config.adminDir, prefix: '/admin/', decorateReply: false, redirect: true });

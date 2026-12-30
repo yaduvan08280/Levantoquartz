@@ -30,7 +30,7 @@ import { toDate, shiftOf, resolveDay, weekStart } from '../reports/data.js';
 import type { Asker } from './tools.js';
 
 const MONEY = /price|rate\b|amount|cost|value|payload|₹|\brs\b|invoice\s*total/i;
-const SECRET = /pass|hash|salt|token|secret|api\s*key|telegram\s*code|\btg\s*code|link\s*code|tg\s*link/i;
+export const SECRET = /pass|hash|salt|token|secret|api\s*key|telegram\s*code|\btg\s*code|link\s*code|tg\s*link/i;
 /** The super admin, in a private chat: everything but SECRET. */
 export const fullAccess = (who: Asker) => !!who.super && !who.group;
 /**
@@ -42,7 +42,7 @@ export const fullAccess = (who: Asker) => !!who.super && !who.group;
 const appsToo = (who: Asker) => who.role === 'admin' && !who.group;
 const APP_MACHINERY = /^(users?|log|logs|config|settings)$/i;
 /* A column that is not there for anyone, in any chat: not listed, not queryable. */
-const UNLISTED = /super\s*admin/i;
+export const UNLISTED = /super\s*admin/i;
 const MAX_ROWS = 60, MAX_GROUPS = 120;
 const norm = (h: unknown) => String(h == null ? '' : h).replace(/\s+/g, ' ').trim();
 
