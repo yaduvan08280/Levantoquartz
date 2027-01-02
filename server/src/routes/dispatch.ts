@@ -7,6 +7,7 @@
  * the forms' own logic, so both apps always agree about a slab.
  */
 import fs from 'node:fs';
+import { neverKept, sendAsset } from '../assets.js';
 import path from 'node:path';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
@@ -90,7 +91,7 @@ export async function dispatchRoutes(app: FastifyInstance): Promise<void> {
   const dist = path.join(config.root, 'public', 'dispatch');
   let html: string | null = null;
   const page = async (_req: FastifyRequest, reply: FastifyReply) => {
-    reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8');
+    neverKept(reply).type('text/html; charset=utf-8');
     if (html === null || process.env.NODE_ENV !== 'production') {
       const index = path.join(dist, 'index.html');
       if (!fs.existsSync(index)) return '<!doctype html><meta charset="utf-8"><title>Dispatch</title><p style="font:16px system-ui;padding:24px">The Dispatch app has not been built on this server yet.</p>';
@@ -101,10 +102,8 @@ export async function dispatchRoutes(app: FastifyInstance): Promise<void> {
   app.get('/dispatch', page);
   app.get('/dispatch/', page);
   app.get('/dispatch/assets/:file', async (req, reply) => {
-    const name = String((req.params as any).file || ''), file = path.join(dist, 'assets', path.basename(name));
-    if (!/^[\w.-]+$/.test(name) || !fs.existsSync(file)) return reply.status(404).send({ ok: false });
-    const type = name.endsWith('.js') ? 'application/javascript; charset=utf-8' : name.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/octet-stream';
-    return reply.header('Cache-Control', 'public, max-age=31536000, immutable').type(type).send(fs.readFileSync(file));
+    /* A page older than the app asks for files that are gone: it is sent for the new page (assets.ts). */
+    return sendAsset(reply, path.join(dist, 'assets'), String((req.params as any).file || ''), '/dispatch/');
   });
   /* The label itself, shared by this app and the forms' Q.C. entry; and what tells the phone about it after that entry. */
   for (const f of ['slab-labels.js', 'qc-labels.js']) {

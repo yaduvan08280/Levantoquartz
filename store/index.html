@@ -11,6 +11,10 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 </head>
 <body>
+  <script>
+  /* Fetched afresh after an update (?r=...): the address is put back as it was. */
+  try { if (/[?&]r=\d+/.test(location.search)) history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  </script>
 <div id="root"></div>
 <script src="/lev-shell.js" data-app="store" defer></script>
 <script type="module" src="/src/main.tsx"></script>

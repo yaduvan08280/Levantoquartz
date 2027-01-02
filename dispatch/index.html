@@ -12,6 +12,10 @@
 <!--SIGNIN-->
 </head>
 <body>
+  <script>
+  /* Fetched afresh after an update (?r=...): the address is put back as it was. */
+  try { if (/[?&]r=\d+/.test(location.search)) history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  </script>
 <div id="root"></div>
 <script src="/slab-labels.js"></script>
 <script src="/lev-shell.js" data-app="disp" defer></script>

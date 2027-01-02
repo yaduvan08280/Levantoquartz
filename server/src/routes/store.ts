@@ -7,6 +7,7 @@
  * is carried out once: the second gets the first's answer.
  */
 import fs from 'node:fs';
+import { neverKept, sendAsset } from '../assets.js';
 import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
@@ -42,18 +43,15 @@ export async function storeRoutes(app: FastifyInstance): Promise<void> {
   const dist = path.join(config.root, 'public', 'store');
   const page = async (_req: any, reply: any) => {
     const index = path.join(dist, 'index.html');
-    reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8');
+    neverKept(reply).type('text/html; charset=utf-8');
     if (!fs.existsSync(index)) return '<!doctype html><meta charset="utf-8"><title>Store</title><p style="font:16px system-ui;padding:24px">The Store app has not been built on this server yet.</p>';
     return fs.readFileSync(index, 'utf8');
   };
   app.get('/store', page);
   app.get('/store/', page);
   app.get('/store/assets/:file', async (req, reply) => {
-    const name = String((req.params as any).file || '');
-    const file = path.join(dist, 'assets', path.basename(name));
-    if (!/^[\w.-]+$/.test(name) || !fs.existsSync(file)) return reply.status(404).send({ ok: false });
-    const type = name.endsWith('.js') ? 'application/javascript; charset=utf-8' : name.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/octet-stream';
-    return reply.header('Cache-Control', 'public, max-age=31536000, immutable').type(type).send(fs.readFileSync(file));
+    /* A page older than the app asks for files that are gone: it is sent for the new page (assets.ts). */
+    return sendAsset(reply, path.join(dist, 'assets'), String((req.params as any).file || ''), '/store/');
   });
 
   await app.register(async (s) => {

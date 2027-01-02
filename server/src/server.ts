@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { neverKept, sendAsset } from './assets.js';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import compress from '@fastify/compress';
@@ -76,8 +77,14 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(adminRoutes);
   await app.register(dispatchRoutes);
 
+  /* The admin panel. Its page is never kept by a browser or on the way, and a copy of it from before an update,
+     asking for files that are gone, is sent for the new page (assets.ts). */
+  app.get('/admin/assets/:file', async (req, reply) => sendAsset(reply, path.join(config.adminDir, 'assets'), String((req.params as any).file || ''), '/admin/'));
   if (fs.existsSync(config.adminDir)) {
-    await app.register(fastifyStatic, { root: config.adminDir, prefix: '/admin/', decorateReply: false, redirect: true });
+    await app.register(fastifyStatic, {
+      root: config.adminDir, prefix: '/admin/', decorateReply: false, redirect: true, cacheControl: false,
+      setHeaders: (res) => { neverKept({ header(k: string, v: string) { res.setHeader(k, v); return this; } }); }
+    });
   }
   return app;
 }

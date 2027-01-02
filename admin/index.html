@@ -8,6 +8,10 @@
   <title>Levanto Admin</title>
 </head>
 <body>
+  <script>
+  /* Fetched afresh after an update (?r=...): the address is put back as it was. */
+  try { if (/[?&]r=\d+/.test(location.search)) history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  </script>
   <div id="root"></div>
   <script>
   /* One sign-in for everything. Signed in on another screen in this browser:
@@ -15,7 +19,10 @@
      administrator: their own apps. */
   (function () {
     function get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
-    function away(url) { try { document.documentElement.style.visibility = 'hidden'; } catch (e) {} location.replace(url); }
+    function away(url) {
+      try { document.documentElement.style.visibility = 'hidden'; setTimeout(function () { document.documentElement.style.visibility = ''; }, 4000); } catch (e) {}
+      location.replace(url);
+    }
     try {
       if (get('levanto.admin.token')) return;
       var t = get('sw_tok'), d = get('slabworksKey'), m = get('dm_token'), c = get('ct_token');
@@ -28,6 +35,54 @@
       if (r && r.ok && r.value) localStorage.setItem('levanto.admin.token', JSON.stringify(r.value));
       else away('/start?choose&denied=admin');
     } catch (e) {}
+  })();
+  </script>
+  <script>
+  /* A panel that does not start says so, instead of leaving a white screen.
+     Its own file missing (an update went in while this tab was open, or an old
+     copy of this page was kept somewhere on the way): the page is fetched
+     afresh, once. Anything else: what stopped it, and a way out. */
+  (function () {
+    var last = '', told = false;
+    function tell(why) {
+      var root = document.getElementById('root');
+      if (told || window.levAdminUp || !root || root.children.length) return;
+      told = true;
+      document.documentElement.style.visibility = '';
+      var box = document.createElement('div');
+      box.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font:15px/1.5 system-ui,sans-serif;color:#1b1a17;background:#f4f1e8';
+      box.innerHTML = '<div style="max-width:560px;background:#fff;border:1px solid #ddd8ca;border-radius:14px;padding:20px 22px">' +
+        '<div style="font-size:19px;font-weight:700;margin-bottom:6px">The admin panel could not open</div>' +
+        '<div style="color:#6b675c;margin-bottom:10px">The other apps are not affected. Try again; if it comes back, send this line to whoever looks after the app:</div>' +
+        '<pre style="margin:0 0 14px;padding:10px 12px;background:#f5f2ea;border-radius:8px;white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospace,monospace"></pre>' +
+        '<button type="button" data-do="again" style="font:600 14px system-ui;padding:9px 16px;border-radius:8px;border:0;background:#1b1a17;color:#fff;margin-right:8px;cursor:pointer">Try again</button>' +
+        '<button type="button" data-do="signin" style="font:600 14px system-ui;padding:9px 16px;border-radius:8px;border:1px solid #d6d1c4;background:#fff;color:#1b1a17;cursor:pointer">Sign in again</button></div>';
+      box.querySelector('pre').textContent = why;
+      box.addEventListener('click', function (e) {
+        var d = e.target && e.target.getAttribute && e.target.getAttribute('data-do');
+        if (d === 'again') location.replace('/admin/?r=' + Date.now() + location.hash);
+        if (d === 'signin') {
+          try { ['levanto.admin.token', 'sw_tok', 'slabworksKey', 'dm_token', 'ct_token', 'dm_snap', 'ct_snap'].forEach(function (k) { localStorage.removeItem(k); }); } catch (x) {}
+          location.replace('/login?next=' + encodeURIComponent('/admin/' + location.hash));
+        }
+      });
+      root.appendChild(box);
+    }
+    window.addEventListener('error', function (e) {
+      var t = e.target;
+      if (t && t !== window && (t.tagName === 'SCRIPT' || t.tagName === 'LINK')) {
+        var src = String(t.src || t.href || '');
+        if (src.indexOf('/admin/assets/') === -1) return;                 // not the panel's own file
+        try {
+          if (!sessionStorage.getItem('lev.admin.retry')) { sessionStorage.setItem('lev.admin.retry', '1'); location.replace('/admin/?r=' + Date.now() + location.hash); return; }
+        } catch (x) {}
+        tell('A file of the admin panel could not be loaded: ' + src.replace(/^.*\/admin\//, '/admin/') + '. The copy of this page is older than the app; it was fetched again and is still old.');
+        return;
+      }
+      if (e.message) { last = e.message + (e.filename ? ' (' + String(e.filename).replace(/^.*\//, '') + ':' + e.lineno + ')' : ''); setTimeout(function () { tell(last); }, 300); }
+    }, true);
+    window.addEventListener('unhandledrejection', function (e) { last = String((e.reason && e.reason.message) || e.reason || ''); });
+    setTimeout(function () { tell(last || 'It did not start within 15 seconds, and gave no reason.'); }, 15000);
   })();
   </script>
   <script src="/lev-shell.js" data-app="admin"></script>

@@ -369,3 +369,5 @@ function App() {
 }
 
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+/* The app started: an old copy of its page met later is sent for the new one at once (server/src/assets.ts). */
+try { sessionStorage.removeItem('lev.afresh'); } catch { /* private window */ }

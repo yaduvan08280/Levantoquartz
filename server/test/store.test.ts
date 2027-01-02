@@ -1245,6 +1245,26 @@ test('an entry already made is corrected in the workbook: one edit, and everythi
   assert.equal((await ok('admin', 'GET', '/control/settings')).health.stock_adds_up, true);
 });
 
+test('a page kept from before an update is sent for the new one; pages are never kept, files are', async () => {
+  for (const [home, gone] of [['/admin/', '/admin/assets/index-JD8ovnyG.js'], ['/store/', '/store/assets/index-Old12345.js'], ['/dispatch/', '/dispatch/assets/index-Old12345.js']]) {
+    const r = await app.inject({ method: 'GET', url: gone });
+    assert.equal(r.statusCode, 200, gone);
+    assert.match(String(r.headers['content-type']), /javascript/);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal(r.headers['cdn-cache-control'], 'no-store');
+    assert.ok(r.body.includes('location.replace') && r.body.includes(JSON.stringify(home)), 'it fetches the page again');
+    const css = await app.inject({ method: 'GET', url: gone.replace('.js', '.css') });
+    assert.deepEqual([css.statusCode, /text\/css/.test(String(css.headers['content-type'])), css.headers['cache-control']], [200, true, 'no-store']);
+  }
+  /* Nothing is read from outside the folder, whatever is asked for. */
+  const out = await app.inject({ method: 'GET', url: '/admin/assets/..%2F..%2Fpackage.json' });
+  assert.ok(out.statusCode === 404 || !out.body.includes('"dependencies"'));
+  for (const url of ['/store/', '/dispatch/']) {
+    const r = await app.inject({ method: 'GET', url });
+    assert.deepEqual([r.statusCode, r.headers['cache-control'], r.headers['cloudflare-cdn-cache-control']], [200, 'no-store', 'no-store'], url);
+  }
+});
+
 test('the menu shows how much is waiting behind each entry, for the roles a person holds', async () => {
   const of = async (user: string) => (await ok(user, 'GET', '/me')).badges as Record<string, number>;
   /* A spot check is open: the store manager's menu says so; the store person is not told. */

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, getToken, setToken, whenSignedOut, toSignIn } from './api';
+import { Guard } from './Guard';
 import { Overview } from './pages/Overview';
 import { Users } from './pages/Users';
 import { Masters } from './pages/Masters';
@@ -94,6 +95,7 @@ export function App() {
         </div>
       </aside>
       <main className={'main' + (shown === 'data' ? ' wide' : '')}>
+        <Guard key={shown}>
         {shown === 'overview' && <Overview go={go} isSuper={me.super} />}
         {shown === 'users' && <Users me={me.username} isSuper={me.super} />}
         {shown === 'masters' && <Masters />}
@@ -102,6 +104,7 @@ export function App() {
         {shown === 'audit' && <Audit />}
         {shown === 'reports' && <Reports />}
         {shown === 'backup' && <Backup />}
+        </Guard>
       </main>
     </div>
   );
